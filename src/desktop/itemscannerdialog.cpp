@@ -145,8 +145,10 @@ ItemScannerDialog::ItemScannerDialog(QWidget *parent)
         } else {
             setPhoneStatus(tr("Sent to BrickStore! Take another."));
             emit itemsScanned(items);
-            if (!m_pinWindow->isChecked())
-                accept();
+            // Keep the dialog open after a phone scan, even when it is not pinned:
+            // closing it would stop the phone camera server, so the phone would
+            // lose its pairing and need a new QR code for every part.
+            // The server still stops in hideEvent() when the user closes the window.
         }
     });
     connect(Scanner::core(), &Scanner::Core::scanFailed, this,
@@ -305,6 +307,21 @@ void ItemScannerDialog::setItemType(const BrickLink::ItemType *itemType)
     m_capture->setCurrentItemTypeFilter(itemType);
 }
 
+#if defined(BS_HAS_PHONE_CAMERA)
+void ItemScannerDialog::selectPhoneCamera()
+{
+    int phoneIndex = m_selectCamera->findData(PhoneCameraId);
+    if (phoneIndex < 0)
+        return;
+    if (m_selectCamera->currentIndex() != phoneIndex) {
+        // emits currentIndexChanged, which starts the phone camera server
+        m_selectCamera->setCurrentIndex(phoneIndex);
+    } else if (isVisible()) {
+        setPhoneCameraActive(true);
+    }
+}
+#endif
+
 void ItemScannerDialog::updateCameraDevices()
 {
     const auto allCameraDevices = QMediaDevices::videoInputs();
@@ -335,7 +352,7 @@ void ItemScannerDialog::updateCameraDevices()
     {
         const QSignalBlocker blocker(m_selectCamera);
         m_selectCamera->insertSeparator(m_selectCamera->count());
-        m_selectCamera->addItem(QIcon::fromTheme(u"phone"_qs, QIcon::fromTheme(u"camera-photo"_qs)),
+        m_selectCamera->addItem(QIcon::fromTheme(u"phone-camera"_qs, QIcon::fromTheme(u"camera-photo"_qs)),
                                 tr("Phone Camera (Wi-Fi / QR)"), PhoneCameraId);
         if (oldCameraId == PhoneCameraId)
             m_selectCamera->setCurrentIndex(m_selectCamera->count() - 1);

@@ -66,6 +66,9 @@ public:
     HistoryLineEdit *w_filter;
     QToolButton *    w_pcc;
     QToolButton *    w_itemScan;
+#if defined(BS_HAS_PHONE_CAMERA)
+    QToolButton *    w_phoneScan = nullptr;
+#endif
     QToolButton *    w_dateFilter;
     QToolButton *    w_zoomLevel;
     QButtonGroup *   w_viewmode;
@@ -259,6 +262,17 @@ void SelectItem::init()
                 scanItemInternal();
         });
     });
+
+#if defined(BS_HAS_PHONE_CAMERA)
+    d->w_phoneScan = new QToolButton(this);
+    d->w_phoneScan->setIcon(QIcon::fromTheme(u"phone-camera"_qs));
+    d->w_phoneScan->setProperty("iconScaling", true);
+    connect(d->w_phoneScan, &QToolButton::clicked, this, [this]() {
+        // no local webcam permission is needed for the phone camera over Wi-Fi
+        scanItemInternal();
+        d->m_itemScannerDialog->selectPhoneCamera();
+    });
+#endif
 
     d->w_dateFilter = new QToolButton(this);
     d->w_dateFilter->setVisible(false);
@@ -487,6 +501,9 @@ void SelectItem::init()
     viewlay->addWidget(d->w_pcc);
     viewlay->addSpacing(5);
     viewlay->addWidget(d->w_itemScan);
+#if defined(BS_HAS_PHONE_CAMERA)
+    viewlay->addWidget(d->w_phoneScan);
+#endif
     viewlay->addSpacing(11);
     viewlay->addWidget(d->w_zoomLevel);
     viewlay->addSpacing(11);
@@ -537,6 +554,9 @@ void SelectItem::languageChange()
     };
     setToolTipOnButton(d->w_pcc, tr("Find a 7-digit Lego element number"));
     setToolTipOnButton(d->w_itemScan, tr("Find a part using a webcam"));
+#if defined(BS_HAS_PHONE_CAMERA)
+    setToolTipOnButton(d->w_phoneScan, tr("Scan item with a phone camera (Wi-Fi / QR)"));
+#endif
     setToolTipOnButton(d->w_viewmode->button(1), tr("List with Images"));
     setToolTipOnButton(d->w_viewmode->button(2), tr("Thumbnails"));
 }

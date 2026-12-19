@@ -36,6 +36,9 @@ public:
     static void checkSystemPermissions(QObject *context, const std::function<void(bool)> &callback);
 
     void setItemType(const BrickLink::ItemType *itemType);
+#if defined(BS_HAS_PHONE_CAMERA)
+    void selectPhoneCamera();
+#endif
 
 signals:
     void itemsScanned(const QVector<const BrickLink::Item *> &items);
