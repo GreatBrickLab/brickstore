@@ -79,6 +79,12 @@ public:
     void selectLot(BrickLink::Lot *lot);
     bool deleteLotUndoable(BrickLink::Lot *lot);
     bool deleteSelectedLotsUndoable();
+    // Lot currently shown as the Selected Row (single selected row), or nullptr.
+    BrickLink::Lot *selectedRowLot() const;
+    // Brickognize alternates for the row, then BrickLink relationship (mold variant) items, deduplicated.
+    QVector<const BrickLink::Item *> alternateItemsForLot(const BrickLink::Lot *lot) const;
+    const BrickLink::Color *suggestedColorForLot(const BrickLink::Lot *lot) const;
+    bool hasLotScanMeta(const BrickLink::Lot *lot) const { return lot && m_lotScanMeta.contains(lot); }
 
     // Drawer filter (used by Sorting Cockpit Left Drawer Rail)
     void setDrawerFilter(const QString &drawer);
@@ -99,6 +105,16 @@ public:
     struct LotScanMeta {
         QVector<LotScanCandidate> candidates;
         QImage capturedPhoto;
+        const BrickLink::Color *suggestedColor = nullptr; // color suggested at scan time; never changed by edits
+    };
+
+    struct DeletedRowScan {
+        const BrickLink::Lot *lot = nullptr;
+        char itemTypeId = 'P';
+        QByteArray itemId;
+        uint colorId = 0;
+        QString remarks;
+        LotScanMeta meta;
     };
 
     LotScanMeta lotScanMeta(const BrickLink::Lot *lot) const { return lot ? m_lotScanMeta.value(lot) : LotScanMeta(); }
@@ -142,6 +158,7 @@ signals:
     void lotAdded(BrickLink::Lot *lot);
     void lotScanMetaChanged(const BrickLink::Lot *lot);
     void lotSelectionChanged();
+    void lotScanMetaRestored(const BrickLink::Lot *lot);
 
 protected:
     void resizeEvent(QResizeEvent *e) override;
@@ -204,6 +221,12 @@ private:
     bool                 m_cockpitMode = false;
     QVector<bool>        m_savedClassicHiddenCols;
     QHash<const BrickLink::Lot *, LotScanMeta> m_lotScanMeta;
+    QVector<DeletedRowScan> m_deletedRowScans; // per-session archive so Ctrl+Z restores scan data
+    int m_pendingDeleteRow = -1;
+    void noteSelectionBeforeLayoutChange();
+    QSet<const BrickLink::Lot *> m_lotsBeforeLayoutChange;
+    int m_pendingDeleteRowCandidate = -1;
+    void selectRowAfterDelete();
     BrickLink::Lot *     m_lastAddedLot = nullptr;
     bool                 m_allowEmptyDrawer = false;
     bool                 m_interactiveEmptyDrawerPrompt = true;

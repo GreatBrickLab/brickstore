@@ -241,6 +241,7 @@ private:
 
     // Scan / Webcam / Phone / Multi-Part internals
     void updatePhonePanel();
+    void fitScanSourceStack();
     void loadPhotoFromDisk();
     void updateMultiPartPreview();
     void rebuildMultiPartCards();
@@ -341,6 +342,11 @@ private:
     // Row-sticky scan panel
     QLabel *m_compareHeading = nullptr;
     QToolButton *m_rowDeleteBtn = nullptr;
+    QToolButton *m_rowCondBtn = nullptr;
+    QToolButton *m_rowQtyMinusBtn = nullptr;
+    QToolButton *m_rowQtyPlusBtn = nullptr;
+    QLabel *m_rowQtyLabel = nullptr;
+    QLabel *m_suggestedColorChip = nullptr;
     QLabel *m_candidatesHeading = nullptr;
     QWidget *m_colorSwatchHost = nullptr;
     BrickLink::Lot *m_stickyLot = nullptr;

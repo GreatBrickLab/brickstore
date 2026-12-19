@@ -31,6 +31,10 @@
 #include "desktop/sortingcockpit.h"
 #include "desktop/view.h"
 #include "scanner/barcodedecoder.h"
+#include "scanner/phonecamera.h"
+#include <QStackedWidget>
+#include <QScrollArea>
+#include <QAbstractButton>
 #include <QRandomGenerator>
 #include <QTransform>
 
@@ -1301,6 +1305,248 @@ private slots:
         while (model->rowCount() > 0)
             model->removeLot(model->lot(model->index(0, 0)));
         model->undoStack()->clear();
+    }
+
+    void testDeleteRowAutoAdvance()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3003 = findPart("3003");
+        const auto *p3001 = findPart("3001");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3003 && p3001 && red);
+        auto addLot = [&](const BrickLink::Item *it) {
+            auto *l = new BrickLink::Lot(it, red);
+            l->setQuantity(1);
+            model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+            return l;
+        };
+        BrickLink::Lot *a = addLot(p3003);
+        BrickLink::Lot *b = addLot(p3001);
+        waitMs(60);
+        mw->setSortingCockpitMode(true);
+        waitMs(60);
+
+        view->selectLot(a);
+        waitMs(40);
+        QCOMPARE(view->selectedRowLot(), a);
+        QVERIFY(view->deleteLotUndoable(a));
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 1);
+        QVERIFY2(view->selectedRowLot() == b, "Deleting the selected row must advance selection to the next row");
+
+        QVERIFY(view->deleteSelectedLotsUndoable());
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 0);
+        QVERIFY2(view->selectedRowLot() == nullptr, "Selected Row must clear when no rows remain");
+        QCOMPARE(view->selectedLots().size(), 0);
+
+        mw->setSortingCockpitMode(false);
+        model->undoStack()->clear();
+    }
+
+    void testUndoRestoresRowScanContext()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *blue = BrickLink::core()->color(7);
+        QVERIFY(p3001 && p3003 && red && blue);
+
+        mw->setSortingCockpitMode(true);
+        auto *l = new BrickLink::Lot(p3001, red);
+        l->setQuantity(3);
+        l->setRemarks(u"a0001-1a"_qs);
+        model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(40);
+        BrickLink::Lot *lot = model->lot(model->index(0, 0));
+        QImage photo(64, 48, QImage::Format_RGB32);
+        photo.fill(Qt::red);
+        view->setLotScanCandidates(lot, { { p3001, red, 0.93 }, { p3003, red, 0.55 } }, photo);
+        QCOMPARE(view->suggestedColorForLot(lot), red);
+
+        view->selectLot(lot);
+        waitMs(40);
+        QVERIFY(view->deleteLotUndoable(lot));
+        waitMs(60);
+        QCOMPARE(model->rowCount(), 0);
+
+        model->undoStack()->undo();
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 1);
+        BrickLink::Lot *restored = model->lot(model->index(0, 0));
+        QVERIFY2(view->hasLotScanMeta(restored), "Undo must restore the row's scan context");
+        const auto meta = view->lotScanMeta(restored);
+        QCOMPARE(meta.candidates.size(), 2);
+        QVERIFY(!meta.capturedPhoto.isNull());
+        QCOMPARE(meta.suggestedColor, red);
+
+        // Changing the color keeps the suggested color
+        BrickLink::Lot changed(*restored);
+        changed.setColor(blue);
+        model->changeLot(restored, changed);
+        waitMs(40);
+        QCOMPARE(restored->color(), blue);
+        QCOMPARE(view->suggestedColorForLot(restored), red);
+
+        view->selectLot(restored);
+        waitMs(80);
+        auto *chip = mw->cockpitInspector()->findChild<QToolButton *>(u"CockpitSuggestedColorChip"_qs);
+        QVERIFY2(chip != nullptr, "Suggested color chip must stay visible after a color change");
+        QVERIFY(chip->isVisibleTo(mw->cockpitInspector()));
+        chip->click();
+        waitMs(60);
+        QCOMPARE(restored->color(), red);
+
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testAlternateItemsCombineCandidatesAndRelationships()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3001 && p3003 && red);
+        auto *l = new BrickLink::Lot(p3001, red);
+        model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+        BrickLink::Lot *lot = model->lot(model->index(0, 0));
+
+        const auto plain = view->alternateItemsForLot(lot);
+        QVERIFY(!plain.isEmpty());
+        QCOMPARE(plain.constFirst(), p3001);
+
+        view->setLotScanCandidates(lot, { { p3003, red, 0.7 }, { p3001, red, 0.9 } }, QImage());
+        const auto combined = view->alternateItemsForLot(lot);
+        QCOMPARE(combined.constFirst(), p3001);
+        QVERIFY(combined.contains(p3003));
+        QSet<const BrickLink::Item *> uniq(combined.cbegin(), combined.cend());
+        QCOMPARE(uniq.size(), combined.size());
+        QVERIFY(combined.size() >= plain.size());
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testPhoneConnectedHeaderCompactAndScreenshot()
+    {
+#if defined(BS_HAS_PHONE_CAMERA)
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *qab = mw->quickAddBar();
+        auto *insp = mw->cockpitInspector();
+
+        const QPalette origPal = QApplication::palette();
+        QPalette darkPal;
+        darkPal.setColor(QPalette::Window, QColor(u"#1b1f24"_qs));
+        darkPal.setColor(QPalette::WindowText, QColor(u"#e6edf3"_qs));
+        darkPal.setColor(QPalette::Base, QColor(u"#161b22"_qs));
+        darkPal.setColor(QPalette::AlternateBase, QColor(u"#20252c"_qs));
+        darkPal.setColor(QPalette::Text, QColor(u"#e6edf3"_qs));
+        darkPal.setColor(QPalette::Button, QColor(u"#22272e"_qs));
+        darkPal.setColor(QPalette::ButtonText, QColor(u"#e6edf3"_qs));
+        darkPal.setColor(QPalette::Highlight, QColor(u"#0b5b75"_qs));
+        darkPal.setColor(QPalette::HighlightedText, QColor(u"#ffffff"_qs));
+        QApplication::setPalette(darkPal);
+        waitMs(80);
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *p3020 = findPart("3020");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *blue = BrickLink::core()->color(7);
+        QVERIFY(p3001 && p3003 && p3020 && red && blue);
+        auto addLot = [&](const BrickLink::Item *it, const BrickLink::Color *col, int qty, const QString &drawer) {
+            auto *l = new BrickLink::Lot(it, col);
+            l->setQuantity(qty);
+            l->setCondition(BrickLink::Condition::Used);
+            l->setRemarks(drawer);
+            model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+        };
+        addLot(p3020, blue, 24, u"a0001-1a"_qs);
+        addLot(p3001, red, 6, u"a0001-1a"_qs);
+        addLot(p3003, blue, 14, u"a0001-1b"_qs);
+        waitMs(60);
+
+        BrickLink::Lot *scanned = model->lot(model->index(1, 0));
+        QImage photo(160, 120, QImage::Format_RGB32);
+        photo.fill(QColor(u"#2b3038"_qs));
+        for (int y = 26; y < 94; ++y)
+            for (int x = 32; x < 128; ++x)
+                photo.setPixelColor(x, y, QColor(u"#c82828"_qs));
+        view->setLotScanCandidates(scanned, { { p3001, red, 0.94 }, { p3003, red, 0.62 }, { p3020, red, 0.41 } }, photo);
+
+        mw->setSortingCockpitMode(true);
+        mw->move(0, 0);
+        mw->resize(1440, 900);
+        QVERIFY(qab->startPhoneCameraServer());
+        if (auto *server = qab->phoneCameraServer())
+            QMetaObject::invokeMethod(server, "clientConnected");
+        waitMs(80);
+        QVERIFY(qab->isPhoneConnected());
+        insp->setScanSource(CockpitInspectorWidget::SourcePhone);
+        insp->refreshScanTab();
+        view->selectLot(scanned);
+        waitMs(300);
+
+        auto *stack = insp->findChild<QStackedWidget *>(u"CockpitScanSourceStack"_qs);
+        QVERIFY(stack != nullptr);
+        QWidget *phonePage = stack->currentWidget();
+        QVERIFY(phonePage != nullptr);
+        QVERIFY2(phonePage->height() <= 64, qPrintable(u"Phone page height %1"_qs.arg(phonePage->height())));
+        QVERIFY2(stack->height() <= 64, qPrintable(u"Stack height %1"_qs.arg(stack->height())));
+
+        mw->drawerRail()->refresh();
+        mw->cockpitTopBar()->refreshSummary();
+        waitMs(200);
+        QVERIFY(mw->grab().save(u"/home/box/sorting_cockpit_v4_phone_dark.png"_qs));
+        for (auto *sa : insp->findChildren<QScrollArea *>(u"CockpitInspectorScroll"_qs)) {
+            if (sa->isVisible() && sa->widget())
+                QVERIFY2(sa->widget()->width() <= sa->viewport()->width(), "Scan panel content must fit without horizontal clipping");
+        }
+        const int vpRight = insp->width();
+        for (auto *b : insp->findChildren<QAbstractButton *>()) {
+            if (b->isVisibleTo(insp))
+                QVERIFY2(b->mapTo(insp, QPoint(b->width(), 0)).x() <= vpRight, qPrintable(b->text()));
+        }
+
+        qab->stopPhoneCamera();
+        mw->setSortingCockpitMode(false);
+        QApplication::setPalette(origPal);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+#endif
     }
 
     void cleanupTestCase()

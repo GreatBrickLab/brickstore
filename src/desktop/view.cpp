@@ -64,6 +64,9 @@
 #include <QWidgetAction>
 #include "bricklink/core.h"
 #include "bricklink/picture.h"
+#include "bricklink/relationship.h"
+#include <QGridLayout>
+#include <QToolButton>
 #include "view.h"
 #include "view_p.h"
 
@@ -568,8 +571,10 @@ View::View(Document *document, QWidget *parent)
     new EventFilter(m_table->viewport(), { QEvent::Wheel, QEvent::NativeGesture },
                     std::bind(&View::zoomFilter, this, _1, _2));
 
+    connect(m_model, &QAbstractItemModel::layoutAboutToBeChanged, this, [this]() { noteSelectionBeforeLayoutChange(); });
     auto scheduleRebuildGroups = [this]() {
         pruneLotScanMeta();
+        selectRowAfterDelete();
         autoRestoreActiveDrawerFromModel();
         if (m_groupBy != GroupBy::None)
             rebuildGroups();
@@ -1247,12 +1252,38 @@ void View::showQuickColorPopup(const QModelIndex &index)
         }
     }
 
-    const int maxQuick = std::min(16, static_cast<int>(paletteColors.size()));
+    // Order: row's suggested (scanned) color, then BrickStore's pinned colors, then known colors.
+    QVector<const BrickLink::Color *> orderedColors;
+    const BrickLink::Color *suggested = suggestedColorForLot(lot);
+    if (suggested && (suggested->id() != 0))
+        orderedColors.append(suggested);
+    const QSet<uint> pinnedIds = Config::inst()->pinnedColorIds();
+    for (const auto *col : std::as_const(paletteColors)) {
+        if (col && pinnedIds.contains(col->id()) && !orderedColors.contains(col))
+            orderedColors.append(col);
+    }
+    for (uint pid : pinnedIds) {
+        if (const auto *col = BrickLink::core()->color(pid)) {
+            if (!orderedColors.contains(col))
+                orderedColors.append(col);
+        }
+    }
+    for (const auto *col : std::as_const(paletteColors)) {
+        if (col && !orderedColors.contains(col))
+            orderedColors.append(col);
+    }
+
+    const int maxQuick = std::min(16, static_cast<int>(orderedColors.size()));
     for (int i = 0; i < maxQuick; ++i) {
-        const auto *col = paletteColors.at(i);
+        const auto *col = orderedColors.at(i);
         if (!col)
             continue;
-        QAction *act = menu->addAction(QIcon(QPixmap::fromImage(col->sampleImage(16, 16))), col->name());
+        QString label = col->name();
+        if (col == suggested)
+            label = tr("%1 (Suggested)").arg(label);
+        else if (pinnedIds.contains(col->id()))
+            label = tr("%1 (Pinned)").arg(label);
+        QAction *act = menu->addAction(QIcon(QPixmap::fromImage(col->sampleImage(16, 16))), label);
         act->setCheckable(true);
         act->setChecked(col == lot->color());
         connect(act, &QAction::triggered, this, [this, lot, col]() {
@@ -1284,6 +1315,16 @@ void View::setLotScanCandidates(const BrickLink::Lot *lot,
     LotScanMeta meta;
     meta.candidates = candidates;
     meta.capturedPhoto = capturedPhoto;
+    const BrickLink::Color *sugg = nullptr;
+    for (const auto &cand : candidates) {
+        if (cand.color && (cand.color->id() != 0)) {
+            sugg = cand.color;
+            break;
+        }
+    }
+    if (!sugg && lot->color() && (lot->color()->id() != 0))
+        sugg = lot->color();
+    meta.suggestedColor = sugg;
     m_lotScanMeta.insert(lot, meta);
     emit lotScanMetaChanged(lot);
 }
@@ -1295,16 +1336,66 @@ bool View::hasLotScanCandidates(const BrickLink::Lot *lot) const
 
 void View::pruneLotScanMeta()
 {
-    if (m_lotScanMeta.isEmpty() || !m_model)
+    if (!m_model)
         return;
     const auto &lots = m_model->lots();
-    QSet<const BrickLink::Lot *> live(lots.cbegin(), lots.cend());
+    const QSet<const BrickLink::Lot *> live(lots.cbegin(), lots.cend());
+
+    // Archive scan data of lots that left the model (delete), so undo can restore it.
     for (auto it = m_lotScanMeta.begin(); it != m_lotScanMeta.end(); ) {
-        if (!live.contains(it.key()))
+        const BrickLink::Lot *lot = it.key();
+        if (!live.contains(lot)) {
+            DeletedRowScan d;
+            d.lot = lot;
+            d.itemTypeId = lot->itemTypeId();
+            d.itemId = lot->item() ? QByteArray(lot->item()->id()) : QByteArray();
+            d.colorId = lot->color() ? lot->color()->id() : 0;
+            d.remarks = lot->remarks();
+            d.meta = it.value();
+            m_deletedRowScans.append(d);
             it = m_lotScanMeta.erase(it);
-        else
+        } else {
             ++it;
+        }
     }
+    constexpr qsizetype MaxArchived = 200;
+    while (m_deletedRowScans.size() > MaxArchived)
+        m_deletedRowScans.removeFirst();
+
+    if (m_deletedRowScans.isEmpty())
+        return;
+    bool restoredAny = false;
+    for (const BrickLink::Lot *lot : lots) {
+        if (!lot || m_lotScanMeta.contains(lot))
+            continue;
+        int match = -1;
+        for (int i = int(m_deletedRowScans.size()) - 1; i >= 0 && match < 0; --i) {
+            if (m_deletedRowScans.at(i).lot == lot)
+                match = i;
+        }
+        const char typeId = lot->itemTypeId();
+        const QByteArray itemId = lot->item() ? QByteArray(lot->item()->id()) : QByteArray();
+        const uint colorId = lot->color() ? lot->color()->id() : 0;
+        for (int i = int(m_deletedRowScans.size()) - 1; i >= 0 && match < 0; --i) {
+            const auto &d = m_deletedRowScans.at(i);
+            if ((d.itemTypeId == typeId) && (d.itemId == itemId) && (d.colorId == colorId) && (d.remarks == lot->remarks()))
+                match = i;
+        }
+        for (int i = int(m_deletedRowScans.size()) - 1; i >= 0 && match < 0; --i) {
+            const auto &d = m_deletedRowScans.at(i);
+            if ((d.itemTypeId == typeId) && (d.itemId == itemId) && (d.remarks == lot->remarks()))
+                match = i;
+        }
+        if (match < 0)
+            continue;
+        m_lotScanMeta.insert(lot, m_deletedRowScans.at(match).meta);
+        m_deletedRowScans.remove(match);
+        restoredAny = true;
+        emit lotScanMetaChanged(lot);
+        emit lotScanMetaRestored(lot);
+    }
+    if (restoredAny && m_table)
+        m_table->viewport()->update();
 }
 
 bool View::swapLotToCandidate(BrickLink::Lot *lot, int candidateIndex)
@@ -1338,70 +1429,89 @@ void View::showAlternatePartPopup(const QModelIndex &index)
     if (!m_table || !m_model || !index.isValid())
         return;
     BrickLink::Lot *lot = m_model->lot(index);
-    if (!hasLotScanCandidates(lot))
+    if (!lot || !lot->item())
         return;
 
-    const auto meta = m_lotScanMeta.value(lot);
-    auto *menu = new QMenu(this);
-    menu->setAttribute(Qt::WA_DeleteOnClose);
+    const auto items = alternateItemsForLot(lot);
+    if (items.size() <= 1)
+        return; // nothing else this row could have been
 
     const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
-    menu->setStyleSheet(isDark
-        ? u"QMenu { background: #22272e; color: #e6edf3; border: 1px solid #373e47; border-radius: 8px; padding: 6px; } "
-          "QMenu::item { padding: 6px 12px; border-radius: 5px; } "
-          "QMenu::item:selected { background: #0b5b75; color: #ffffff; }"_qs
-        : u"QMenu { background: #ffffff; color: #0f172a; border: 1px solid #dce3ea; border-radius: 8px; padding: 6px; } "
-          "QMenu::item { padding: 6px 12px; border-radius: 5px; } "
-          "QMenu::item:selected { background: #033d4f; color: #ffffff; }"_qs);
+    auto *popup = new QFrame(this, Qt::Popup);
+    popup->setAttribute(Qt::WA_DeleteOnClose);
+    popup->setObjectName(u"AltPartGridPopup"_qs);
+    popup->setStyleSheet(isDark
+        ? u"QFrame#AltPartGridPopup { background: #22272e; border: 1px solid #373e47; border-radius: 8px; }"_qs
+        : u"QFrame#AltPartGridPopup { background: #ffffff; border: 1px solid #dce3ea; border-radius: 8px; }"_qs);
 
-    // Header showing captured photo (if available) + caption
-    auto *headerWidget = new QWidget(menu);
-    auto *hl = new QHBoxLayout(headerWidget);
-    hl->setContentsMargins(8, 4, 8, 6);
-    hl->setSpacing(8);
-    if (!meta.capturedPhoto.isNull()) {
-        auto *photoLbl = new QLabel(headerWidget);
-        photoLbl->setPixmap(QPixmap::fromImage(meta.capturedPhoto).scaled(56, 42, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        photoLbl->setStyleSheet(u"border: 1px solid #EEAC28; border-radius: 4px;"_qs);
-        hl->addWidget(photoLbl, 0);
-    }
-    auto *capLbl = new QLabel(tr("<b>Alternate Scan Matches</b><br><span style='font-size:10px;'>Click to swap this lot in-place</span>"), headerWidget);
-    hl->addWidget(capLbl, 1);
+    auto *outer = new QVBoxLayout(popup);
+    outer->setContentsMargins(8, 8, 8, 8);
+    auto *scroll = new QScrollArea(popup);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *host = new QWidget(scroll);
+    auto *grid = new QGridLayout(host);
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setSpacing(6);
+    scroll->setWidget(host);
+    outer->addWidget(scroll);
 
-    auto *headerAction = new QWidgetAction(menu);
-    headerAction->setDefaultWidget(headerWidget);
-    menu->addAction(headerAction);
-    menu->addSeparator();
+    constexpr int Columns = 4;
+    constexpr int Tile = 76;
+    const int maxTiles = std::min(24, static_cast<int>(items.size()));
+    const BrickLink::Color *lotColor = lot->color();
 
-    const int count = std::min(5, static_cast<int>(meta.candidates.size()));
-    for (int i = 0; i < count; ++i) {
-        const auto &c = meta.candidates.at(i);
-        if (!c.item)
-            continue;
-        const int pct = qBound(0, qRound(c.score * 100.0), 100);
-        const QString text = QStringLiteral("#%1  %2 (%3%) — %4")
-                                 .arg(i + 1)
-                                 .arg(QString::fromLatin1(c.item->id()))
-                                 .arg(pct)
-                                 .arg(c.item->name());
-        QIcon ic;
+    for (int i = 0; i < maxTiles; ++i) {
+        const BrickLink::Item *cand = items.at(i);
+        auto *tile = new QToolButton(host);
+        tile->setFixedSize(Tile, Tile);
+        tile->setIconSize(QSize(Tile - 10, Tile - 22));
+        tile->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        tile->setCursor(Qt::PointingHandCursor);
+        tile->setText(QString::fromLatin1(cand->id()));
+        tile->setToolTip(QString::fromLatin1(cand->id()) + u"  "_qs + cand->name());
+        tile->setAccessibleName(QString::fromLatin1(cand->id()) + u" "_qs + cand->name());
+        const bool current = (cand == lot->item());
+        tile->setStyleSheet(QStringLiteral(
+            "QToolButton { background: %1; border: %2px solid %3; border-radius: 6px; font-size: 9px; color: %4; padding: 1px; }"
+            "QToolButton:hover { border-color: #EEAC28; }")
+            .arg(isDark ? u"#1b1f24"_qs : u"#f8fafc"_qs)
+            .arg(current ? 2 : 1)
+            .arg(current ? u"#EEAC28"_qs : (isDark ? u"#373e47"_qs : u"#dce3ea"_qs))
+            .arg(isDark ? u"#8b949e"_qs : u"#475569"_qs));
+
+        auto refreshIcon = [tile, cand, lotColor]() {
+            if (!BrickLink::core() || !BrickLink::core()->pictureCache())
+                return;
+            auto pic = BrickLink::core()->pictureCache()->picture(cand, lotColor, true);
+            if (pic && pic->isValid() && !pic->image().isNull())
+                tile->setIcon(QIcon(QPixmap::fromImage(pic->image())));
+        };
+        refreshIcon();
         if (BrickLink::core() && BrickLink::core()->pictureCache()) {
-            const BrickLink::Color *col = c.color ? c.color : lot->color();
-            if (auto pic = BrickLink::core()->pictureCache()->picture(c.item, col, false);
-                pic && pic->isValid() && !pic->image().isNull()) {
-                ic = QIcon(QPixmap::fromImage(pic->image()).scaled(36, 28, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-            }
+            connect(BrickLink::core()->pictureCache(), &BrickLink::PictureCache::pictureUpdated,
+                    tile, [refreshIcon]() { refreshIcon(); });
         }
-        QAction *act = menu->addAction(ic, text);
-        act->setCheckable(true);
-        act->setChecked(c.item == lot->item());
-        connect(act, &QAction::triggered, this, [this, lot, i]() {
-            swapLotToCandidate(lot, i);
+        connect(tile, &QToolButton::clicked, popup, [this, popup, lot, cand]() {
+            popup->close();
+            if (!m_model || !m_model->index(lot).isValid() || (lot->item() == cand))
+                return;
+            BrickLink::Lot updated(*lot);
+            updated.setItem(cand);
+            if (cand->itemType() && !cand->itemType()->hasColors())
+                updated.setColor(BrickLink::core()->color(0));
+            m_model->changeLot(lot, updated);
         });
+        grid->addWidget(tile, i / Columns, i % Columns);
     }
 
-    const QPoint pos = m_table->viewport()->mapToGlobal(m_table->visualRect(index).bottomRight());
-    menu->popup(pos);
+    const int rows = (maxTiles + Columns - 1) / Columns;
+    const int visibleRows = std::min(rows, 4);
+    popup->resize(Columns * (Tile + 6) + 30, visibleRows * (Tile + 6) + 20);
+    const QPoint pos = m_table->viewport()->mapToGlobal(m_table->visualRect(index).bottomLeft());
+    popup->move(pos);
+    popup->show();
 }
 
 void View::updateLayoutGeometry()
@@ -2063,7 +2173,9 @@ bool View::deleteLotUndoable(BrickLink::Lot *lot)
         return false;
     if (m_lastAddedLot == lot)
         m_lastAddedLot = nullptr;
+    m_pendingDeleteRow = m_model->index(lot).row();
     m_model->removeLots({ lot });
+    selectRowAfterDelete();
     return true;
 }
 
@@ -2072,13 +2184,141 @@ bool View::deleteSelectedLotsUndoable()
     if (!m_model)
         return false;
     LotList lots;
+    int firstRow = -1;
     for (auto *lot : selectedLots()) {
-        if (lot && m_model->index(lot).isValid())
+        if (lot && m_model->index(lot).isValid()) {
             lots.append(lot);
+            const int r = m_model->index(lot).row();
+            firstRow = (firstRow < 0) ? r : std::min(firstRow, r);
+        }
     }
     if (lots.isEmpty())
         return false;
     m_lastAddedLot = nullptr;
+    m_pendingDeleteRow = firstRow;
     m_model->removeLots(lots);
+    selectRowAfterDelete();
     return true;
+}
+
+BrickLink::Lot *View::selectedRowLot() const
+{
+    if (!m_model)
+        return nullptr;
+    const auto &sel = selectedLots();
+    if (sel.size() == 1 && sel.constFirst() && m_model->index(sel.constFirst()).isValid())
+        return sel.constFirst();
+    return nullptr;
+}
+
+void View::selectRowAfterDelete()
+{
+    if (!m_model || !m_table)
+        return;
+    if ((m_pendingDeleteRow < 0) && (m_pendingDeleteRowCandidate >= 0) && !m_lotsBeforeLayoutChange.isEmpty()) {
+        // Keyboard Delete (or other removal): advance only if a previously selected lot is gone.
+        const auto &lotsNow = m_model->lots();
+        const QSet<const BrickLink::Lot *> live(lotsNow.cbegin(), lotsNow.cend());
+        bool removedSelected = false;
+        if (m_table->selectionModel()) {
+            for (const auto &idx : m_table->selectionModel()->selectedRows()) {
+                const auto *l = m_model->lot(idx);
+                if (l && !m_lotsBeforeLayoutChange.contains(l))
+                    removedSelected = false;
+            }
+        }
+        for (const auto *l : std::as_const(m_lotsBeforeLayoutChange)) {
+            if (!live.contains(l)) {
+                removedSelected = true;
+                break;
+            }
+        }
+        const bool selectionLost = !m_table->selectionModel() || m_table->selectionModel()->selectedRows().isEmpty();
+        if (removedSelected && selectionLost)
+            m_pendingDeleteRow = m_pendingDeleteRowCandidate;
+        m_pendingDeleteRowCandidate = -1;
+        m_lotsBeforeLayoutChange.clear();
+    }
+    if (m_pendingDeleteRow < 0)
+        return;
+    const int row = m_pendingDeleteRow;
+    m_pendingDeleteRow = -1;
+    const int count = m_model->rowCount();
+    auto *sm = m_table->selectionModel();
+    if (!sm)
+        return;
+    if (count <= 0) {
+        sm->clear();
+        sm->setCurrentIndex(QModelIndex(), QItemSelectionModel::NoUpdate);
+        emit lotSelectionChanged();
+        return;
+    }
+    // Skip rows hidden by the drawer filter, searching downward first.
+    int target = std::min(row, count - 1);
+    auto hidden = [this](int r) { return m_table->isRowHidden(r); };
+    if (hidden(target)) {
+        int found = -1;
+        for (int r = target; r < count && found < 0; ++r) {
+            if (!hidden(r))
+                found = r;
+        }
+        for (int r = target - 1; r >= 0 && found < 0; --r) {
+            if (!hidden(r))
+                found = r;
+        }
+        if (found >= 0)
+            target = found;
+    }
+    const int col = std::max(0, m_table->currentIndex().column());
+    const QModelIndex idx = m_model->index(target, col);
+    m_table->setCurrentIndex(idx);
+    sm->select(idx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    m_table->scrollTo(idx);
+    emit lotSelectionChanged();
+}
+
+void View::noteSelectionBeforeLayoutChange()
+{
+    if (!m_cockpitMode || !m_model || !m_table || !m_table->selectionModel() || (m_pendingDeleteRow >= 0))
+        return;
+    m_lotsBeforeLayoutChange.clear();
+    for (const auto *lot : m_model->lots())
+        m_lotsBeforeLayoutChange.insert(lot);
+    const auto rows = m_table->selectionModel()->selectedRows();
+    int sel = -1;
+    for (const auto &idx : rows)
+        sel = (sel < 0) ? idx.row() : std::min(sel, idx.row());
+    m_pendingDeleteRowCandidate = sel;
+}
+
+
+const BrickLink::Color *View::suggestedColorForLot(const BrickLink::Lot *lot) const
+{
+    if (!lot)
+        return nullptr;
+    return m_lotScanMeta.value(lot).suggestedColor;
+}
+
+QVector<const BrickLink::Item *> View::alternateItemsForLot(const BrickLink::Lot *lot) const
+{
+    QVector<const BrickLink::Item *> out;
+    if (!lot)
+        return out;
+    auto add = [&out](const BrickLink::Item *it) {
+        if (it && !out.contains(it))
+            out.append(it);
+    };
+    add(lot->item());
+    const auto meta = m_lotScanMeta.value(lot);
+    for (const auto &c : meta.candidates)
+        add(c.item);
+    if (lot->item()) {
+        for (const auto *rm : lot->item()->relationshipMatches()) {
+            if (!rm)
+                continue;
+            for (const auto *it : rm->items())
+                add(it);
+        }
+    }
+    return out;
 }

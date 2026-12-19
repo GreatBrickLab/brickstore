@@ -56,6 +56,7 @@
 #include "bricklink/picture.h"
 #include "common/currency.h"
 #include "common/actionmanager.h"
+#include "common/config.h"
 #include "common/document.h"
 #include "common/documentmodel.h"
 #include "scanner/multipartsegmenter.h"
@@ -65,6 +66,8 @@
 #include "quickaddbar.h"
 #include "sortingcockpit.h"
 #include "view.h"
+#include "view_p.h"
+#include "flowlayout.h"
 
 namespace {
 
@@ -1127,7 +1130,7 @@ QWidget *CockpitInspectorWidget::buildScanPage()
     auto *page = new QWidget(scroll);
     page->setObjectName(u"CockpitInspectorPage"_qs);
     auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setContentsMargins(8, 10, 8, 10);
     layout->setSpacing(12);
 
     // 3 Source Pills + Load Photo
@@ -1169,6 +1172,7 @@ QWidget *CockpitInspectorWidget::buildScanPage()
 
     // Source Stack
     m_scanSourceStack = new QStackedWidget(page);
+    m_scanSourceStack->setObjectName(u"CockpitScanSourceStack"_qs);
     m_scanSourceStack->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
 
     // --- Source 0: Native Webcam ---
@@ -1302,7 +1306,7 @@ QWidget *CockpitInspectorWidget::buildScanPage()
         auto *btnRow = new QHBoxLayout();
         btnRow->setSpacing(6);
         m_phoneStartToggleBtn = new QPushButton(tr("Connect Phone (QR)"), phoneCard);
-        m_phoneStartToggleBtn->setObjectName(u"CockpitPrimaryBtn"_qs);
+        m_phoneStartToggleBtn->setObjectName(u"CockpitPhoneBtn"_qs);
         m_phoneStartToggleBtn->setCursor(Qt::PointingHandCursor);
         connect(m_phoneStartToggleBtn, &QPushButton::clicked, this, [this]() {
 #if defined(BS_HAS_PHONE_CAMERA)
@@ -1319,7 +1323,7 @@ QWidget *CockpitInspectorWidget::buildScanPage()
         });
 
         m_phoneDisconnectBtn = new QPushButton(tr("Disconnect"), phoneCard);
-        m_phoneDisconnectBtn->setObjectName(u"CockpitSecondaryBtn"_qs);
+        m_phoneDisconnectBtn->setObjectName(u"CockpitPhoneBtn"_qs);
         m_phoneDisconnectBtn->setCursor(Qt::PointingHandCursor);
         m_phoneDisconnectBtn->setVisible(false);
         connect(m_phoneDisconnectBtn, &QPushButton::clicked, this, [this]() {
@@ -1331,13 +1335,19 @@ QWidget *CockpitInspectorWidget::buildScanPage()
 #endif
         });
 
-        btnRow->addWidget(m_phoneStartToggleBtn, 1);
+        btnRow->addWidget(m_phoneStartToggleBtn, 0);
         btnRow->addWidget(m_phoneDisconnectBtn, 0);
 
-        pl->addWidget(m_phoneStatusBadge, 0, Qt::AlignLeft);
+        auto *statusRow = new QHBoxLayout();
+        statusRow->setSpacing(6);
+        statusRow->addWidget(m_phoneStatusBadge, 0, Qt::AlignVCenter);
+        statusRow->addStretch(1);
+        statusRow->addLayout(btnRow);
+        pl->setContentsMargins(8, 6, 8, 6);
+        pl->setSpacing(6);
+        pl->addLayout(statusRow);
         pl->addWidget(m_phoneQrLabel, 0, Qt::AlignCenter);
         pl->addWidget(m_phoneStatusDetail);
-        pl->addLayout(btnRow);
         m_scanSourceStack->addWidget(phoneCard);
     }
 
@@ -1375,6 +1385,7 @@ QWidget *CockpitInspectorWidget::buildScanPage()
         m_scanSourceStack->setCurrentIndex(id);
         if (id == SourcePhone)
             updatePhonePanel();
+        fitScanSourceStack();
     });
     layout->addWidget(m_scanSourceStack);
 
@@ -1402,7 +1413,54 @@ QWidget *CockpitInspectorWidget::buildScanPage()
     });
     auto *cmpHeadRow = new QHBoxLayout();
     cmpHeadRow->setContentsMargins(0, 0, 0, 0);
+    m_rowCondBtn = new QToolButton(m_compareCard);
+    m_rowCondBtn->setObjectName(u"CockpitGhostBtn"_qs);
+    m_rowCondBtn->setCursor(Qt::PointingHandCursor);
+    m_rowCondBtn->setToolTip(tr("Toggle Used / New (undoable)"));
+    m_rowCondBtn->setVisible(false);
+    connect(m_rowCondBtn, &QToolButton::clicked, this, [this]() {
+        BrickLink::Lot *lot = m_stickyLot;
+        if (!m_view || !lot || !m_view->model() || !m_view->model()->index(lot).isValid())
+            return;
+        BrickLink::Lot updated(*lot);
+        updated.setCondition(lot->condition() == BrickLink::Condition::New ? BrickLink::Condition::Used
+                                                                            : BrickLink::Condition::New);
+        m_view->model()->changeLot(lot, updated);
+    });
+    m_rowQtyMinusBtn = new QToolButton(m_compareCard);
+    m_rowQtyMinusBtn->setObjectName(u"CockpitGhostBtn"_qs);
+    m_rowQtyMinusBtn->setText(u"\u2212"_qs);
+    m_rowQtyMinusBtn->setAccessibleName(tr("Decrease quantity"));
+    m_rowQtyMinusBtn->setCursor(Qt::PointingHandCursor);
+    m_rowQtyMinusBtn->setVisible(false);
+    m_rowQtyPlusBtn = new QToolButton(m_compareCard);
+    m_rowQtyPlusBtn->setObjectName(u"CockpitGhostBtn"_qs);
+    m_rowQtyPlusBtn->setText(u"+"_qs);
+    m_rowQtyPlusBtn->setAccessibleName(tr("Increase quantity"));
+    m_rowQtyPlusBtn->setCursor(Qt::PointingHandCursor);
+    m_rowQtyPlusBtn->setVisible(false);
+    m_rowQtyLabel = new QLabel(m_compareCard);
+    m_rowQtyLabel->setObjectName(u"CockpitBodyBold"_qs);
+    m_rowQtyLabel->setVisible(false);
+    auto stepQty = [this](int delta) {
+        BrickLink::Lot *lot = m_stickyLot;
+        if (!m_view || !lot || !m_view->model() || !m_view->model()->index(lot).isValid())
+            return;
+        const int q = lot->quantity() + delta;
+        if (q < 1)
+            return;
+        BrickLink::Lot updated(*lot);
+        updated.setQuantity(q);
+        m_view->model()->changeLot(lot, updated);
+    };
+    connect(m_rowQtyMinusBtn, &QToolButton::clicked, this, [stepQty]() { stepQty(-1); });
+    connect(m_rowQtyPlusBtn, &QToolButton::clicked, this, [stepQty]() { stepQty(1); });
+
     cmpHeadRow->addWidget(m_compareHeading, 1);
+    cmpHeadRow->addWidget(m_rowCondBtn, 0);
+    cmpHeadRow->addWidget(m_rowQtyMinusBtn, 0);
+    cmpHeadRow->addWidget(m_rowQtyLabel, 0);
+    cmpHeadRow->addWidget(m_rowQtyPlusBtn, 0);
     cmpHeadRow->addWidget(m_rowDeleteBtn, 0);
     cmpLayout->addLayout(cmpHeadRow);
 
@@ -1410,12 +1468,12 @@ QWidget *CockpitInspectorWidget::buildScanPage()
     cmpRow->setSpacing(8);
 
     m_capturedPhotoLabel = new QLabel(m_compareCard);
-    m_capturedPhotoLabel->setFixedSize(124, 92);
+    m_capturedPhotoLabel->setFixedSize(60, 60);
     m_capturedPhotoLabel->setAlignment(Qt::AlignCenter);
     m_capturedPhotoLabel->setObjectName(u"CockpitThumbBox"_qs);
 
     m_variantThumbLabel = new QLabel(m_compareCard);
-    m_variantThumbLabel->setFixedSize(124, 92);
+    m_variantThumbLabel->setFixedSize(60, 60);
     m_variantThumbLabel->setAlignment(Qt::AlignCenter);
     m_variantThumbLabel->setObjectName(u"CockpitThumbBox"_qs);
 
@@ -1437,7 +1495,7 @@ QWidget *CockpitInspectorWidget::buildScanPage()
     cmpLayout->addLayout(cmpRow);
 
     m_colorSwatchHost = new QWidget(m_compareCard);
-    auto *swatchLayout = new QHBoxLayout(m_colorSwatchHost);
+    auto *swatchLayout = new FlowLayout(m_colorSwatchHost, FlowLayout::HorizontalFirst, 0, 5, 4);
     swatchLayout->setContentsMargins(0, 2, 0, 0);
     swatchLayout->setSpacing(5);
     m_colorSwatchHost->setVisible(false);
@@ -1762,6 +1820,18 @@ void CockpitInspectorWidget::applyTheme()
         QPushButton#CockpitSecondaryBtn:hover {
             background: %3;
         }
+        QPushButton#CockpitPhoneBtn {
+            background: %1;
+            color: %5;
+            border: 1px solid %4;
+            border-radius: 7px;
+            padding: 4px 8px;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        QPushButton#CockpitPhoneBtn:hover {
+            background: %3;
+        }
         QPushButton#CockpitLinkBtn {
             background: transparent;
             color: %6;
@@ -1896,6 +1966,23 @@ CockpitInspectorWidget::Tab CockpitInspectorWidget::currentTab() const
     return static_cast<Tab>(m_stack->currentIndex());
 }
 
+void CockpitInspectorWidget::fitScanSourceStack()
+{
+    if (!m_scanSourceStack)
+        return;
+    // QStackedWidget sizes to its tallest page; let only the visible page decide the height.
+    for (int i = 0; i < m_scanSourceStack->count(); ++i) {
+        QWidget *w = m_scanSourceStack->widget(i);
+        if (!w)
+            continue;
+        const bool current = (i == m_scanSourceStack->currentIndex());
+        w->setSizePolicy(QSizePolicy::Preferred, current ? QSizePolicy::Preferred : QSizePolicy::Ignored);
+    }
+    m_scanSourceStack->updateGeometry();
+    if (auto *lay = m_scanSourceStack->parentWidget() ? m_scanSourceStack->parentWidget()->layout() : nullptr)
+        lay->invalidate();
+}
+
 void CockpitInspectorWidget::setScanSource(ScanSource source)
 {
     const int idx = static_cast<int>(source);
@@ -1904,6 +1991,7 @@ void CockpitInspectorWidget::setScanSource(ScanSource source)
         b->setChecked(true);
     if (source == SourcePhone)
         updatePhonePanel();
+    fitScanSourceStack();
 }
 
 CockpitInspectorWidget::ScanSource CockpitInspectorWidget::scanSource() const
@@ -2053,6 +2141,7 @@ void CockpitInspectorWidget::updatePhonePanel()
 void CockpitInspectorWidget::refreshScanTab()
 {
     updatePhonePanel();
+    fitScanSourceStack();
 
     const auto p = currentPalette();
     clearLayout(m_candidatesLayout);
@@ -2060,141 +2149,268 @@ void CockpitInspectorWidget::refreshScanTab()
         clearLayout(m_colorSwatchHost->layout());
 
     // Row-sticky: follow the single selected row in the table when there is one.
-    BrickLink::Lot *sticky = nullptr;
-    if (m_view && m_view->model()) {
-        const auto &sel = m_view->selectedLots();
-        if (sel.size() == 1)
-            sticky = sel.constFirst();
-    }
+    BrickLink::Lot *sticky = (m_view && m_view->model()) ? m_view->selectedRowLot() : nullptr;
     m_stickyLot = sticky;
-
-    QVector<View::LotScanCandidate> cands;
-    QImage captured;
-    int activeIdx = -1;
     const bool rowMode = (sticky != nullptr);
+
+    auto setRowControls = [this](bool on) {
+        if (m_rowDeleteBtn)
+            m_rowDeleteBtn->setVisible(on);
+        if (m_rowCondBtn)
+            m_rowCondBtn->setVisible(on);
+        if (m_rowQtyMinusBtn)
+            m_rowQtyMinusBtn->setVisible(on);
+        if (m_rowQtyPlusBtn)
+            m_rowQtyPlusBtn->setVisible(on);
+        if (m_rowQtyLabel)
+            m_rowQtyLabel->setVisible(on);
+    };
+
     if (rowMode) {
         const auto meta = m_view->lotScanMeta(sticky);
-        cands = meta.candidates;
-        captured = meta.capturedPhoto;
-        for (int i = 0; i < cands.size(); ++i) {
-            if (cands.at(i).item == sticky->item()) {
-                activeIdx = i;
-                break;
-            }
+        const QImage captured = meta.capturedPhoto;
+        const BrickLink::Item *item = sticky->item();
+        const BrickLink::Color *color = sticky->color();
+
+        setRowControls(true);
+        m_compareCard->setVisible(item != nullptr);
+        if (m_compareHeading) {
+            const int row = m_view->model()->index(sticky).row() + 1;
+            m_compareHeading->setText(item ? tr("Row %1 · %2").arg(row).arg(QString::fromLatin1(item->id()))
+                                           : tr("SELECTED ROW"));
         }
-    } else if (m_quickAddBar) {
-        for (const auto &lc : m_quickAddBar->lastCandidates())
-            cands.append(View::LotScanCandidate { lc.item, lc.color, lc.score });
-        captured = m_quickAddBar->lastScanPhoto();
-        activeIdx = m_quickAddBar->activeCandidateIndex();
-    }
+        if (m_rowCondBtn)
+            m_rowCondBtn->setText(sticky->condition() == BrickLink::Condition::New ? tr("New") : tr("Used"));
+        if (m_rowQtyLabel)
+            m_rowQtyLabel->setText(tr("×%1").arg(sticky->quantity()));
+        if (m_candidatesHeading)
+            m_candidatesHeading->setText(tr("ALTERNATE PARTS & MOLD VARIANTS"));
 
-    if (m_compareHeading)
-        m_compareHeading->setText(rowMode ? tr("SELECTED ROW") : tr("PHOTO vs SELECTED VARIANT"));
-    if (m_rowDeleteBtn)
-        m_rowDeleteBtn->setVisible(rowMode);
-    if (m_candidatesHeading)
-        m_candidatesHeading->setText(rowMode ? tr("ALTERNATE PARTS FOR SELECTED ROW") : tr("LATEST SCAN CANDIDATES"));
-
-    const BrickLink::Item *shownItem = rowMode ? sticky->item() : nullptr;
-    const BrickLink::Color *shownColor = rowMode ? sticky->color() : nullptr;
-    if (!rowMode && !cands.isEmpty()) {
-        const auto &activeCand = (activeIdx >= 0 && activeIdx < cands.size()) ? cands.at(activeIdx) : cands.constFirst();
-        shownItem = activeCand.item;
-        shownColor = activeCand.color;
-    }
-
-    if (shownItem) {
-        m_compareCard->setVisible(true);
         if (!captured.isNull()) {
-            m_capturedPhotoLabel->setPixmap(QPixmap::fromImage(captured).scaled(118, 86, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            m_capturedPhotoLabel->setVisible(true);
+            m_capturedPhotoLabel->setPixmap(QPixmap::fromImage(captured).scaled(56, 56, Qt::KeepAspectRatio, Qt::SmoothTransformation));
         } else {
             m_capturedPhotoLabel->setPixmap(QPixmap());
-            m_capturedPhotoLabel->setText(rowMode ? tr("No photo") : tr("Photo"));
+            m_capturedPhotoLabel->setVisible(false);
         }
-        if (const QPixmap vt = partThumbnailPixmap(shownItem, shownColor, QSize(118, 86)); !vt.isNull()) {
-            m_variantThumbLabel->setPixmap(vt);
-        } else {
-            m_variantThumbLabel->setPixmap(QPixmap());
-            m_variantThumbLabel->setText(QString::fromLatin1(shownItem->id()));
-        }
-        if (rowMode) {
-            const int row = m_view->model()->index(sticky).row() + 1;
-            m_variantTitleLabel->setText(tr("Row %1  %2").arg(row).arg(QString::fromLatin1(shownItem->id())));
-            m_variantSubLabel->setText(shownItem->name()
-                                       + (shownColor ? (u" · "_qs + shownColor->name()) : QString()));
-        } else {
-            const int aPct = (activeIdx >= 0 && activeIdx < cands.size())
-                    ? qBound(0, qRound(cands.at(activeIdx).score * 100.0), 100) : 0;
-            m_variantTitleLabel->setText(QStringLiteral("#%1  %2 (%3%)")
-                                             .arg(activeIdx + 1)
-                                             .arg(QString::fromLatin1(shownItem->id()))
-                                             .arg(aPct));
-            m_variantSubLabel->setText(shownItem->name());
-        }
-    } else {
-        m_compareCard->setVisible(false);
-    }
-
-    // Quick color swatches for the selected row
-    if (rowMode && m_colorSwatchHost && m_colorSwatchHost->layout() && shownItem
-        && shownItem->itemType() && shownItem->itemType()->hasColors()) {
-        auto *sl = m_colorSwatchHost->layout();
-        auto *cap = new QLabel(tr("Color:"), m_colorSwatchHost);
-        cap->setObjectName(u"CockpitMutedSmall"_qs);
-        sl->addWidget(cap);
-        QVector<const BrickLink::Color *> colors = shownItem->knownColors();
-        if (colors.isEmpty()) {
-            static const uint commonIds[] = { 11, 1, 86, 85, 5, 7, 3, 6, 88, 2, 4, 15 };
-            for (uint cid : commonIds) {
-                if (const auto *cc = BrickLink::core()->color(cid))
-                    colors.append(cc);
+        if (item) {
+            if (const QPixmap vt = partThumbnailPixmap(item, color, QSize(56, 56)); !vt.isNull()) {
+                m_variantThumbLabel->setPixmap(vt);
+            } else {
+                m_variantThumbLabel->setPixmap(QPixmap());
+                m_variantThumbLabel->setText(QString::fromLatin1(item->id()));
             }
+            m_variantTitleLabel->setText(QString::fromLatin1(item->id()));
+            m_variantSubLabel->setText(item->name() + (color ? (u" · "_qs + color->name()) : QString()));
         }
-        const int maxSwatches = std::min(12, static_cast<int>(colors.size()));
-        for (int i = 0; i < maxSwatches; ++i) {
-            const BrickLink::Color *col = colors.at(i);
-            if (!col)
+
+        // Alternate parts picture grid: Brickognize candidates first, then BrickLink mold variants.
+        const auto alts = m_view->alternateItemsForLot(sticky);
+        auto *gridHost = new QWidget(m_candidatesHost);
+        auto *grid = new QGridLayout(gridHost);
+        grid->setContentsMargins(0, 0, 0, 0);
+        grid->setSpacing(6);
+        constexpr int Cols = 4;
+        int shown = 0;
+        for (const BrickLink::Item *alt : alts) {
+            if (!alt || shown >= 16)
                 continue;
-            auto *sw = new QToolButton(m_colorSwatchHost);
-            sw->setFixedSize(22, 22);
-            sw->setCursor(Qt::PointingHandCursor);
-            sw->setToolTip(col->name());
-            sw->setAccessibleName(tr("Set color %1").arg(col->name()));
-            sw->setIcon(QIcon(QPixmap::fromImage(col->sampleImage(16, 16))));
-            sw->setIconSize(QSize(16, 16));
-            const bool isCur = (col == shownColor);
-            sw->setStyleSheet(QStringLiteral("QToolButton { border: %1px solid %2; border-radius: 4px; background: %3; padding: 0; }")
-                                  .arg(isCur ? 2 : 1)
-                                  .arg(isCur ? p.gold : p.border, p.cardBg));
-            connect(sw, &QToolButton::clicked, this, [this, col]() {
+            auto *tile = new QToolButton(gridHost);
+            tile->setFixedSize(64, 64);
+            tile->setIconSize(QSize(54, 44));
+            tile->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+            tile->setText(QString::fromLatin1(alt->id()));
+            tile->setToolTip(QString::fromLatin1(alt->id()) + u"  "_qs + alt->name());
+            tile->setAccessibleName(tr("Swap to %1").arg(QString::fromLatin1(alt->id())));
+            tile->setCursor(Qt::PointingHandCursor);
+            const bool current = (alt == item);
+            tile->setStyleSheet(QStringLiteral(
+                "QToolButton { background: %1; border: %2px solid %3; border-radius: 6px; font-size: 9px; color: %4; padding: 1px; }"
+                "QToolButton:hover { border-color: #EEAC28; }")
+                .arg(p.cardBg)
+                .arg(current ? 2 : 1)
+                .arg(current ? p.gold : p.border, p.textMuted));
+            if (const QPixmap pm = partThumbnailPixmap(alt, color, QSize(54, 44)); !pm.isNull())
+                tile->setIcon(QIcon(pm));
+            connect(tile, &QToolButton::clicked, this, [this, alt]() {
                 BrickLink::Lot *lot = m_stickyLot;
-                if (!m_view || !lot || !m_view->model() || !m_view->model()->index(lot).isValid())
+                if (!m_view || !lot || !m_view->model() || !m_view->model()->index(lot).isValid() || (lot->item() == alt))
+                    return;
+                BrickLink::Lot updated(*lot);
+                updated.setItem(alt);
+                if (alt->itemType() && !alt->itemType()->hasColors())
+                    updated.setColor(BrickLink::core()->color(0));
+                m_view->model()->changeLot(lot, updated);
+                QTimer::singleShot(0, this, &CockpitInspectorWidget::refreshScanTab);
+            });
+            grid->addWidget(tile, shown / Cols, shown % Cols);
+            ++shown;
+        }
+        if (shown <= 1) {
+            auto *none = new QLabel(tr("No alternate parts or mold variants found for this row."), gridHost);
+            none->setObjectName(u"CockpitMutedSmall"_qs);
+            none->setWordWrap(true);
+            grid->addWidget(none, 1, 0, 1, Cols);
+        }
+        m_candidatesLayout->addWidget(gridHost);
+
+        // Colors: suggested color first (never hidden), then pinned colors, then known colors.
+        if (m_colorSwatchHost && m_colorSwatchHost->layout() && item
+            && item->itemType() && item->itemType()->hasColors()) {
+            auto *sl = m_colorSwatchHost->layout();
+            const BrickLink::Color *suggested = m_view->suggestedColorForLot(sticky);
+            auto applyColor = [this](const BrickLink::Color *col) {
+                BrickLink::Lot *lot = m_stickyLot;
+                if (!m_view || !lot || !col || !m_view->model() || !m_view->model()->index(lot).isValid())
                     return;
                 if (lot->color() == col)
                     return;
                 BrickLink::Lot updated(*lot);
                 updated.setColor(col);
                 m_view->model()->changeLot(lot, updated);
+            };
+            if (suggested && (suggested->id() != 0)) {
+                const bool matches = (color == suggested);
+                auto *chip = new QToolButton(m_colorSwatchHost);
+                chip->setObjectName(u"CockpitSuggestedColorChip"_qs);
+                chip->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+                chip->setIcon(QIcon(QPixmap::fromImage(suggested->sampleImage(16, 16))));
+                chip->setIconSize(QSize(16, 16));
+                chip->setText(matches ? tr("Suggested ✓") : tr("Suggested"));
+                chip->setToolTip(matches ? tr("Photo suggested color: %1 (current)").arg(suggested->name())
+                                         : tr("Restore photo suggested color: %1").arg(suggested->name()));
+                chip->setAccessibleName(tr("Suggested color %1").arg(suggested->name()));
+                chip->setCursor(Qt::PointingHandCursor);
+                chip->setStyleSheet(QStringLiteral("QToolButton { border: %1px solid %2; border-radius: 5px; padding: 1px 5px; font-size: 10px; color: %3; background: %4; }")
+                                        .arg(matches ? 2 : 1)
+                                        .arg(p.gold, p.textPrimary, p.cardBg));
+                connect(chip, &QToolButton::clicked, this, [applyColor, suggested]() { applyColor(suggested); });
+                sl->addWidget(chip);
+            }
+
+            QVector<const BrickLink::Color *> known = item->knownColors();
+            if (known.isEmpty()) {
+                static const uint commonIds[] = { 11, 1, 86, 85, 5, 7, 3, 6, 88, 2, 4, 15 };
+                for (uint cid : commonIds) {
+                    if (const auto *cc = BrickLink::core()->color(cid))
+                        known.append(cc);
+                }
+            }
+            const QSet<uint> pinned = Config::inst()->pinnedColorIds();
+            QVector<const BrickLink::Color *> ordered;
+            for (const auto *kc : std::as_const(known)) {
+                if (kc && pinned.contains(kc->id()) && !ordered.contains(kc))
+                    ordered.append(kc);
+            }
+            for (uint pid : pinned) {
+                if (const auto *pc = BrickLink::core()->color(pid)) {
+                    if (!ordered.contains(pc))
+                        ordered.append(pc);
+                }
+            }
+            for (const auto *kc : std::as_const(known)) {
+                if (kc && !ordered.contains(kc))
+                    ordered.append(kc);
+            }
+            const int maxSwatches = std::min(12, static_cast<int>(ordered.size()));
+            for (int i = 0; i < maxSwatches; ++i) {
+                const BrickLink::Color *col = ordered.at(i);
+                auto *sw = new QToolButton(m_colorSwatchHost);
+                sw->setFixedSize(22, 22);
+                sw->setCursor(Qt::PointingHandCursor);
+                sw->setToolTip(pinned.contains(col->id()) ? tr("%1 (Pinned)").arg(col->name()) : col->name());
+                sw->setAccessibleName(tr("Set color %1").arg(col->name()));
+                sw->setIcon(QIcon(QPixmap::fromImage(col->sampleImage(16, 16))));
+                sw->setIconSize(QSize(16, 16));
+                const bool isCur = (col == color);
+                sw->setStyleSheet(QStringLiteral("QToolButton { border: %1px solid %2; border-radius: 4px; background: %3; padding: 0; }")
+                                      .arg(isCur ? 2 : 1)
+                                      .arg(isCur ? p.gold : p.border, p.cardBg));
+                connect(sw, &QToolButton::clicked, this, [applyColor, col]() { applyColor(col); });
+                sl->addWidget(sw);
+            }
+            auto *allBtn = new QToolButton(m_colorSwatchHost);
+            allBtn->setObjectName(u"CockpitGhostBtn"_qs);
+            allBtn->setText(tr("All Colors..."));
+            allBtn->setCursor(Qt::PointingHandCursor);
+            connect(allBtn, &QToolButton::clicked, this, [this]() {
+                BrickLink::Lot *lot = m_stickyLot;
+                if (!m_view || !lot || !m_view->model() || !m_view->tableView())
+                    return;
+                const QModelIndex idx = m_view->model()->index(lot);
+                if (idx.isValid())
+                    m_view->tableView()->edit(m_view->model()->index(idx.row(), DocumentModel::Color));
             });
-            sl->addWidget(sw);
+            sl->addWidget(allBtn);
+            if (auto *box = qobject_cast<QBoxLayout *>(sl))
+                box->addStretch(1);
+            m_colorSwatchHost->setVisible(true);
+        } else if (m_colorSwatchHost) {
+            m_colorSwatchHost->setVisible(false);
         }
-        if (auto *box = qobject_cast<QBoxLayout *>(sl))
-            box->addStretch(1);
-        m_colorSwatchHost->setVisible(true);
-    } else if (m_colorSwatchHost) {
+        return;
+    }
+
+    // No single row selected: show the latest scan (or a clean empty state).
+    setRowControls(false);
+    if (m_colorSwatchHost)
         m_colorSwatchHost->setVisible(false);
+    m_capturedPhotoLabel->setVisible(true);
+    if (m_candidatesHeading)
+        m_candidatesHeading->setText(tr("LATEST SCAN CANDIDATES"));
+    if (m_compareHeading)
+        m_compareHeading->setText(tr("PHOTO vs SELECTED VARIANT"));
+
+    QVector<View::LotScanCandidate> cands;
+    QImage captured;
+    int activeIdx = -1;
+    if (m_quickAddBar) {
+        for (const auto &lc : m_quickAddBar->lastCandidates())
+            cands.append(View::LotScanCandidate { lc.item, lc.color, lc.score });
+        captured = m_quickAddBar->lastScanPhoto();
+        activeIdx = m_quickAddBar->activeCandidateIndex();
     }
 
     if (cands.isEmpty()) {
-        auto *empty = new QLabel(rowMode
-                                     ? tr("No scan candidates stored for this row in this session. Its photo and alternate parts appear here after it is scanned or auto-added.")
+        m_compareCard->setVisible(false);
+        m_capturedPhotoLabel->setPixmap(QPixmap());
+        m_variantThumbLabel->setPixmap(QPixmap());
+        m_variantTitleLabel->clear();
+        m_variantSubLabel->clear();
+        const bool anyRows = m_view && m_view->model() && (m_view->model()->rowCount() > 0);
+        auto *empty = new QLabel(anyRows
+                                     ? tr("Select a row in the table to see its photo, alternate parts and colors.")
                                      : tr("Snap a part with your Webcam or Phone to see ranked matches with thumbnails and 1-click swap controls."),
                                  m_candidatesHost);
         empty->setObjectName(u"CockpitMutedSmall"_qs);
         empty->setWordWrap(true);
         m_candidatesLayout->addWidget(empty);
         return;
+    }
+
+    const auto &activeCand = (activeIdx >= 0 && activeIdx < cands.size()) ? cands.at(activeIdx) : cands.constFirst();
+    if (activeCand.item) {
+        m_compareCard->setVisible(true);
+        if (!captured.isNull()) {
+            m_capturedPhotoLabel->setPixmap(QPixmap::fromImage(captured).scaled(56, 56, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        } else {
+            m_capturedPhotoLabel->setPixmap(QPixmap());
+            m_capturedPhotoLabel->setText(tr("Photo"));
+        }
+        if (const QPixmap vt = partThumbnailPixmap(activeCand.item, activeCand.color, QSize(56, 56)); !vt.isNull()) {
+            m_variantThumbLabel->setPixmap(vt);
+        } else {
+            m_variantThumbLabel->setPixmap(QPixmap());
+            m_variantThumbLabel->setText(QString::fromLatin1(activeCand.item->id()));
+        }
+        const int aPct = qBound(0, qRound(activeCand.score * 100.0), 100);
+        m_variantTitleLabel->setText(QStringLiteral("#%1  %2 (%3%)")
+                                         .arg(activeIdx + 1)
+                                         .arg(QString::fromLatin1(activeCand.item->id()))
+                                         .arg(aPct));
+        m_variantSubLabel->setText(activeCand.item->name());
+    } else {
+        m_compareCard->setVisible(false);
     }
 
     for (int i = 0; i < cands.size(); ++i) {
@@ -2246,7 +2462,6 @@ void CockpitInspectorWidget::refreshScanTab()
 
         infoCol->addLayout(headLine);
         infoCol->addWidget(nameLbl);
-
         topRow->addWidget(thumbLbl, 0);
         topRow->addLayout(infoCol, 1);
 
@@ -2262,7 +2477,7 @@ void CockpitInspectorWidget::refreshScanTab()
         rl->addWidget(bar);
 
         if (isActive) {
-            auto *actLbl = new QLabel(rowMode ? tr("● Current Part") : tr("● Active Match"), row);
+            auto *actLbl = new QLabel(tr("● Active Match"), row);
             actLbl->setStyleSheet(QStringLiteral("border: none; background: transparent; color: %1; font-size: 10px; font-weight: 700;")
                                       .arg(p.dark ? p.gold : p.navy));
             rl->addWidget(actLbl);
@@ -2270,19 +2485,13 @@ void CockpitInspectorWidget::refreshScanTab()
             auto *swapBtn = new QPushButton(tr("Swap In-Place"), row);
             swapBtn->setObjectName(u"CockpitSecondaryBtn"_qs);
             swapBtn->setCursor(Qt::PointingHandCursor);
-            connect(swapBtn, &QPushButton::clicked, this, [this, i, rowMode]() {
-                if (rowMode) {
-                    BrickLink::Lot *lot = m_stickyLot;
-                    if (m_view && lot)
-                        m_view->swapLotToCandidate(lot, i);
-                } else if (m_quickAddBar) {
+            connect(swapBtn, &QPushButton::clicked, this, [this, i]() {
+                if (m_quickAddBar)
                     m_quickAddBar->swapLastAddedToCandidate(i);
-                }
                 QTimer::singleShot(0, this, &CockpitInspectorWidget::refreshScanTab);
             });
             rl->addWidget(swapBtn);
         }
-
         m_candidatesLayout->addWidget(row);
     }
 }
