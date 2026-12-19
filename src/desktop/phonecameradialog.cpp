@@ -41,6 +41,17 @@ PhoneCameraDialog::PhoneCameraDialog(QWidget *parent)
     m_url->setOpenExternalLinks(true);
     m_url->setWordWrap(true);
 
+    m_httpsHint = new QLabel(this);
+    m_httpsHint->setAlignment(Qt::AlignCenter);
+    m_httpsHint->setWordWrap(true);
+    QFont hintFont = m_httpsHint->font();
+    hintFont.setPointSizeF(hintFont.pointSizeF() * 0.9);
+    m_httpsHint->setFont(hintFont);
+    QPalette hintPal = m_httpsHint->palette();
+    hintPal.setColor(QPalette::WindowText, hintPal.color(QPalette::PlaceholderText));
+    m_httpsHint->setPalette(hintPal);
+    m_httpsHint->hide();
+
     m_status = new QLabel(this);
     m_status->setAlignment(Qt::AlignCenter);
     m_status->setTextFormat(Qt::PlainText);
@@ -66,6 +77,7 @@ PhoneCameraDialog::PhoneCameraDialog(QWidget *parent)
     layout->addWidget(m_title);
     layout->addWidget(m_qr, 0, Qt::AlignCenter);
     layout->addWidget(m_url);
+    layout->addWidget(m_httpsHint);
     layout->addWidget(m_status);
     layout->addLayout(buttons);
     layout->setSizeConstraint(QLayout::SetFixedSize);
@@ -78,11 +90,13 @@ void PhoneCameraDialog::setSessionUrl(const QUrl &sessionUrl)
     if (sessionUrl.isEmpty()) {
         m_qrImage = { };
         m_url->clear();
+        m_httpsHint->hide();
     } else {
         const QString urlText = sessionUrl.toString();
         m_qrImage = Scanner::qrCodeImage(urlText, 560);
         m_url->setText(u"<a href=\""_qs + urlText.toHtmlEscaped() + u"\">" + urlText.toHtmlEscaped()
                        + u"</a>");
+        m_httpsHint->setVisible(sessionUrl.scheme() == u"https"_qs);
     }
     updateQrPixmap();
 }
@@ -129,6 +143,7 @@ void PhoneCameraDialog::languageChange()
 {
     setWindowTitle(tr("Phone Camera"));
     m_title->setText(tr("Scan this QR code with your phone's camera"));
+    m_httpsHint->setText(tr("First time? Tap Show Details → Visit this website on your phone."));
     m_disconnect->setText(tr("Disconnect"));
     m_disconnect->setToolTip(tr("Stop the phone camera. The phone will need to scan a new QR code to connect again."));
     m_close->setText(tr("Close"));

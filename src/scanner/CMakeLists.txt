@@ -53,6 +53,15 @@ if (BS_DESKTOP AND BS_PHONE_CAMERA)
     target_link_libraries(scanner_module PRIVATE
         Qt6::HttpServer
     )
+    if (WIN32)
+        target_link_libraries(scanner_module PRIVATE crypt32)
+    else()
+        find_package(OpenSSL QUIET)
+        if (OpenSSL_FOUND)
+            target_link_libraries(scanner_module PRIVATE OpenSSL::Crypto)
+            target_compile_definitions(scanner_module PRIVATE BS_PHONE_CAMERA_OPENSSL)
+        endif()
+    endif()
     target_compile_definitions(scanner_module PUBLIC BS_HAS_PHONE_CAMERA)
 endif()
 

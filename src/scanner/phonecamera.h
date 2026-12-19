@@ -17,10 +17,12 @@ class PhoneCameraServerPrivate;
 
 // Lets a phone on the same local network act as the camera for the item scanner.
 //
-// start() opens a small HTTP server on all IPv4 interfaces and a random port. The session URL
-// (url()) contains a random token that is generated for every start. A phone that opens this URL
-// (for example by scanning qrImage()) gets a small page with a camera capture button. Each photo
-// the phone sends is decoded and emitted via imageReceived().
+// start() opens a small local HTTPS server (using an ephemeral self-signed certificate for the
+// LAN IP, falling back to plain HTTP if TLS is unavailable) on all IPv4 interfaces and a random
+// port. The session URL (url()) contains a random token that is generated for every start. A
+// phone that opens this URL (for example by scanning qrImage()) gets a live 1-tap camera page
+// (with a file-input fallback). Each photo the phone sends is decoded and emitted via
+// imageReceived().
 class PhoneCameraServer : public QObject
 {
     Q_OBJECT
@@ -32,6 +34,7 @@ public:
     bool start();
     void stop();
     bool isListening() const;
+    bool isHttps() const;
 
     // Creates a new session token. The URL handed out before stops working.
     void newSessionToken();

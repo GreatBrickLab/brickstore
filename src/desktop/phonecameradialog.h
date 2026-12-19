@@ -33,14 +33,15 @@ protected:
     void resizeEvent(QResizeEvent *e) override;
 
 private:
-    void updateQrPixmap();
     void languageChange();
+    void updateQrPixmap();
 
-    QLabel *m_title;
-    QLabel *m_qr;
-    QLabel *m_url;
-    QLabel *m_status;
-    QPushButton *m_disconnect;
-    QPushButton *m_close;
+    QLabel *m_title = nullptr;
+    QLabel *m_qr = nullptr;
+    QLabel *m_url = nullptr;
+    QLabel *m_httpsHint = nullptr;
+    QLabel *m_status = nullptr;
+    QPushButton *m_disconnect = nullptr;
+    QPushButton *m_close = nullptr;
     QImage m_qrImage;
 };
