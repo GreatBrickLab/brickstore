@@ -4,6 +4,7 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 
 #include <QWidget>
 #include <QHash>
@@ -65,6 +66,17 @@ public:
     void setActiveDrawer(const QString &drawer);
     static QString suggestNextDrawer(const QString &previous);
     bool addLotWithDrawer(BrickLink::Lot *lot, bool merge);
+    BrickLink::Lot *lastAddedLot() const { return m_lastAddedLot; }
+
+    // Drawer filter (used by Sorting Cockpit Left Drawer Rail)
+    void setDrawerFilter(const QString &drawer);
+    void clearDrawerFilter();
+    bool hasDrawerFilter() const { return m_drawerFilter.has_value(); }
+    QString drawerFilter() const { return m_drawerFilter.value_or(QString()); }
+
+    // Hide classic Group-By bar when Sorting Cockpit Left Drawer Rail is active
+    void setGroupControlBarHidden(bool hidden);
+    bool isGroupControlBarHidden() const { return m_groupControlBarHidden; }
 
     // Per-file collapsible column grouping
     enum class GroupBy {
@@ -91,6 +103,8 @@ signals:
     void currentColumnOrderChanged(const QVector<int> &newOrder);
     void activeDrawerChanged(const QString &drawer);
     void groupByChanged(View::GroupBy mode);
+    void drawerFilterChanged(const QString &drawer, bool active);
+    void lotAdded(BrickLink::Lot *lot);
 
 protected:
     void resizeEvent(QResizeEvent *e) override;
@@ -144,6 +158,9 @@ private:
     ActionManager::ActionTable m_actionTable;
 
     QString              m_activeDrawer;
+    std::optional<QString> m_drawerFilter;
+    bool                 m_groupControlBarHidden = false;
+    BrickLink::Lot *     m_lastAddedLot = nullptr;
     GroupBy              m_groupBy = GroupBy::None;
     QSet<QString>        m_collapsedGroups;
     QStringList          m_groupOrder;

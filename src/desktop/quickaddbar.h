@@ -54,7 +54,31 @@ public:
     void setActiveDrawer(const QString &drawer);
     void promptNewDrawer();
 
+    struct ScanCandidate {
+        const BrickLink::Item *item = nullptr;
+        const BrickLink::Color *color = nullptr;
+        double score = 0.0;
+    };
+
     bool addCurrentItem();
+
+    // Auto-add on phone scan + in-place runner-up candidate swapping
+    bool isAutoAddOnScan() const { return m_autoAddOnScan; }
+    void setAutoAddOnScan(bool enabled);
+
+    void applyScannedCandidates(const QVector<ScanCandidate> &candidates);
+    bool swapLastAddedToCandidate(int index);
+    bool cycleNextMatch();
+    void clearScanCandidates();
+
+    const QVector<ScanCandidate> &lastCandidates() const { return m_lastCandidates; }
+    int activeCandidateIndex() const { return m_activeCandidateIndex; }
+    BrickLink::Lot *lastAutoAddedLot() const { return m_lastAutoAddedLot; }
+    bool hasAutoAddedLot() const;
+
+    // Compact Cockpit mode hides controls that Sorting Cockpit's own chrome provides
+    void setCompactCockpitMode(bool compact);
+    bool isCompactCockpitMode() const { return m_compactCockpitMode; }
 
     // Selects a phone-scanned item (and the predicted color when it is valid) and readies the
     // bar so that pressing Enter adds it. score is the match confidence in the range 0..1.
@@ -63,6 +87,9 @@ public:
 #if defined(BS_HAS_PHONE_CAMERA)
     void showPhoneCamera();
     bool isPhoneCameraRunning() const;
+    bool isPhoneConnected() const { return m_phoneConnected; }
+    QString phoneStatusText() const { return m_phoneStatus; }
+    bool phoneStatusIsError() const { return m_phoneStatusError; }
 #endif
 
     QLineEdit *drawerEdit() const { return m_drawerEdit; }
@@ -80,6 +107,9 @@ public:
 signals:
     void toggleAddItemsRequested();
     void multiPartScanRequested();
+    void autoAddOnScanChanged(bool enabled);
+    void scanCandidatesChanged();
+    void phoneCameraStateChanged(bool running, bool connected, const QString &status, bool error);
 
 protected:
     void changeEvent(QEvent *e) override;
@@ -108,6 +138,7 @@ private:
 
     QLineEdit *m_drawerEdit = nullptr;
     QToolButton *m_newDrawerButton = nullptr;
+    QFrame *m_drawerDivider = nullptr;
     QLineEdit *m_searchEdit = nullptr;
     QStandardItemModel *m_completerModel = nullptr;
     QCompleter *m_completer = nullptr;
@@ -121,11 +152,17 @@ private:
     QLabel *m_statusLabel = nullptr;
     QTimer *m_statusTimer = nullptr;
 
+    QFrame *m_rightDivider = nullptr;
     QToolButton *m_addDockButton = nullptr;
     QToolButton *m_scanButton = nullptr;
 
     bool m_updatingSearchText = false;
     bool m_statusIsError = false;
+    bool m_compactCockpitMode = false;
+    bool m_autoAddOnScan = false;
+    QVector<ScanCandidate> m_lastCandidates;
+    int m_activeCandidateIndex = -1;
+    BrickLink::Lot *m_lastAutoAddedLot = nullptr;
 
 #if defined(BS_HAS_PHONE_CAMERA)
     Scanner::PhoneCameraServer *m_phoneCamera = nullptr;

@@ -35,6 +35,9 @@ class DocumentModel;
 class AddItemDialog;
 class QuickAddBar;
 class MultiPartScannerDialog;
+class DrawerRailWidget;
+class CockpitTopBar;
+class CockpitInspectorWidget;
 class ScriptManager;
 class ImportInventoryDialog;
 class ImportOrderDialog;
@@ -79,6 +82,12 @@ public:
     const QVector<QDockWidget *> &dockWidgets() const { return m_dock_widgets; }
     QDockWidget *multiPartScanDock() const { return m_multipart_dock; }
     MultiPartScannerDialog *multiPartScannerDialog() const;
+
+    void setSortingCockpitMode(bool enabled);
+    bool isSortingCockpitMode() const { return m_sortingCockpitMode; }
+    DrawerRailWidget *drawerRail() const { return m_drawerRail; }
+    CockpitTopBar *cockpitTopBar() const { return m_cockpitTopBar; }
+    CockpitInspectorWidget *cockpitInspector() const { return m_cockpitInspector; }
 
 public slots:
     void blockUpdate(bool blocked);
@@ -142,6 +151,15 @@ private:
     QPointer<AddItemDialog> m_add_dialog;
     QuickAddBar *m_quickAddBar = nullptr;
     bool m_quickAddBarUserVisible = true;
+    bool m_sortingCockpitMode = false;
+    bool m_cockpitInspectorVisible = true;
+    bool m_savedClassicToolbarVisible = true;
+    bool m_savedClassicQuickAddVisible = true;
+    QByteArray m_savedClassicState;
+    QSplitter *m_cockpitSplitter = nullptr;
+    CockpitTopBar *m_cockpitTopBar = nullptr;
+    DrawerRailWidget *m_drawerRail = nullptr;
+    CockpitInspectorWidget *m_cockpitInspector = nullptr;
     QPointer<MultiPartScannerDialog> m_multipart_dialog;
     QDockWidget *m_multipart_dock = nullptr;
     QPointer<ImportInventoryDialog> m_importinventory_dialog;

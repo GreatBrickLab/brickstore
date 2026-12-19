@@ -28,6 +28,7 @@
 #include <QToolButton>
 #include <QPushButton>
 #include "desktop/quickaddbar.h"
+#include "desktop/sortingcockpit.h"
 #include "desktop/view.h"
 
 class TestInlineAdd : public QObject
@@ -641,6 +642,260 @@ private slots:
         view->setGroupBy(View::GroupBy::None);
         addDock->hide();
         mpDock->hide();
+    }
+
+
+    void testSortingCockpitToggleAndDrawerFilter()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *qab = mw->quickAddBar();
+
+        // Start clean
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3023 = findPart("3023");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *black = BrickLink::core()->color(11);
+        QVERIFY(p3001 && p3023 && red && black);
+
+        qab->setActiveDrawer(u"A1-04"_qs);
+        qab->selectItem(p3023);
+        qab->selectColor(black);
+        qab->setQuantity(12);
+        QVERIFY(qab->addCurrentItem());
+
+        qab->setActiveDrawer(u"A1-05"_qs);
+        qab->selectItem(p3001);
+        qab->selectColor(red);
+        qab->setQuantity(8);
+        QVERIFY(qab->addCurrentItem());
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 2);
+
+        // Toggle Sorting Cockpit ON
+        mw->setSortingCockpitMode(true);
+        waitMs(120);
+        QVERIFY(mw->isSortingCockpitMode());
+        QVERIFY(mw->drawerRail()->isVisible());
+        QVERIFY(mw->cockpitTopBar()->isVisible());
+        QVERIFY(mw->cockpitInspector()->isVisible());
+        QVERIFY(view->isGroupControlBarHidden());
+        for (QDockWidget *d : mw->dockWidgets())
+            QVERIFY(!d->isVisible());
+
+        // Drawer Rail filtering
+        view->setDrawerFilter(u"A1-04"_qs);
+        QVERIFY(view->hasDrawerFilter());
+        int hiddenCount = 0;
+        int visibleCount = 0;
+        for (int r = 0; r < model->rowCount(); ++r) {
+            const auto *lot = model->lot(model->index(r, 0));
+            if (lot->remarks() == u"A1-04"_qs) {
+                QVERIFY(!view->isTableRowHidden(r));
+                ++visibleCount;
+            } else {
+                QVERIFY(view->isTableRowHidden(r));
+                ++hiddenCount;
+            }
+        }
+        QCOMPARE(visibleCount, 1);
+        QCOMPARE(hiddenCount, 1);
+
+        view->clearDrawerFilter();
+        QVERIFY(!view->hasDrawerFilter());
+        for (int r = 0; r < model->rowCount(); ++r)
+            QVERIFY(!view->isTableRowHidden(r));
+
+        // Toggle OFF -> restores Classic chrome
+        mw->setSortingCockpitMode(false);
+        waitMs(120);
+        QVERIFY(!mw->isSortingCockpitMode());
+        QVERIFY(!mw->drawerRail()->isVisible());
+        QVERIFY(!mw->cockpitTopBar()->isVisible());
+        QVERIFY(!mw->cockpitInspector()->isVisible());
+        QVERIFY(!view->isGroupControlBarHidden());
+
+        // Toggle ON again cleanly
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+        QVERIFY(mw->isSortingCockpitMode());
+        mw->setSortingCockpitMode(false);
+    }
+
+    void testAutoAddAndInPlaceCandidateSwap()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *qab = mw->quickAddBar();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *p3020 = findPart("3020");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3001 && p3003 && p3020 && red);
+
+        qab->setActiveDrawer(u"A1-05"_qs);
+        qab->setQuantity(4);
+        qab->setCondition(BrickLink::Condition::Used);
+        qab->setAutoAddOnScan(true);
+        QVERIFY(qab->isAutoAddOnScan());
+
+        const QVector<QuickAddBar::ScanCandidate> cands = {
+            { p3001, red, 0.94 },
+            { p3003, red, 0.68 },
+            { p3020, red, 0.42 },
+        };
+        qab->applyScannedCandidates(cands);
+        waitMs(80);
+
+        QCOMPARE(model->rowCount(), 1);
+        QVERIFY(qab->hasAutoAddedLot());
+        QCOMPARE(qab->activeCandidateIndex(), 0);
+        QCOMPARE(model->lot(model->index(0, 0))->item(), p3001);
+        QCOMPARE(model->lot(model->index(0, 0))->remarks(), u"A1-05"_qs);
+        QCOMPARE(model->lot(model->index(0, 0))->quantity(), 4);
+
+        // Gaming Mouse Btn 3 (quickadd_next_match) swaps in-place to #2 while keeping Drawer & Qty
+        QVERIFY(qab->cycleNextMatch());
+        waitMs(60);
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(qab->activeCandidateIndex(), 1);
+        QCOMPARE(model->lot(model->index(0, 0))->item(), p3003);
+        QCOMPARE(model->lot(model->index(0, 0))->remarks(), u"A1-05"_qs);
+        QCOMPARE(model->lot(model->index(0, 0))->quantity(), 4);
+
+        // Undo reverts the in-place swap cleanly back to #1
+        model->undoStack()->undo();
+        waitMs(40);
+        QCOMPARE(model->lot(model->index(0, 0))->item(), p3001);
+
+        // Second undo removes the auto-added lot cleanly
+        model->undoStack()->undo();
+        waitMs(40);
+        QCOMPARE(model->rowCount(), 0);
+
+        qab->setAutoAddOnScan(false);
+        qab->clearScanCandidates();
+    }
+
+    void testCockpitLiveAnalyticsAndSplitDetection()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3023 = findPart("3023");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *black = BrickLink::core()->color(11);
+        QVERIFY(p3001 && p3023 && red && black);
+
+        auto addLot = [&](const BrickLink::Item *it, const BrickLink::Color *col, int qty, double price, const QString &drawer) {
+            auto *l = new BrickLink::Lot(it, col);
+            l->setQuantity(qty);
+            l->setPrice(price);
+            l->setRemarks(drawer);
+            model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+        };
+
+        // Deliberate split: 3001 Red in both A1-04 and A1-05
+        addLot(p3001, red, 10, 0.15, u"A1-04"_qs);
+        addLot(p3001, red, 6,  0.15, u"A1-05"_qs);
+        addLot(p3023, black, 20, 0.0, u"A1-03"_qs); // unpriced
+        waitMs(80);
+
+        const auto stats = CockpitAnalytics::compute(model, u"A1-05"_qs);
+        QCOMPARE(stats.totalLots, 3);
+        QCOMPARE(stats.totalPieces, 36);
+        QVERIFY(stats.totalWeightGrams > 0.0);
+        QVERIFY(qAbs(stats.totalValue - (16 * 0.15)) < 0.001);
+        QCOMPARE(stats.unpricedLots, 1);
+        QCOMPARE(stats.drawers.size(), 3);
+        QCOMPARE(stats.drawers.first().key, u"A1-05"_qs); // Active drawer listed first
+        QCOMPARE(stats.splitLots.size(), 1);
+        QCOMPARE(stats.splitLots.first().item, p3001);
+        QCOMPARE(stats.splitLots.first().color, red);
+        QCOMPARE(stats.splitLots.first().totalPieces, 16);
+        QCOMPARE(stats.splitLots.first().drawers, QStringList({ u"A1-04"_qs, u"A1-05"_qs }));
+    }
+
+    void testCaptureSortingCockpitScreenshots()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *qab = mw->quickAddBar();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *p3020 = findPart("3020");
+        const auto *p3023 = findPart("3023");
+        const auto *p3004 = findPart("3004");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *black = BrickLink::core()->color(11);
+        const auto *yellow = BrickLink::core()->color(3);
+        const auto *lbg = BrickLink::core()->color(86);
+        const auto *blue = BrickLink::core()->color(7);
+        QVERIFY(p3001 && p3003 && p3020 && p3023 && p3004);
+
+        auto addLot = [&](const BrickLink::Item *it, const BrickLink::Color *col, int qty, double price, const QString &drawer) {
+            auto *l = new BrickLink::Lot(it, col);
+            l->setQuantity(qty);
+            l->setPrice(price);
+            l->setCondition(BrickLink::Condition::Used);
+            l->setRemarks(drawer);
+            model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+        };
+
+        addLot(p3020, yellow, 24, 0.08, u"A1-03"_qs);
+        addLot(p3004, lbg,    16, 0.11, u"A1-03"_qs);
+        addLot(p3023, black,  32, 0.06, u"A1-04"_qs);
+        addLot(p3001, red,    12, 0.18, u"A1-04"_qs);
+        addLot(p3003, blue,   14, 0.12, u"A1-05"_qs);
+        addLot(p3004, black,  18, 0.00, u"A1-05"_qs);
+        waitMs(80);
+
+        mw->resize(1440, 900);
+        qab->setActiveDrawer(u"A1-05"_qs);
+        qab->setAutoAddOnScan(true);
+        qab->setQuantity(6);
+        qab->applyScannedCandidates({
+            { p3001, red, 0.94 },
+            { p3003, red, 0.68 },
+            { p3020, red, 0.42 },
+        });
+        waitMs(100);
+
+        mw->setSortingCockpitMode(true);
+        mw->cockpitInspector()->setCurrentTab(CockpitInspectorWidget::TabAnalytics);
+        waitMs(350);
+        QVERIFY(mw->grab().save(u"/home/box/sorting_cockpit_main.png"_qs));
+
+        mw->cockpitInspector()->setCurrentTab(CockpitInspectorWidget::TabScan);
+        waitMs(250);
+        QVERIFY(mw->grab().save(u"/home/box/sorting_cockpit_scan.png"_qs));
+
+        qab->setAutoAddOnScan(false);
+        qab->clearScanCandidates();
+        mw->setSortingCockpitMode(false);
     }
 
     void cleanupTestCase()

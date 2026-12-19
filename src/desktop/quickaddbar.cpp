@@ -85,9 +85,9 @@ QuickAddBar::QuickAddBar(QWidget *parent)
     m_newDrawerButton->setObjectName(u"quickAddNewDrawer"_qs);
     m_newDrawerButton->setAutoRaise(true);
 
-    auto *drawerDivider = new QFrame(this);
-    drawerDivider->setFrameShape(QFrame::VLine);
-    drawerDivider->setFrameShadow(QFrame::Sunken);
+    m_drawerDivider = new QFrame(this);
+    m_drawerDivider->setFrameShape(QFrame::VLine);
+    m_drawerDivider->setFrameShadow(QFrame::Sunken);
 
     m_searchEdit = new QLineEdit(this);
     m_searchEdit->setObjectName(u"quickAddSearch"_qs);
@@ -163,9 +163,9 @@ QuickAddBar::QuickAddBar(QWidget *parent)
         m_statusLabel->setVisible(false);
     });
 
-    auto *divider = new QFrame(this);
-    divider->setFrameShape(QFrame::VLine);
-    divider->setFrameShadow(QFrame::Sunken);
+    m_rightDivider = new QFrame(this);
+    m_rightDivider->setFrameShape(QFrame::VLine);
+    m_rightDivider->setFrameShadow(QFrame::Sunken);
 
     m_addDockButton = new QToolButton(this);
     m_addDockButton->setObjectName(u"quickAddDockToggle"_qs);
@@ -182,7 +182,7 @@ QuickAddBar::QuickAddBar(QWidget *parent)
 
     layout->addWidget(m_drawerEdit, 0);
     layout->addWidget(m_newDrawerButton, 0);
-    layout->addWidget(drawerDivider, 0);
+    layout->addWidget(m_drawerDivider, 0);
     layout->addWidget(m_searchEdit, 4);
     layout->addWidget(m_colorCombo, 1);
     layout->addWidget(m_qtySpin, 0);
@@ -190,7 +190,7 @@ QuickAddBar::QuickAddBar(QWidget *parent)
     layout->addWidget(m_mergeCheck, 0);
     layout->addWidget(m_addButton, 0);
     layout->addWidget(m_statusLabel, 0);
-    layout->addWidget(divider, 0);
+    layout->addWidget(m_rightDivider, 0);
     layout->addWidget(m_addDockButton, 0);
     layout->addWidget(m_scanButton, 0);
 #if defined(BS_HAS_PHONE_CAMERA)
@@ -205,6 +205,7 @@ QuickAddBar::QuickAddBar(QWidget *parent)
 #endif
 
     m_lastColorId = Config::inst()->value(u"MainWindow/QuickAddBar/ColorId"_qs, 11u).toUInt();
+    m_autoAddOnScan = Config::inst()->value(u"MainWindow/QuickAddBar/AutoAddOnScan"_qs, false).toBool();
 
     connect(m_searchEdit, &QLineEdit::textEdited, this, [this]() {
         if (m_updatingSearchText)
@@ -257,6 +258,7 @@ void QuickAddBar::attach(View *view)
         disconnect(m_view, &View::activeDrawerChanged, this, nullptr);
 
     m_view = view;
+    m_lastAutoAddedLot = nullptr;
     if (m_view) {
         m_drawerEdit->setText(m_view->activeDrawer());
         connect(m_view, &View::activeDrawerChanged, this, [this](const QString &drawer) {
@@ -685,7 +687,8 @@ void QuickAddBar::updateAddEnabled()
 void QuickAddBar::showStatus(const QString &text, int durationMs)
 {
     m_statusLabel->setText(text);
-    m_statusLabel->setVisible(!text.isEmpty());
+    const bool suppressForRunnerUp = m_compactCockpitMode && !m_lastCandidates.isEmpty() && !m_statusIsError;
+    m_statusLabel->setVisible(!text.isEmpty() && !suppressForRunnerUp);
     const bool isDark = palette().color(QPalette::Window).lightness() < 128;
     if (m_statusIsError) {
         m_statusLabel->setStyleSheet(isDark
@@ -706,38 +709,193 @@ void QuickAddBar::showScanMessage(const QString &text, bool error)
     showStatus(text, error ? 6000 : 12000);
 }
 
-void QuickAddBar::applyScannedMatch(const BrickLink::Item *item, const BrickLink::Color *color, double score)
+void QuickAddBar::setAutoAddOnScan(bool enabled)
 {
-    if (!item) {
+    if (m_autoAddOnScan == enabled)
+        return;
+    m_autoAddOnScan = enabled;
+    Config::inst()->setValue(u"MainWindow/QuickAddBar/AutoAddOnScan"_qs, enabled);
+    emit autoAddOnScanChanged(enabled);
+}
+
+bool QuickAddBar::hasAutoAddedLot() const
+{
+    return m_view && m_view->model() && m_lastAutoAddedLot
+            && m_view->model()->index(m_lastAutoAddedLot).isValid();
+}
+
+void QuickAddBar::setCompactCockpitMode(bool compact)
+{
+    if (m_compactCockpitMode == compact)
+        return;
+    m_compactCockpitMode = compact;
+    if (m_drawerEdit)
+        m_drawerEdit->setVisible(!compact);
+    if (m_newDrawerButton)
+        m_newDrawerButton->setVisible(!compact);
+    if (m_drawerDivider)
+        m_drawerDivider->setVisible(!compact);
+    if (m_rightDivider)
+        m_rightDivider->setVisible(!compact);
+    if (m_addDockButton)
+        m_addDockButton->setVisible(!compact);
+    if (m_scanButton)
+        m_scanButton->setVisible(!compact);
+#if defined(BS_HAS_PHONE_CAMERA)
+    if (m_phoneButton)
+        m_phoneButton->setVisible(!compact);
+#endif
+    if (compact) {
+        const bool isDark = palette().color(QPalette::Window).lightness() < 128;
+        setStyleSheet(isDark
+            ? u"QFrame#QuickAddBar { background: #1F2630; border-bottom: 1px solid #2D3748; } "
+              "QPushButton#quickAddButton { background: #0B556E; color: #FFFFFF; border: none; border-radius: 6px; padding: 5px 14px; font-weight: 600; } "
+              "QPushButton#quickAddButton:hover { background: #0F6A88; }"_qs
+            : u"QFrame#QuickAddBar { background: #FFFFFF; border-bottom: 1px solid #DCE3EA; } "
+              "QPushButton#quickAddButton { background: #033D4F; color: #FFFFFF; border: none; border-radius: 6px; padding: 5px 14px; font-weight: 600; } "
+              "QPushButton#quickAddButton:hover { background: #055068; }"_qs);
+        if (m_addButton)
+            m_addButton->setIcon(QIcon());
+        if (m_statusLabel && !m_lastCandidates.isEmpty())
+            m_statusLabel->setVisible(false);
+    } else {
+        setStyleSheet(u"QFrame#QuickAddBar { border-bottom: 1px solid palette(mid); }"_qs);
+        if (m_addButton)
+            m_addButton->setIcon(QIcon::fromTheme(u"vcs-added"_qs));
+    }
+}
+
+void QuickAddBar::clearScanCandidates()
+{
+    m_lastCandidates.clear();
+    m_activeCandidateIndex = -1;
+    m_lastAutoAddedLot = nullptr;
+    emit scanCandidatesChanged();
+}
+
+void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidates)
+{
+    QVector<ScanCandidate> valid;
+    valid.reserve(candidates.size());
+    for (const auto &c : candidates) {
+        if (c.item)
+            valid.append(c);
+    }
+
+    if (valid.isEmpty()) {
+        m_lastCandidates.clear();
+        m_activeCandidateIndex = -1;
+        m_lastAutoAddedLot = nullptr;
         showScanMessage(tr("No match — try again"), true);
+        emit scanCandidatesChanged();
         return;
     }
 
-    selectItem(item);
+    m_lastCandidates = valid;
+    m_activeCandidateIndex = 0;
+    m_lastAutoAddedLot = nullptr;
 
-    const bool hasColors = item->itemType() && item->itemType()->hasColors();
+    const auto &best = m_lastCandidates.constFirst();
+    selectItem(best.item);
+
+    const bool hasColors = best.item->itemType() && best.item->itemType()->hasColors();
     if (hasColors) {
-        if (color && (color->id() != 0))
-            selectColor(color);
-        else if (!item->knownColors().contains(currentColor()) && !item->knownColors().isEmpty())
-            selectColor(item->knownColors().constFirst());
+        if (best.color && (best.color->id() != 0))
+            selectColor(best.color);
+        else if (!best.item->knownColors().contains(currentColor()) && !best.item->knownColors().isEmpty())
+            selectColor(best.item->knownColors().constFirst());
     }
 
-    const QString itemId = QString::fromLatin1(item->id());
-    const int pct = qBound(0, qRound(score * 100.0), 100);
+    const QString itemId = QString::fromLatin1(best.item->id());
+    const int pct = qBound(0, qRound(best.score * 100.0), 100);
     const auto *col = currentColor();
-    QString msg = (score > 0.0) ? tr("Scanned: %1 (%2%)").arg(itemId).arg(pct)
-                                : tr("Scanned: %1").arg(itemId);
-    if (hasColors && col && (col->id() != 0))
-        msg += u" "_qs + col->name();
-    m_statusLabel->setToolTip(tr("%1 — %2. Press Enter to add.").arg(msg, item->name()));
-    m_statusIsError = false;
-    showStatus(msg + tr(" — Enter to add"), 12000);
+
+    if (m_autoAddOnScan && m_view && m_view->model()) {
+        if (addCurrentItem()) {
+            m_lastAutoAddedLot = m_view->lastAddedLot();
+            QString msg = (best.score > 0.0)
+                    ? tr("Auto-added %1 (%2%)").arg(itemId).arg(pct)
+                    : tr("Auto-added %1").arg(itemId);
+            if (hasColors && col && (col->id() != 0))
+                msg += u" "_qs + col->name();
+            m_statusLabel->setToolTip(tr("%1 — %2. Click a runner-up or press Ctrl+Alt+N to swap.").arg(msg, best.item->name()));
+            m_statusIsError = false;
+            showStatus(msg, 10000);
+        }
+    } else {
+        QString msg = (best.score > 0.0) ? tr("Scanned: %1 (%2%)").arg(itemId).arg(pct)
+                                         : tr("Scanned: %1").arg(itemId);
+        if (hasColors && col && (col->id() != 0))
+            msg += u" "_qs + col->name();
+        m_statusLabel->setToolTip(tr("%1 — %2. Press Enter to add.").arg(msg, best.item->name()));
+        m_statusIsError = false;
+        showStatus(msg + tr(" — Enter to add"), 12000);
+    }
 
     m_searchEdit->setFocus(Qt::OtherFocusReason);
     m_searchEdit->selectAll();
     if (m_completer->popup())
         m_completer->popup()->hide();
+
+    emit scanCandidatesChanged();
+}
+
+bool QuickAddBar::swapLastAddedToCandidate(int index)
+{
+    if (index < 0 || index >= m_lastCandidates.size())
+        return false;
+
+    const auto &cand = m_lastCandidates.at(index);
+    if (!cand.item)
+        return false;
+
+    m_activeCandidateIndex = index;
+    selectItem(cand.item);
+
+    const bool hasColors = cand.item->itemType() && cand.item->itemType()->hasColors();
+    if (hasColors) {
+        if (cand.color && (cand.color->id() != 0))
+            selectColor(cand.color);
+        else if (!cand.item->knownColors().contains(currentColor()) && !cand.item->knownColors().isEmpty())
+            selectColor(cand.item->knownColors().constFirst());
+    }
+
+    const QString itemId = QString::fromLatin1(cand.item->id());
+    if (hasAutoAddedLot()) {
+        BrickLink::Lot updated(*m_lastAutoAddedLot);
+        updated.setItem(cand.item);
+        if (!hasColors)
+            updated.setColor(BrickLink::core()->color(0));
+        else if (cand.color && (cand.color->id() != 0))
+            updated.setColor(cand.color);
+        // Preserve active drawer (Remarks), Qty, Condition, and Price in-place!
+        m_view->model()->changeLot(m_lastAutoAddedLot, updated);
+        m_statusIsError = false;
+        showStatus(tr("Swapped in-place → %1 (#%2)").arg(itemId).arg(index + 1), 8000);
+    } else {
+        m_statusIsError = false;
+        showStatus(tr("Selected #%1: %2").arg(index + 1).arg(itemId), 8000);
+    }
+
+    emit scanCandidatesChanged();
+    return true;
+}
+
+bool QuickAddBar::cycleNextMatch()
+{
+    if (m_lastCandidates.size() < 2)
+        return false;
+    const int nextIndex = (m_activeCandidateIndex + 1) % m_lastCandidates.size();
+    return swapLastAddedToCandidate(nextIndex);
+}
+
+void QuickAddBar::applyScannedMatch(const BrickLink::Item *item, const BrickLink::Color *color, double score)
+{
+    if (!item) {
+        applyScannedCandidates({});
+        return;
+    }
+    applyScannedCandidates({ ScanCandidate { item, color, score } });
 }
 
 #if defined(BS_HAS_PHONE_CAMERA)
@@ -774,7 +932,14 @@ void QuickAddBar::showPhoneCamera()
             const BrickLink::Color *color = nullptr;
             if (!result.colors.isEmpty())
                 color = result.colors.constFirst().color;
-            applyScannedMatch(best.item, color, best.score);
+            QVector<ScanCandidate> candidates;
+            const int maxCands = std::min(5, static_cast<int>(result.items.size()));
+            candidates.reserve(maxCands);
+            for (int i = 0; i < maxCands; ++i) {
+                if (result.items.at(i).item)
+                    candidates.append(ScanCandidate { result.items.at(i).item, color, result.items.at(i).score });
+            }
+            applyScannedCandidates(candidates);
             setPhoneStatus(tr("Last scan: %1 (%2)").arg(best.item->name(),
                                                        QString::fromLatin1(best.item->id())));
             if (window())
@@ -834,6 +999,7 @@ void QuickAddBar::stopPhoneCamera()
     }
     m_phoneButton->setChecked(false);
     languageChange();
+    emit phoneCameraStateChanged(false, false, QString(), false);
 }
 
 void QuickAddBar::scanPhoneImage(const QImage &image)
@@ -858,6 +1024,7 @@ void QuickAddBar::setPhoneStatus(const QString &text, bool error)
     m_phoneStatusError = error;
     if (m_phoneCameraDialog)
         m_phoneCameraDialog->setStatus(text, error);
+    emit phoneCameraStateChanged(isPhoneCameraRunning(), m_phoneConnected, m_phoneStatus, m_phoneStatusError);
 }
 
 #endif // BS_HAS_PHONE_CAMERA

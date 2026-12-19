@@ -394,6 +394,11 @@ void ActionManager::initialize()
     A("view_toolbar",                   QT_TR_NOOP("View Toolbar"),                                                                   NoNeed, FlagCheckable);
     A("view_docks",                     QT_TR_NOOP("View Info Docks"), NoNeed, FlagMenu);
     A("view_quickadd",                  QT_TR_NOOP("View Quick-Add Bar"),                QT_TR_NOOP("Ctrl+Shift+Q", "View|QuickAddBar"), NoNeed, FlagCheckable);
+    A("view_sorting_cockpit",           QT_TR_NOOP("Sorting Cockpit Mode"),              QT_TR_NOOP("Ctrl+Shift+K", "View|SortingCockpit"), NoNeed, FlagCheckable);
+    a->m_iconName = "view-split-left-right";
+    A("quickadd_confirm",               QT_TR_NOOP("Quick Add: Confirm / Add Part"),     QT_TR_NOOP("Ctrl+Alt+A", "QuickAdd|Confirm"),     NeedDocument);
+    A("quickadd_next_match",            QT_TR_NOOP("Quick Add: Swap to Next Match"),     QT_TR_NOOP("Ctrl+Alt+N", "QuickAdd|NextMatch"),   NeedDocument);
+    A("quickadd_new_drawer",            QT_TR_NOOP("Quick Add: Start New Drawer"),       QT_TR_NOOP("Ctrl+Shift+D", "QuickAdd|NewDrawer"), NeedDocument);
     A("view_fullscreen",                QT_TR_NOOP("Full Screen"),                       QKeySequence::FullScreen,                    NoNeed, FlagCheckable);
     A("view_row_height_inc",            QT_TR_NOOP("Increase row height"),                                                            NeedDocument);
     A("view_row_height_dec",            QT_TR_NOOP("Decrease row height"),                                                            NeedDocument);

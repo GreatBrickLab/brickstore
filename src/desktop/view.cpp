@@ -562,6 +562,8 @@ View::View(Document *document, QWidget *parent)
     auto scheduleRebuildGroups = [this]() {
         if (m_groupBy != GroupBy::None)
             rebuildGroups();
+        else if (m_drawerFilter.has_value())
+            applyGroupRowVisibility();
     };
     connect(m_model, &QAbstractItemModel::rowsInserted, this, scheduleRebuildGroups);
     connect(m_model, &QAbstractItemModel::rowsRemoved, this, scheduleRebuildGroups);
@@ -898,29 +900,49 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
                 updated.setQuantity(existing->quantity() + lot->quantity());
                 m_model->changeLot(existing, updated);
                 delete lot;
+                m_lastAddedLot = existing;
+                emit lotAdded(existing);
                 const QModelIndex idx = m_model->index(existing);
                 if (idx.isValid())
                     setLatestRow(idx.row());
                 if (m_groupBy != GroupBy::None)
                     rebuildGroups();
+                else if (m_drawerFilter.has_value())
+                    applyGroupRowVisibility();
                 return true;
             }
         }
         // No matching lot in the same drawer: add as a new row rather than merging into another drawer
+        m_lastAddedLot = lot;
         m_model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew)
             .then([view = QPointer<View>(this)](int lastAddedRow) {
-                if (view && lastAddedRow >= 0)
+                if (view && lastAddedRow >= 0) {
                     view->setLatestRow(lastAddedRow);
+                    if (auto *added = view->model()->lot(view->model()->index(lastAddedRow, 0))) {
+                        view->m_lastAddedLot = added;
+                        emit view->lotAdded(added);
+                    }
+                    if (view->m_drawerFilter.has_value())
+                        view->applyGroupRowVisibility();
+                }
             });
         return true;
     }
 
     const auto mode = merge ? DocumentModel::AddLotMode::ConsolidateWithExisting
                             : DocumentModel::AddLotMode::AddAsNew;
+    m_lastAddedLot = (mode == DocumentModel::AddLotMode::AddAsNew) ? lot : nullptr;
     m_model->addLots({ lot }, mode)
         .then([view = QPointer<View>(this)](int lastAddedRow) {
-            if (view && lastAddedRow >= 0)
+            if (view && lastAddedRow >= 0) {
                 view->setLatestRow(lastAddedRow);
+                if (auto *added = view->model()->lot(view->model()->index(lastAddedRow, 0))) {
+                    view->m_lastAddedLot = added;
+                    emit view->lotAdded(added);
+                }
+                if (view->m_drawerFilter.has_value())
+                    view->applyGroupRowVisibility();
+            }
         });
     return true;
 }
@@ -987,18 +1009,49 @@ void View::setupGroupingUi()
     connect(m_collapseAllBtn, &QToolButton::clicked, this, &View::collapseAllGroups);
 }
 
+void View::setDrawerFilter(const QString &drawer)
+{
+    const QString key = drawer.trimmed().isEmpty() ? u"__EMPTY__"_qs : drawer.trimmed();
+    if (m_drawerFilter.has_value() && *m_drawerFilter == key)
+        return;
+    m_drawerFilter = key;
+    applyGroupRowVisibility();
+    emit drawerFilterChanged(key, true);
+}
+
+void View::clearDrawerFilter()
+{
+    if (!m_drawerFilter.has_value())
+        return;
+    m_drawerFilter.reset();
+    applyGroupRowVisibility();
+    emit drawerFilterChanged(QString(), false);
+}
+
+void View::setGroupControlBarHidden(bool hidden)
+{
+    if (m_groupControlBarHidden == hidden)
+        return;
+    m_groupControlBarHidden = hidden;
+    if (m_groupControlBar)
+        m_groupControlBar->setVisible(!hidden);
+    if (m_groupListScroll)
+        m_groupListScroll->setVisible(!hidden && m_groupBy != GroupBy::None);
+    updateLayoutGeometry();
+}
+
 void View::updateLayoutGeometry()
 {
     const QRect r = rect();
     int top = r.top();
 
-    if (m_groupControlBar) {
+    if (m_groupControlBar && !m_groupControlBarHidden) {
         const int barH = std::max(26, m_groupControlBar->sizeHint().height());
         m_groupControlBar->setGeometry(r.left(), top, r.width(), barH);
         top += barH;
     }
 
-    if (m_groupListScroll && m_groupListScroll->isVisible()) {
+    if (m_groupListScroll && !m_groupControlBarHidden && m_groupListScroll->isVisible()) {
         if (m_groupListContainer)
             m_groupListContainer->adjustSize();
         const int rowsH = std::max(1, static_cast<int>(m_groupOrder.size())) * 26 + 10;
@@ -1268,7 +1321,7 @@ void View::rebuildGroups()
         m_groupListLayout->addWidget(emptyLbl);
     }
 
-    m_groupListScroll->setVisible(m_groupBy != GroupBy::None);
+    m_groupListScroll->setVisible(!m_groupControlBarHidden && m_groupBy != GroupBy::None);
     if (m_groupSummaryLabel) {
         m_groupSummaryLabel->setText(tr("%1 groups · %2 expanded").arg(order.size()).arg(expandedCount));
     }
@@ -1283,7 +1336,7 @@ void View::applyGroupRowVisibility()
         return;
 
     const int rows = m_model->rowCount();
-    if (m_groupBy == GroupBy::None) {
+    if (m_groupBy == GroupBy::None && !m_drawerFilter.has_value()) {
         for (int r = 0; r < rows; ++r)
             m_table->setRowHidden(r, false);
         return;
@@ -1291,8 +1344,19 @@ void View::applyGroupRowVisibility()
 
     for (int r = 0; r < rows; ++r) {
         const auto *lot = m_model->lot(m_model->index(r, 0));
-        const QString key = groupKeyForLot(lot);
-        m_table->setRowHidden(r, m_collapsedGroups.contains(key));
+        bool hide = false;
+        if (m_drawerFilter.has_value()) {
+            const QString rem = lot ? lot->remarks().trimmed() : QString();
+            const QString drawerKey = rem.isEmpty() ? u"__EMPTY__"_qs : rem;
+            if (drawerKey != *m_drawerFilter)
+                hide = true;
+        }
+        if (!hide && m_groupBy != GroupBy::None) {
+            const QString key = groupKeyForLot(lot);
+            if (m_collapsedGroups.contains(key))
+                hide = true;
+        }
+        m_table->setRowHidden(r, hide);
     }
 }
 

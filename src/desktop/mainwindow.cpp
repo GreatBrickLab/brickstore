@@ -51,6 +51,7 @@
 #include "mainwindow_p.h"
 #include "progresscircle.h"
 #include "quickaddbar.h"
+#include "sortingcockpit.h"
 #include "rendersettingsdialog.h"
 #include "taskwidgets.h"
 #include "view.h"
@@ -144,7 +145,10 @@ QCoro::Task<> MainWindow::shutdown()
 #endif
 
         Config::inst()->setValue(u"MainWindow/Layout/Geometry"_qs, saveGeometry());
-        Config::inst()->setValue(u"MainWindow/Layout/State"_qs, saveState(DockStateVersion));
+        Config::inst()->setValue(u"MainWindow/Layout/State"_qs,
+                                 (m_sortingCockpitMode && !m_savedClassicState.isEmpty())
+                                     ? m_savedClassicState
+                                     : saveState(DockStateVersion));
 
         qApp->exit();
     }
@@ -455,7 +459,23 @@ void MainWindow::createCentralWidget()
     centralLayout->setContentsMargins(0, 0, 0, 0);
     centralLayout->setSpacing(0);
 
-    m_quickAddBar = new QuickAddBar(centralContainer);
+    m_cockpitTopBar = new CockpitTopBar(centralContainer);
+    m_cockpitTopBar->setVisible(false);
+
+    m_cockpitSplitter = new QSplitter(Qt::Horizontal, centralContainer);
+    m_cockpitSplitter->setObjectName(u"CockpitSplitter"_qs);
+    m_cockpitSplitter->setHandleWidth(1);
+    m_cockpitSplitter->setChildrenCollapsible(false);
+
+    m_drawerRail = new DrawerRailWidget(m_cockpitSplitter);
+    m_drawerRail->setVisible(false);
+
+    auto *centerColumn = new QWidget(m_cockpitSplitter);
+    auto *centerLayout = new QVBoxLayout(centerColumn);
+    centerLayout->setContentsMargins(0, 0, 0, 0);
+    centerLayout->setSpacing(0);
+
+    m_quickAddBar = new QuickAddBar(centerColumn);
     m_quickAddBarUserVisible = Config::inst()->value(u"MainWindow/QuickAddBar/Visible"_qs, true).toBool();
     m_quickAddBar->setVisible(false);
     m_quickAddBar->setEnabled(false);
@@ -477,13 +497,61 @@ void MainWindow::createCentralWidget()
         m_quickAddBar->setAddItemsDockVisible(m_add_dock->isVisible());
     }
 
-    auto *rootSplitter = new QSplitter(centralContainer);
+    auto *rootSplitter = new QSplitter(centerColumn);
     rootSplitter->setObjectName(u"RootSplitter"_qs);
     auto *vp = createViewPane(nullptr, this);
     rootSplitter->addWidget(vp);
 
-    centralLayout->addWidget(m_quickAddBar, 0);
-    centralLayout->addWidget(rootSplitter, 1);
+    centerLayout->addWidget(m_quickAddBar, 0);
+    centerLayout->addWidget(rootSplitter, 1);
+
+    m_cockpitInspector = new CockpitInspectorWidget(m_cockpitSplitter);
+    m_cockpitInspector->setVisible(false);
+
+    m_cockpitSplitter->addWidget(m_drawerRail);
+    m_cockpitSplitter->addWidget(centerColumn);
+    m_cockpitSplitter->addWidget(m_cockpitInspector);
+    m_cockpitSplitter->setStretchFactor(0, 0);
+    m_cockpitSplitter->setStretchFactor(1, 1);
+    m_cockpitSplitter->setStretchFactor(2, 0);
+
+    centralLayout->addWidget(m_cockpitTopBar, 0);
+    centralLayout->addWidget(m_cockpitSplitter, 1);
+
+    connect(m_drawerRail, &DrawerRailWidget::newDrawerRequested, this, [this]() {
+        if (m_quickAddBar)
+            m_quickAddBar->promptNewDrawer();
+    });
+    connect(m_cockpitTopBar, &CockpitTopBar::phoneScanRequested, this, [this]() {
+#if defined(BS_HAS_PHONE_CAMERA)
+        if (m_quickAddBar)
+            m_quickAddBar->showPhoneCamera();
+#endif
+    });
+    connect(m_cockpitTopBar, &CockpitTopBar::inspectorToggled, this, [this](bool open) {
+        m_cockpitInspectorVisible = open;
+        if (m_cockpitInspector && m_sortingCockpitMode)
+            m_cockpitInspector->setVisible(open);
+    });
+    connect(m_cockpitTopBar, &CockpitTopBar::classicViewRequested, this, [this]() {
+        setSortingCockpitMode(false);
+    });
+    connect(m_cockpitTopBar, &CockpitTopBar::undoRequested, this, []() {
+        if (auto *a = ActionManager::inst()->qAction("edit_undo"))
+            a->trigger();
+    });
+    connect(m_cockpitInspector, &CockpitInspectorWidget::connectPhoneRequested, this, [this]() {
+#if defined(BS_HAS_PHONE_CAMERA)
+        if (m_quickAddBar)
+            m_quickAddBar->showPhoneCamera();
+#endif
+    });
+    connect(m_cockpitInspector, &CockpitInspectorWidget::openMultiPartScanRequested, this, [this]() {
+        showMultiPartScannerDialog();
+    });
+    connect(m_cockpitInspector, &CockpitInspectorWidget::openFullCatalogRequested, this, [this]() {
+        showAddItemDialog();
+    });
 
     setCentralWidget(centralContainer);
     setActiveViewPane(vp);
@@ -790,6 +858,8 @@ void MainWindow::setupMenuBar()
               });
 
     setupMenu("menu_view", {
+                  "view_sorting_cockpit",
+                  "-",
                   "view_toolbar",
                   "view_docks",
                   "view_quickadd",
@@ -868,6 +938,8 @@ bool MainWindow::setupToolBar()
     if (actionNames.isEmpty())
         actionNames = defaultToolBarActionNames();
 
+    if (!actionNames.contains(u"view_sorting_cockpit"_qs))
+        actionNames.append(u"view_sorting_cockpit"_qs);
     actionNames = QStringList { u"go_home"_qs, u"-"_qs } + actionNames
             + QStringList { u"<>"_qs, u"widget_mcp_status"_qs, u"widget_progress"_qs, u"|"_qs };
 
@@ -1098,10 +1170,25 @@ void MainWindow::createActions()
               Config::inst()->setValue(u"MainWindow/QuickAddBar/Visible"_qs, show);
               if (m_quickAddBar) {
                   const bool hasDoc = (m_activeView != nullptr);
-                  m_quickAddBar->setVisible(show && hasDoc);
+                  m_quickAddBar->setVisible((show || m_sortingCockpitMode) && hasDoc);
                   if (show && hasDoc)
                       m_quickAddBar->focusSearch();
               }
+          } },
+        { "view_sorting_cockpit", [this](bool enabled) {
+              setSortingCockpitMode(enabled);
+          } },
+        { "quickadd_confirm", [this](bool) {
+              if (m_quickAddBar && m_activeView)
+                  m_quickAddBar->addCurrentItem();
+          } },
+        { "quickadd_next_match", [this](bool) {
+              if (m_quickAddBar && m_activeView)
+                  m_quickAddBar->cycleNextMatch();
+          } },
+        { "quickadd_new_drawer", [this](bool) {
+              if (m_quickAddBar && m_activeView)
+                  m_quickAddBar->promptNewDrawer();
           } },
         { "view_fullscreen", [this](bool fullScreen) {
               setWindowState(windowState().setFlag(Qt::WindowFullScreen, fullScreen));
@@ -1251,8 +1338,95 @@ QStringList MainWindow::defaultToolBarActionNames() const
         u"edit_price_inc_dec"_qs,
         u"-"_qs,
         u"view_column_layout_load"_qs,
+        u"-"_qs,
+        u"view_sorting_cockpit"_qs,
     };
     return actionNames;
+}
+
+void MainWindow::setSortingCockpitMode(bool enabled)
+{
+    if (m_sortingCockpitMode == enabled) {
+        if (auto *a = ActionManager::inst()->qAction("view_sorting_cockpit")) {
+            if (a->isChecked() != enabled) {
+                a->blockSignals(true);
+                a->setChecked(enabled);
+                a->blockSignals(false);
+            }
+        }
+        return;
+    }
+
+    m_sortingCockpitMode = enabled;
+    if (auto *a = ActionManager::inst()->qAction("view_sorting_cockpit")) {
+        a->blockSignals(true);
+        a->setChecked(enabled);
+        a->blockSignals(false);
+    }
+
+    if (enabled) {
+        m_savedClassicState = saveState(DockStateVersion);
+        m_savedClassicToolbarVisible = m_toolbar ? m_toolbar->isVisible() : true;
+        m_savedClassicQuickAddVisible = m_quickAddBarUserVisible;
+
+        if (m_toolbar)
+            m_toolbar->hide();
+        for (QDockWidget *dock : std::as_const(m_dock_widgets)) {
+            if (dock)
+                dock->hide();
+        }
+
+        if (m_cockpitTopBar) {
+            m_cockpitTopBar->setVisible(true);
+            m_cockpitTopBar->setInspectorOpen(m_cockpitInspectorVisible);
+            m_cockpitTopBar->refreshSummary();
+            m_cockpitTopBar->refreshCandidates();
+        }
+        if (m_drawerRail) {
+            m_drawerRail->setVisible(true);
+            m_drawerRail->refresh();
+        }
+        if (m_cockpitInspector) {
+            m_cockpitInspector->setVisible(m_cockpitInspectorVisible);
+            m_cockpitInspector->refreshAnalytics();
+        }
+        if (m_quickAddBar) {
+            m_quickAddBar->setCompactCockpitMode(true);
+            m_quickAddBar->setVisible(m_activeView != nullptr);
+        }
+        if (m_activeView)
+            m_activeView->setGroupControlBarHidden(true);
+
+        if (m_cockpitSplitter) {
+            const int totalW = std::max(960, width());
+            const int railW = 224;
+            const int inspW = m_cockpitInspectorVisible ? 340 : 0;
+            m_cockpitSplitter->setSizes({ railW, std::max(360, totalW - railW - inspW), inspW });
+        }
+    } else {
+        if (m_cockpitTopBar)
+            m_cockpitTopBar->setVisible(false);
+        if (m_drawerRail)
+            m_drawerRail->setVisible(false);
+        if (m_cockpitInspector)
+            m_cockpitInspector->setVisible(false);
+
+        if (m_quickAddBar) {
+            m_quickAddBar->setCompactCockpitMode(false);
+            m_quickAddBar->setVisible((m_activeView != nullptr) && m_savedClassicQuickAddVisible);
+        }
+        if (m_activeView) {
+            m_activeView->setGroupControlBarHidden(false);
+            m_activeView->clearDrawerFilter();
+        }
+
+        if (!m_savedClassicState.isEmpty())
+            restoreState(m_savedClassicState, DockStateVersion);
+        if (m_toolbar)
+            m_toolbar->setVisible(m_savedClassicToolbarVisible);
+    }
+
+    repositionHomeWidget();
 }
 
 View *MainWindow::activeView() const
@@ -1275,6 +1449,7 @@ void MainWindow::connectView(View *view)
     if (m_activeView) {
         Document *document = m_activeView->document();
 
+        m_activeView->setGroupControlBarHidden(false);
         m_activeView->setActive(false);
 
         disconnect(m_activeView.data(), &View::windowTitleChanged,
@@ -1307,12 +1482,21 @@ void MainWindow::connectView(View *view)
     }
     ActionManager::inst()->setActiveDocument(m_activeView ? m_activeView->document() : nullptr);
 
+    if (m_activeView)
+        m_activeView->setGroupControlBarHidden(m_sortingCockpitMode);
+
     if (m_quickAddBar) {
         m_quickAddBar->attach(m_activeView);
         const bool hasDoc = (m_activeView != nullptr);
         m_quickAddBar->setEnabled(hasDoc);
-        m_quickAddBar->setVisible(hasDoc && m_quickAddBarUserVisible);
+        m_quickAddBar->setVisible(hasDoc && (m_quickAddBarUserVisible || m_sortingCockpitMode));
     }
+    if (m_drawerRail)
+        m_drawerRail->attach(m_activeView);
+    if (m_cockpitTopBar)
+        m_cockpitTopBar->attach(m_activeView, m_quickAddBar);
+    if (m_cockpitInspector)
+        m_cockpitInspector->attach(m_activeView, m_quickAddBar);
     if (m_add_dialog) {
         m_add_dialog->attach(m_activeView);
         if (!m_activeView && m_add_dock)
