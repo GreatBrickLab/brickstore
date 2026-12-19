@@ -140,6 +140,7 @@ uint Core::scan(const QImage &image, const BrickLink::ItemType *filter, const QB
         url = QUrl(u"https://scanstation-production.up.railway.app/public/identify"_qs);
 
     } else {
+        d->scanning.remove(backend->id);
         return 0;
     }
 
