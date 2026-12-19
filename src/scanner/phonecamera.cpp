@@ -189,8 +189,8 @@ public:
         : q(q)
     { }
 
-    QHttpServerResponse handlePage(const QString &token, const QHttpServerRequest &);
-    QHttpServerResponse handleUpload(const QString &token, const QHttpServerRequest &request);
+    QHttpServerResponse handlePage(const QString &requestToken, const QHttpServerRequest &);
+    QHttpServerResponse handleUpload(const QString &requestToken, const QHttpServerRequest &request);
 
     PhoneCameraServer *q;
     QHttpServer *http = nullptr;
@@ -200,10 +200,10 @@ public:
     QString lastError;
 };
 
-QHttpServerResponse PhoneCameraServerPrivate::handlePage(const QString &token,
+QHttpServerResponse PhoneCameraServerPrivate::handlePage(const QString &requestToken,
                                                          const QHttpServerRequest &)
 {
-    if (this->token.isEmpty() || (token != this->token))
+    if (this->token.isEmpty() || (requestToken != this->token))
         return QHttpServerResponse("text/plain; charset=utf-8",
                                    QByteArray("This session code is not valid. Scan the QR code in BrickStore again."),
                                    QHttpServerResponder::StatusCode::Forbidden);
@@ -213,10 +213,10 @@ QHttpServerResponse PhoneCameraServerPrivate::handlePage(const QString &token,
     return response;
 }
 
-QHttpServerResponse PhoneCameraServerPrivate::handleUpload(const QString &token,
+QHttpServerResponse PhoneCameraServerPrivate::handleUpload(const QString &requestToken,
                                                            const QHttpServerRequest &request)
 {
-    if (this->token.isEmpty() || (token != this->token))
+    if (this->token.isEmpty() || (requestToken != this->token))
         return jsonError(QHttpServerResponder::StatusCode::Forbidden, "invalid session");
 
     const QByteArray body = request.body();
