@@ -366,7 +366,7 @@ View::View(Document *document, QWidget *parent)
               dlg->deleteLater();
               if (result == QDialog::Accepted) {
                   m_document->setPriceToGuide(dlg->time(), dlg->price(), dlg->forceUpdate(),
-                                              dlg->noPriceGuideOption());
+                                              dlg->noPriceGuideOption(), dlg->updateBricklinkLots());
               }
           } },
         { "edit_price_inc_dec", [this](bool) -> QCoro::Task<> {
