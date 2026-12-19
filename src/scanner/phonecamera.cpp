@@ -623,7 +623,8 @@ input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; poin
       })
       .catch(function () { setStatus("Could not reach BrickStore.", "error"); });
   }
-
+)HTML";
+    html += R"HTML(
   function postDrawerImage(blob) {
     setStatus("Reading drawer barcode…", "sending");
     fetch("/s/" + token + "/drawer-scan", {
