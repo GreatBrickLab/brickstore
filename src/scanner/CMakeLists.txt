@@ -43,6 +43,19 @@ if (BS_DESKTOP)
     )
 endif()
 
+if (BS_DESKTOP AND BS_PHONE_CAMERA)
+    target_sources(scanner_module PRIVATE
+        phonecamera.h
+        phonecamera.cpp
+        qrcode.h
+        qrcode.cpp
+    )
+    target_link_libraries(scanner_module PRIVATE
+        Qt6::HttpServer
+    )
+    target_compile_definitions(scanner_module PUBLIC BS_HAS_PHONE_CAMERA)
+endif()
+
 if (IOS AND (${Qt6_VERSION} VERSION_GREATER_EQUAL "6.8.0"))
     qt_add_ios_ffmpeg_libraries(${PROJECT_NAME})
 endif()

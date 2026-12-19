@@ -10,6 +10,8 @@
 #include <QStackedLayout>
 #include <QVBoxLayout>
 #include <QKeyEvent>
+#include <QPixmap>
+#include <algorithm>
 #include <QMediaDevices>
 #include <QCameraDevice>
 #include <QQmlApplicationEngine>
@@ -21,7 +23,14 @@
 #include "scanner/core.h"
 #include "scanner/capture.h"
 #include "scanner/camerapreviewwidget.h"
+#if defined(BS_HAS_PHONE_CAMERA)
+#  include "scanner/phonecamera.h"
+#endif
 #include "itemscannerdialog.h"
+
+#if defined(BS_HAS_PHONE_CAMERA)
+static const QByteArray PhoneCameraId = QByteArrayLiteral("x-brickstore-phone-camera");
+#endif
 
 using namespace std::chrono_literals;
 
@@ -75,6 +84,84 @@ ItemScannerDialog::ItemScannerDialog(QWidget *parent)
     connect(m_capture, &Scanner::Capture::cameraActiveChanged,
             m_cameraPreviewWidget, &Scanner::CameraPreviewWidget::setActive);
 
+#if defined(BS_HAS_PHONE_CAMERA)
+    m_phoneCamera = new Scanner::PhoneCameraServer(this);
+
+    m_phonePanel = new QWidget(this);
+    auto *phoneLayout = new QVBoxLayout(m_phonePanel);
+    m_phoneQr = new QLabel(m_phonePanel);
+    m_phoneQr->setAlignment(Qt::AlignCenter);
+    m_phoneQr->setMinimumSize(240, 240);
+    m_phoneQr->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    m_phoneUrl = new QLabel(m_phonePanel);
+    m_phoneUrl->setAlignment(Qt::AlignCenter);
+    m_phoneUrl->setTextFormat(Qt::RichText);
+    m_phoneUrl->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    m_phoneUrl->setOpenExternalLinks(true);
+    m_phoneUrl->setWordWrap(true);
+    m_phoneHint = new QLabel(m_phonePanel);
+    m_phoneHint->setAlignment(Qt::AlignCenter);
+    m_phoneHint->setWordWrap(true);
+    m_phoneNewCode = new QToolButton(m_phonePanel);
+    m_phoneNewCode->setFocusPolicy(Qt::NoFocus);
+    connect(m_phoneNewCode, &QToolButton::clicked, this, [this]() {
+        if (m_phoneCamera->isListening()) {
+            m_phoneCamera->newSessionToken();
+            m_phoneScanId = 0;
+            m_phoneScanning = false;
+            m_bottomStack->setCurrentWidget(m_status);
+            setPhoneStatus(tr("New session code created. Scan the new QR code with your phone."));
+            updatePhonePanel();
+        }
+    });
+    phoneLayout->addWidget(m_phoneQr, 10);
+    phoneLayout->addWidget(m_phoneUrl);
+    phoneLayout->addWidget(m_phoneHint);
+    phoneLayout->addWidget(m_phoneNewCode, 0, Qt::AlignCenter);
+
+    connect(m_phoneCamera, &Scanner::PhoneCameraServer::clientConnected, this, [this]() {
+        if (!m_phoneScanning)
+            setPhoneStatus(tr("Phone connected. Take a photo of the part."));
+    });
+    connect(m_phoneCamera, &Scanner::PhoneCameraServer::imageReceived,
+            this, &ItemScannerDialog::scanPhoneImage);
+    connect(Scanner::core(), &Scanner::Core::scanFinished, this,
+            [this](uint scanId, const QVector<Scanner::Core::Result> &itemsAndScores) {
+        if (!m_phoneScanId || (scanId != m_phoneScanId))
+            return;
+        m_phoneScanId = 0;
+        m_phoneScanning = false;
+        m_progress->setRange(0, 100);
+        m_bottomStack->setCurrentWidget(m_status);
+        updatePhonePanel();
+
+        QVector<const BrickLink::Item *> items;
+        items.reserve(itemsAndScores.size());
+        for (const auto &is : itemsAndScores)
+            items << is.item;
+
+        if (items.isEmpty()) {
+            setPhoneStatus(tr("No matching item found - try again."), true);
+        } else {
+            setPhoneStatus(tr("Sent to BrickStore! Take another."));
+            emit itemsScanned(items);
+            if (!m_pinWindow->isChecked())
+                accept();
+        }
+    });
+    connect(Scanner::core(), &Scanner::Core::scanFailed, this,
+            [this](uint scanId, const QString &error) {
+        if (!m_phoneScanId || (scanId != m_phoneScanId))
+            return;
+        m_phoneScanId = 0;
+        m_phoneScanning = false;
+        m_progress->setRange(0, 100);
+        m_bottomStack->setCurrentWidget(m_status);
+        updatePhonePanel();
+        setPhoneStatus(tr("An error occurred:") + u' ' + error, true);
+    });
+#endif
+
     m_progress = new QProgressBar(this);
     m_progress->setTextVisible(false);
     m_progress->setRange(0, 100);
@@ -106,7 +193,15 @@ ItemScannerDialog::ItemScannerDialog(QWidget *parent)
     form->addRow(m_labelBackend = new QLabel(this), m_selectBackend);
     form->addRow(m_labelItemType = new QLabel(this), itemTypesWidget);
     layout->addLayout(form);
+#if defined(BS_HAS_PHONE_CAMERA)
+    m_previewStack = new QStackedLayout();
+    m_previewStack->setContentsMargins(0, 0, 0, 0);
+    m_previewStack->addWidget(m_cameraPreviewWidget);
+    m_previewStack->addWidget(m_phonePanel);
+    layout->addLayout(m_previewStack, 100);
+#else
     layout->addWidget(m_cameraPreviewWidget, 100);
+#endif
     m_bottomStack = new QStackedLayout();
     m_bottomStack->setContentsMargins(0, 0, 0, 0);
     m_bottomStack->addWidget(m_status);
@@ -127,6 +222,13 @@ ItemScannerDialog::ItemScannerDialog(QWidget *parent)
     m_selectCamera->setCurrentIndex(-1);
     connect(m_selectCamera, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int index) {
+#if defined(BS_HAS_PHONE_CAMERA)
+        if (isPhoneCameraSelected()) {
+            setPhoneCameraActive(true);
+            return;
+        }
+        setPhoneCameraActive(false);
+#endif
         if (index >= 0)
             m_capture->setCurrentCameraId(m_selectCamera->itemData(index).toByteArray());
     });
@@ -229,6 +331,24 @@ void ItemScannerDialog::updateCameraDevices()
     }
     m_capture->setCurrentCameraId(m_selectCamera->currentData().toByteArray());
 
+#if defined(BS_HAS_PHONE_CAMERA)
+    {
+        const QSignalBlocker blocker(m_selectCamera);
+        m_selectCamera->insertSeparator(m_selectCamera->count());
+        m_selectCamera->addItem(QIcon::fromTheme(u"phone"_qs, QIcon::fromTheme(u"camera-photo"_qs)),
+                                tr("Phone Camera (Wi-Fi / QR)"), PhoneCameraId);
+        if (oldCameraId == PhoneCameraId)
+            m_selectCamera->setCurrentIndex(m_selectCamera->count() - 1);
+    }
+    if (isPhoneCameraSelected()) {
+        setEnabled(true);
+        setPhoneCameraActive(isVisible());
+        updateStatusText();
+        return;
+    }
+    setPhoneCameraActive(false);
+#endif
+
     setEnabled(!allCameraDevices.isEmpty());
     updateStatusText();
 }
@@ -266,6 +386,12 @@ void ItemScannerDialog::changeEvent(QEvent *e)
 
 void ItemScannerDialog::keyPressEvent(QKeyEvent *e)
 {
+#if defined(BS_HAS_PHONE_CAMERA)
+    if (isPhoneCameraSelected()) {
+        QDialog::keyPressEvent(e);
+        return;
+    }
+#endif
     if (e->key() == Qt::Key_Space)
         m_capture->captureAndScan();
     QDialog::keyPressEvent(e);
@@ -277,6 +403,15 @@ void ItemScannerDialog::languageChange()
     updateStatusText();
 
     m_labelCamera->setText(tr("Camera"));
+#if defined(BS_HAS_PHONE_CAMERA)
+    m_phoneHint->setText(tr("Scan QR with your phone on the same Wi-Fi to snap parts"));
+    m_phoneNewCode->setText(tr("New Session Code"));
+    int phoneIndex = m_selectCamera->findData(PhoneCameraId);
+    if (phoneIndex >= 0) {
+        const QSignalBlocker blocker(m_selectCamera);
+        m_selectCamera->setItemText(phoneIndex, tr("Phone Camera (Wi-Fi / QR)"));
+    }
+#endif
     m_labelBackend->setText(tr("Service"));
     m_labelItemType->setText(tr("Item type"));
 
@@ -285,6 +420,15 @@ void ItemScannerDialog::languageChange()
 
 void ItemScannerDialog::updateStatusText()
 {
+#if defined(BS_HAS_PHONE_CAMERA)
+    if (isPhoneCameraSelected()) {
+        if (m_phoneStatusError)
+            m_status->setText(u"<b>"_qs + m_phoneStatus.toHtmlEscaped() + u"</b>");
+        else
+            m_status->setText(m_phoneStatus.toHtmlEscaped());
+        return;
+    }
+#endif
     switch (m_capture->state()) {
     case Scanner::Capture::State::Idle:
         if (m_selectCamera->count())
@@ -303,5 +447,115 @@ void ItemScannerDialog::updateStatusText()
     }
 }
 
+
+void ItemScannerDialog::showEvent(QShowEvent *e)
+{
+    QDialog::showEvent(e);
+#if defined(BS_HAS_PHONE_CAMERA)
+    if (isPhoneCameraSelected())
+        setPhoneCameraActive(true);
+#endif
+}
+
+void ItemScannerDialog::hideEvent(QHideEvent *e)
+{
+#if defined(BS_HAS_PHONE_CAMERA)
+    setPhoneCameraActive(false);
+#endif
+    QDialog::hideEvent(e);
+}
+
+#if defined(BS_HAS_PHONE_CAMERA)
+
+bool ItemScannerDialog::isPhoneCameraSelected() const
+{
+    return m_selectCamera->currentData().toByteArray() == PhoneCameraId;
+}
+
+void ItemScannerDialog::setPhoneCameraActive(bool active)
+{
+    if (active && isPhoneCameraSelected()) {
+        // an empty id releases the local webcam
+        m_capture->setCurrentCameraId({ });
+        m_previewStack->setCurrentWidget(m_phonePanel);
+
+        if (!m_phoneCamera->isListening()) {
+            if (m_phoneCamera->start())
+                setPhoneStatus(tr("Scan QR with your phone on the same Wi-Fi to snap parts"));
+            else
+                setPhoneStatus(tr("Could not start the phone camera server:") + u' '
+                               + m_phoneCamera->lastError(), true);
+        }
+        updatePhonePanel();
+    } else {
+        m_phoneCamera->stop();
+        m_phoneScanId = 0;
+        if (m_phoneScanning) {
+            m_phoneScanning = false;
+            m_progress->setRange(0, 100);
+            m_bottomStack->setCurrentWidget(m_status);
+        }
+        m_previewStack->setCurrentWidget(m_cameraPreviewWidget);
+    }
+    updateStatusText();
+}
+
+void ItemScannerDialog::updatePhonePanel()
+{
+    if (m_phoneCamera->isListening()) {
+        m_phoneQrImage = m_phoneCamera->qrImage(600);
+        const QString url = m_phoneCamera->url().toString();
+        m_phoneUrl->setText(u"<a href=\""_qs + url.toHtmlEscaped() + u"\">" + url.toHtmlEscaped()
+                            + u"</a>");
+        m_phoneNewCode->setEnabled(true);
+    } else {
+        m_phoneQrImage = { };
+        m_phoneUrl->clear();
+        m_phoneNewCode->setEnabled(false);
+    }
+    if (m_phoneQrImage.isNull()) {
+        m_phoneQr->clear();
+    } else {
+        QSize target = m_phoneQr->size();
+        int side = std::max(1, std::min(target.width(), target.height()));
+        m_phoneQr->setPixmap(QPixmap::fromImage(m_phoneQrImage).scaled(side, side, Qt::KeepAspectRatio,
+                                                                      Qt::FastTransformation));
+    }
+}
+
+void ItemScannerDialog::scanPhoneImage(const QImage &image)
+{
+    if (!m_phoneCamera->isListening())
+        return;
+
+    // show the received photo instead of the QR code while it is being scanned
+    QSize target = m_phoneQr->size();
+    m_phoneQr->setPixmap(QPixmap::fromImage(image).scaled(target, Qt::KeepAspectRatio,
+                                                         Qt::SmoothTransformation));
+
+    m_phoneScanning = true;
+    setPhoneStatus(tr("Scanning phone photo..."));
+    m_progress->setRange(0, 0); // busy indicator
+    m_bottomStack->setCurrentWidget(m_progress);
+
+    m_phoneScanId = Scanner::core()->scan(image, m_capture->currentItemTypeFilter(),
+                                          m_capture->currentBackendId());
+    if (!m_phoneScanId) {
+        m_phoneScanning = false;
+        m_progress->setRange(0, 100);
+        m_bottomStack->setCurrentWidget(m_status);
+        setPhoneStatus(tr("Scanning failed"), true);
+        updatePhonePanel();
+    }
+}
+
+void ItemScannerDialog::setPhoneStatus(const QString &text, bool error)
+{
+    m_phoneStatus = text;
+    m_phoneStatusError = error;
+    updateStatusText();
+}
+
+#endif // BS_HAS_PHONE_CAMERA
 
 #include "moc_itemscannerdialog.cpp"

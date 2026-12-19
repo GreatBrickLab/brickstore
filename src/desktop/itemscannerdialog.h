@@ -7,6 +7,7 @@
 
 #include <QVector>
 #include <QDialog>
+#include <QImage>
 
 #include "bricklink/global.h"
 
@@ -21,6 +22,7 @@ QT_FORWARD_DECLARE_CLASS(QMediaDevices)
 namespace Scanner {
 class CameraPreviewWidget;
 class Capture;
+class PhoneCameraServer;
 }
 
 
@@ -41,12 +43,21 @@ signals:
 protected:
     void changeEvent(QEvent *e) override;
     void keyPressEvent(QKeyEvent *e) override;
+    void showEvent(QShowEvent *e) override;
+    void hideEvent(QHideEvent *e) override;
 
 private:
     void updateCameraDevices();
     void updateItemTypeFilters();
     void updateStatusText();
     void languageChange();
+#if defined(BS_HAS_PHONE_CAMERA)
+    bool isPhoneCameraSelected() const;
+    void setPhoneCameraActive(bool active);
+    void updatePhonePanel();
+    void scanPhoneImage(const QImage &image);
+    void setPhoneStatus(const QString &text, bool error = false);
+#endif
 
     QComboBox *m_selectCamera;
     QComboBox *m_selectBackend;
@@ -62,4 +73,18 @@ private:
 
     QMediaDevices *m_mediaDevices;
     Scanner::Capture *m_capture;
+#if defined(BS_HAS_PHONE_CAMERA)
+    Scanner::PhoneCameraServer *m_phoneCamera = nullptr;
+    QStackedLayout *m_previewStack = nullptr;
+    QWidget *m_phonePanel = nullptr;
+    QLabel *m_phoneQr = nullptr;
+    QLabel *m_phoneUrl = nullptr;
+    QLabel *m_phoneHint = nullptr;
+    QToolButton *m_phoneNewCode = nullptr;
+    QImage m_phoneQrImage;
+    uint m_phoneScanId = 0;
+    bool m_phoneScanning = false;
+    QString m_phoneStatus;
+    bool m_phoneStatusError = false;
+#endif
 };
