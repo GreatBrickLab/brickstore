@@ -30,6 +30,8 @@ QT_FORWARD_DECLARE_CLASS(QScrollArea)
 QT_FORWARD_DECLARE_CLASS(QSpinBox)
 QT_FORWARD_DECLARE_CLASS(QStackedWidget)
 QT_FORWARD_DECLARE_CLASS(QVideoSink)
+class PictureWidget;
+QT_FORWARD_DECLARE_CLASS(QPushButton)
 QT_FORWARD_DECLARE_CLASS(QVideoFrame)
 QT_FORWARD_DECLARE_CLASS(QTimer)
 QT_FORWARD_DECLARE_CLASS(QToolButton)
@@ -215,8 +217,10 @@ signals:
 
 protected:
     void changeEvent(QEvent *e) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    void swapStickyToItem(const BrickLink::Item *alt);
     struct MultiPartEntry {
         QRect box;
         QImage crop;
@@ -350,6 +354,10 @@ private:
     QLabel *m_candidatesHeading = nullptr;
     QWidget *m_colorSwatchHost = nullptr;
     BrickLink::Lot *m_stickyLot = nullptr;
+    PictureWidget *m_pictureWidget = nullptr;
+    QPushButton *m_swapPreviewBtn = nullptr;
+    const BrickLink::Item *m_previewVariant = nullptr;
+    QHash<QToolButton *, const BrickLink::Item *> m_variantTiles;
 
     // Catalog tab widgets
     QLineEdit *m_catSearchEdit = nullptr;

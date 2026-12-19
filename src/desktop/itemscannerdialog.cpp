@@ -33,6 +33,12 @@ ItemScannerDialog::ItemScannerDialog(QWidget *parent)
 {
     setSizeGripEnabled(true);
 
+    // A plain top-level window (not Qt::Dialog) with minimize/maximize/close, so the
+    // Item Scanner can be resized, maximized and snapped like BrickStore's other windows.
+    setWindowFlags(Qt::Window | Qt::WindowMinimizeButtonHint | Qt::WindowMaximizeButtonHint
+                   | Qt::WindowCloseButtonHint | Qt::WindowTitleHint | Qt::WindowSystemMenuHint);
+    setWindowModality(Qt::NonModal);
+
     m_selectCamera = new QComboBox(this);
     m_selectCamera->setFocusPolicy(Qt::NoFocus);
     connect(m_mediaDevices, &QMediaDevices::videoInputsChanged,

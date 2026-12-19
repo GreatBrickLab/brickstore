@@ -67,6 +67,8 @@
 #include "sortingcockpit.h"
 #include "view.h"
 #include "view_p.h"
+#include "picturewidget.h"
+#include "utility/utility.h"
 #include "flowlayout.h"
 
 namespace {
@@ -168,8 +170,15 @@ QPixmap partThumbnailPixmap(const BrickLink::Item *item, const BrickLink::Color 
         const auto known = item->knownColors();
         c = !known.isEmpty() ? known.constFirst() : BrickLink::core()->color(86);
     }
-    auto pic = BrickLink::core()->pictureCache()->picture(item, c, false);
-    if (pic && pic->isValid() && !pic->image().isNull())
+    auto usable = [](const auto &pic) {
+        return pic && pic->isValid() && !pic->image().isNull();
+    };
+    BrickLink::PictureRef pic = BrickLink::core()->pictureCache()->picture(item, c, true);
+    // Vintage mold variants never existed in the row's color: fall back to a color they have.
+    const BrickLink::Color *fb = View::variantPictureColor(item, c);
+    if (!usable(pic) && fb && (fb != c))
+        pic = BrickLink::core()->pictureCache()->picture(item, fb, true);
+    if (usable(pic))
         return QPixmap::fromImage(pic->image()).scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     return {};
 }
@@ -264,9 +273,7 @@ CockpitAnalytics CockpitAnalytics::compute(const DocumentModel *model, const QSt
         drawerMap.insert(trimmedActive, ds);
     }
 
-    if (!trimmedActive.isEmpty() && drawerMap.contains(trimmedActive))
-        result.drawers.append(drawerMap.take(trimmedActive));
-
+    // Stable natural order: making a drawer Active only highlights it in place, never moves it.
     DrawerStat noDrawerStat;
     const bool hasNoDrawer = drawerMap.contains(u"__EMPTY__"_qs);
     if (hasNoDrawer)
@@ -274,6 +281,9 @@ CockpitAnalytics CockpitAnalytics::compute(const DocumentModel *model, const QSt
 
     for (auto it = drawerMap.cbegin(); it != drawerMap.cend(); ++it)
         result.drawers.append(it.value());
+    std::sort(result.drawers.begin(), result.drawers.end(), [](const DrawerStat &a, const DrawerStat &b) {
+        return Utility::naturalCompare(a.key, b.key) == std::strong_ordering::less;
+    });
 
     if (hasNoDrawer)
         result.drawers.append(noDrawerStat);
@@ -1393,6 +1403,7 @@ QWidget *CockpitInspectorWidget::buildScanPage()
     m_compareCard = new QFrame(page);
     m_compareCard->setObjectName(u"CockpitCard"_qs);
     m_compareCard->setVisible(false);
+    m_compareCard->hide();
     auto *cmpLayout = new QVBoxLayout(m_compareCard);
     cmpLayout->setContentsMargins(10, 8, 10, 8);
     cmpLayout->setSpacing(6);
@@ -1500,7 +1511,33 @@ QWidget *CockpitInspectorWidget::buildScanPage()
     swatchLayout->setSpacing(5);
     m_colorSwatchHost->setVisible(false);
     cmpLayout->addWidget(m_colorSwatchHost);
-    layout->addWidget(m_compareCard);
+    // The middle selected-row card is redundant with the table; it is dropped completely.
+    m_compareCard->setVisible(false);
+
+    // --- Embedded BrickStore 2D/3D PictureWidget (Classic View Info dock viewer) ---
+    m_pictureWidget = new PictureWidget(page);
+    m_pictureWidget->setObjectName(u"CockpitPictureWidget"_qs);
+    m_pictureWidget->setMinimumHeight(220);
+    m_pictureWidget->setMaximumHeight(260);
+    m_pictureWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    m_pictureWidget->setPrefer3D(Config::inst()->value(u"MainWindow/SortingCockpit/Prefer3D"_qs, true).toBool());
+    m_pictureWidget->setItemAndColor(nullptr, nullptr);
+    layout->addWidget(m_pictureWidget);
+
+    // Preview-before-swap: single-clicking a variant tile shows it in the 3D viewer above;
+    // this button commits the swap. Double-clicking a tile swaps immediately.
+    m_swapPreviewBtn = new QPushButton(page);
+    m_swapPreviewBtn->setObjectName(u"CockpitSwapPreviewBtn"_qs);
+    m_swapPreviewBtn->setCursor(Qt::PointingHandCursor);
+    m_swapPreviewBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { background: #EEAC28; color: #1b1f24; border: none; border-radius: 6px;"
+        " padding: 5px 10px; font-weight: 600; }"
+        "QPushButton:hover { background: #f5be4a; }"));
+    m_swapPreviewBtn->setVisible(false);
+    connect(m_swapPreviewBtn, &QPushButton::clicked, this, [this]() {
+        swapStickyToItem(m_previewVariant);
+    });
+    layout->addWidget(m_swapPreviewBtn);
 
     // --- Latest Scan Candidates ---
     m_candidatesHeading = new QLabel(tr("LATEST SCAN CANDIDATES"), page);
@@ -2138,20 +2175,76 @@ void CockpitInspectorWidget::updatePhonePanel()
 #endif
 }
 
+void CockpitInspectorWidget::swapStickyToItem(const BrickLink::Item *alt)
+{
+    BrickLink::Lot *lot = m_stickyLot;
+    m_previewVariant = nullptr;
+    if (!m_view || !lot || !alt || !m_view->model() || !m_view->model()->index(lot).isValid() || (lot->item() == alt)) {
+        refreshScanTab();
+        return;
+    }
+    BrickLink::Lot updated(*lot);
+    updated.setItem(alt);
+    if (alt->itemType() && !alt->itemType()->hasColors())
+        updated.setColor(BrickLink::core()->color(0));
+    m_view->model()->changeLot(lot, updated);
+    QTimer::singleShot(0, this, &CockpitInspectorWidget::refreshScanTab);
+}
+
+bool CockpitInspectorWidget::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::MouseButtonDblClick) {
+        auto *tile = qobject_cast<QToolButton *>(watched);
+        if (tile && m_variantTiles.contains(tile)) {
+            const BrickLink::Item *alt = m_variantTiles.value(tile);
+            QTimer::singleShot(0, this, [this, alt]() { swapStickyToItem(alt); });
+            return true;
+        }
+    }
+    return QFrame::eventFilter(watched, event);
+}
+
 void CockpitInspectorWidget::refreshScanTab()
 {
     updatePhonePanel();
     fitScanSourceStack();
 
     const auto p = currentPalette();
+    m_variantTiles.clear();
     clearLayout(m_candidatesLayout);
     if (m_colorSwatchHost && m_colorSwatchHost->layout())
         clearLayout(m_colorSwatchHost->layout());
 
     // Row-sticky: follow the single selected row in the table when there is one.
     BrickLink::Lot *sticky = (m_view && m_view->model()) ? m_view->selectedRowLot() : nullptr;
+    if (sticky != m_stickyLot)
+        m_previewVariant = nullptr;
     m_stickyLot = sticky;
+    if (m_previewVariant && sticky && (m_previewVariant == sticky->item()))
+        m_previewVariant = nullptr;
     const bool rowMode = (sticky != nullptr);
+
+    if (m_pictureWidget) {
+        if (sticky && sticky->item()) {
+            if (m_previewVariant)
+                m_pictureWidget->setItemAndColor(m_previewVariant, sticky->color());
+            else
+                m_pictureWidget->setItemAndColor(sticky->item(), sticky->color());
+        } else {
+            m_pictureWidget->setItemAndColor(nullptr, nullptr);
+        }
+    }
+    if (m_swapPreviewBtn) {
+        const bool showSwap = sticky && sticky->item() && m_previewVariant && (m_previewVariant != sticky->item());
+        m_swapPreviewBtn->setVisible(showSwap);
+        if (showSwap) {
+            const QString id = QString::fromLatin1(m_previewVariant->id());
+            m_swapPreviewBtn->setText(tr("Swap to %1").arg(id));
+            m_swapPreviewBtn->setAccessibleName(tr("Swap to %1").arg(id));
+        }
+    }
+    if (m_compareCard)
+        m_compareCard->setVisible(false);
 
     auto setRowControls = [this](bool on) {
         if (m_rowDeleteBtn)
@@ -2173,7 +2266,6 @@ void CockpitInspectorWidget::refreshScanTab()
         const BrickLink::Color *color = sticky->color();
 
         setRowControls(true);
-        m_compareCard->setVisible(item != nullptr);
         if (m_compareHeading) {
             const int row = m_view->model()->index(sticky).row() + 1;
             m_compareHeading->setText(item ? tr("Row %1 · %2").arg(row).arg(QString::fromLatin1(item->id()))
@@ -2232,17 +2324,23 @@ void CockpitInspectorWidget::refreshScanTab()
                 .arg(current ? p.gold : p.border, p.textMuted));
             if (const QPixmap pm = partThumbnailPixmap(alt, color, QSize(54, 44)); !pm.isNull())
                 tile->setIcon(QIcon(pm));
+            tile->setProperty("altVariant", true);
+            tile->setAccessibleName(tr("Preview %1 in 3D").arg(QString::fromLatin1(alt->id())));
+            tile->setToolTip(QString::fromLatin1(alt->id()) + u"  "_qs + alt->name()
+                             + u"\n"_qs + tr("Click to preview in 3D, double-click to swap"));
+            if (m_previewVariant && (alt == m_previewVariant) && !current) {
+                tile->setStyleSheet(tile->styleSheet()
+                    + QStringLiteral("QToolButton { border: 2px dashed #58a6ff; }"));
+            }
             connect(tile, &QToolButton::clicked, this, [this, alt]() {
                 BrickLink::Lot *lot = m_stickyLot;
-                if (!m_view || !lot || !m_view->model() || !m_view->model()->index(lot).isValid() || (lot->item() == alt))
+                if (!lot)
                     return;
-                BrickLink::Lot updated(*lot);
-                updated.setItem(alt);
-                if (alt->itemType() && !alt->itemType()->hasColors())
-                    updated.setColor(BrickLink::core()->color(0));
-                m_view->model()->changeLot(lot, updated);
+                m_previewVariant = (alt == lot->item()) ? nullptr : alt;
                 QTimer::singleShot(0, this, &CockpitInspectorWidget::refreshScanTab);
             });
+            tile->installEventFilter(this);
+            m_variantTiles.insert(tile, alt);
             grid->addWidget(tile, shown / Cols, shown % Cols);
             ++shown;
         }
@@ -2372,7 +2470,6 @@ void CockpitInspectorWidget::refreshScanTab()
     }
 
     if (cands.isEmpty()) {
-        m_compareCard->setVisible(false);
         m_capturedPhotoLabel->setPixmap(QPixmap());
         m_variantThumbLabel->setPixmap(QPixmap());
         m_variantTitleLabel->clear();
@@ -2390,7 +2487,6 @@ void CockpitInspectorWidget::refreshScanTab()
 
     const auto &activeCand = (activeIdx >= 0 && activeIdx < cands.size()) ? cands.at(activeIdx) : cands.constFirst();
     if (activeCand.item) {
-        m_compareCard->setVisible(true);
         if (!captured.isNull()) {
             m_capturedPhotoLabel->setPixmap(QPixmap::fromImage(captured).scaled(56, 56, Qt::KeepAspectRatio, Qt::SmoothTransformation));
         } else {
@@ -2409,8 +2505,6 @@ void CockpitInspectorWidget::refreshScanTab()
                                          .arg(QString::fromLatin1(activeCand.item->id()))
                                          .arg(aPct));
         m_variantSubLabel->setText(activeCand.item->name());
-    } else {
-        m_compareCard->setVisible(false);
     }
 
     for (int i = 0; i < cands.size(); ++i) {

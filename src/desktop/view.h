@@ -84,6 +84,8 @@ public:
     // Brickognize alternates for the row, then BrickLink relationship (mold variant) items, deduplicated.
     QVector<const BrickLink::Item *> alternateItemsForLot(const BrickLink::Lot *lot) const;
     const BrickLink::Color *suggestedColorForLot(const BrickLink::Lot *lot) const;
+    // Color to request a variant thumbnail in: lotColor if the item came in it, else its default/first known color.
+    static const BrickLink::Color *variantPictureColor(const BrickLink::Item *item, const BrickLink::Color *lotColor);
     bool hasLotScanMeta(const BrickLink::Lot *lot) const { return lot && m_lotScanMeta.contains(lot); }
 
     // Drawer filter (used by Sorting Cockpit Left Drawer Rail)
@@ -181,6 +183,7 @@ private:
     void applyCockpitTableStyle();
     void showQuickColorPopup(const QModelIndex &index);
     void showAlternatePartPopup(const QModelIndex &index);
+    mutable QHash<const BrickLink::Lot *, QVector<const BrickLink::Item *>> m_altSeen;
     void pruneLotScanMeta();
     void rebuildGroups();
     void applyGroupRowVisibility();

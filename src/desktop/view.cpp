@@ -16,6 +16,9 @@
 #include <QTableView>
 #include <QScrollArea>
 #include <QSizeGrip>
+#include <QSlider>
+#include <QWheelEvent>
+#include <functional>
 #include <QHeaderView>
 #include <QCloseEvent>
 #include <QDesktopServices>
@@ -58,6 +61,7 @@
 #include "common/uihelpers.h"
 #include "common/script.h"
 #include "utility/exception.h"
+#include "utility/utility.h"
 #include "documentdelegate.h"
 #include "mainwindow.h"
 #include "headerview.h"
@@ -1340,6 +1344,12 @@ void View::pruneLotScanMeta()
         return;
     const auto &lots = m_model->lots();
     const QSet<const BrickLink::Lot *> live(lots.cbegin(), lots.cend());
+    for (auto it = m_altSeen.begin(); it != m_altSeen.end(); ) {
+        if (!live.contains(it.key()))
+            it = m_altSeen.erase(it);
+        else
+            ++it;
+    }
 
     // Archive scan data of lots that left the model (delete), so undo can restore it.
     for (auto it = m_lotScanMeta.begin(); it != m_lotScanMeta.end(); ) {
@@ -1424,6 +1434,240 @@ bool View::swapLotToCandidate(BrickLink::Lot *lot, int candidateIndex)
     return true;
 }
 
+namespace {
+
+constexpr int AltPopupMinTile = 76;
+constexpr int AltPopupMaxTile = 200;
+constexpr int AltPopupSpacing = 6;
+
+// Picture-only alternate parts / mold variants popout. The user can resize it with the
+// corner grip, the Small <-> Large slider, or Ctrl+Wheel; photos scale with the tile size
+// and the grid reflows to the popup width. The chosen tile size is remembered.
+class AltPartGridPopup : public QFrame
+{
+public:
+    AltPartGridPopup(View *view, BrickLink::Lot *lot, const QVector<const BrickLink::Item *> &items)
+        : QFrame(view, Qt::Popup)
+        , m_view(view)
+        , m_lot(lot)
+        , m_items(items)
+    {
+        setAttribute(Qt::WA_DeleteOnClose);
+        setObjectName(u"AltPartGridPopup"_qs);
+        const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+        setStyleSheet(isDark
+            ? u"QFrame#AltPartGridPopup { background: #22272e; border: 1px solid #373e47; border-radius: 8px; }"_qs
+            : u"QFrame#AltPartGridPopup { background: #ffffff; border: 1px solid #dce3ea; border-radius: 8px; }"_qs);
+        setMinimumSize(AltPopupMinTile + 40, AltPopupMinTile + 70);
+
+        auto *outer = new QVBoxLayout(this);
+        outer->setContentsMargins(8, 8, 8, 4);
+        outer->setSpacing(4);
+
+        auto *bar = new QHBoxLayout();
+        bar->setContentsMargins(0, 0, 0, 0);
+        bar->setSpacing(6);
+        auto *small = new QLabel(tr("Small"), this);
+        auto *large = new QLabel(tr("Large"), this);
+        for (auto *l : { small, large })
+            l->setStyleSheet(u"QLabel { font-size: 10px; color: palette(window-text); border: none; background: transparent; }"_qs);
+        m_slider = new QSlider(Qt::Horizontal, this);
+        m_slider->setObjectName(u"AltPartSizeSlider"_qs);
+        m_slider->setRange(AltPopupMinTile, AltPopupMaxTile);
+        m_slider->setAccessibleName(tr("Photo size"));
+        m_slider->setToolTip(tr("Photo size (Ctrl+Wheel)"));
+        m_slider->setFixedHeight(18);
+        bar->addWidget(small);
+        bar->addWidget(m_slider, 1);
+        bar->addWidget(large);
+        outer->addLayout(bar);
+
+        m_scroll = new QScrollArea(this);
+        m_scroll->setWidgetResizable(true);
+        m_scroll->setFrameShape(QFrame::NoFrame);
+        m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_host = new QWidget(m_scroll);
+        m_grid = new QGridLayout(m_host);
+        m_grid->setContentsMargins(0, 0, 0, 0);
+        m_grid->setSpacing(AltPopupSpacing);
+        m_scroll->setWidget(m_host);
+        outer->addWidget(m_scroll, 1);
+
+        auto *bottom = new QHBoxLayout();
+        bottom->setContentsMargins(0, 0, 0, 0);
+        bottom->addStretch(1);
+        auto *grip = new QSizeGrip(this);
+        grip->setObjectName(u"AltPartSizeGrip"_qs);
+        bottom->addWidget(grip, 0, Qt::AlignRight | Qt::AlignBottom);
+        outer->addLayout(bottom);
+
+        const BrickLink::Color *lotColor = lot->color();
+        const int maxTiles = std::min(24, static_cast<int>(items.size()));
+        for (int i = 0; i < maxTiles; ++i) {
+            const BrickLink::Item *cand = items.at(i);
+            auto *tile = new QToolButton(m_host);
+            tile->setObjectName(u"AltPartTile"_qs);
+            tile->setProperty("altItem", QVariant::fromValue(const_cast<BrickLink::Item *>(const_cast<BrickLink::Item *>(cand))));
+            tile->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+            tile->setCursor(Qt::PointingHandCursor);
+            tile->setText(QString::fromLatin1(cand->id()));
+            tile->setToolTip(QString::fromLatin1(cand->id()) + u"  "_qs + cand->name());
+            tile->setAccessibleName(QString::fromLatin1(cand->id()) + u" "_qs + cand->name());
+            const bool current = (cand == lot->item());
+            tile->setStyleSheet(QStringLiteral(
+                "QToolButton { background: %1; border: %2px solid %3; border-radius: 6px; font-size: 9px; color: %4; padding: 1px; }"
+                "QToolButton:hover { border-color: #EEAC28; }")
+                .arg(isDark ? u"#1b1f24"_qs : u"#f8fafc"_qs)
+                .arg(current ? 2 : 1)
+                .arg(current ? u"#EEAC28"_qs : (isDark ? u"#373e47"_qs : u"#dce3ea"_qs))
+                .arg(isDark ? u"#8b949e"_qs : u"#475569"_qs));
+
+            auto refreshIcon = [this, tile, cand, lotColor]() {
+                if (!BrickLink::core() || !BrickLink::core()->pictureCache())
+                    return;
+                const BrickLink::Color *picColor = View::variantPictureColor(cand, lotColor);
+                auto pic = BrickLink::core()->pictureCache()->picture(cand, picColor, true);
+                if (pic && pic->isValid() && !pic->image().isNull()) {
+                    const QSize icon = tile->iconSize();
+                    QImage img = pic->image();
+                    if (icon.isValid() && (img.width() != icon.width() || img.height() != icon.height()))
+                        img = img.scaled(icon, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                    tile->setIcon(QIcon(QPixmap::fromImage(img)));
+                }
+            };
+            m_refreshers.append(refreshIcon);
+            refreshIcon();
+            if (BrickLink::core() && BrickLink::core()->pictureCache()) {
+                connect(BrickLink::core()->pictureCache(), &BrickLink::PictureCache::pictureUpdated,
+                        tile, [refreshIcon]() { refreshIcon(); });
+            }
+            connect(tile, &QToolButton::clicked, this, [this, lot, cand]() {
+                close();
+                View *view = m_view;
+                if (!view || !view->model() || !view->model()->index(lot).isValid() || (lot->item() == cand))
+                    return;
+                BrickLink::Lot updated(*lot);
+                updated.setItem(cand);
+                if (cand->itemType() && !cand->itemType()->hasColors())
+                    updated.setColor(BrickLink::core()->color(0));
+                view->model()->changeLot(lot, updated);
+            });
+            m_tiles.append(tile);
+        }
+
+        m_tile = std::clamp(Config::inst()->value(u"MainWindow/SortingCockpit/AltPopupTile"_qs, AltPopupMinTile).toInt(),
+                            AltPopupMinTile, AltPopupMaxTile);
+        m_slider->setValue(m_tile);
+        connect(m_slider, &QSlider::valueChanged, this, [this](int v) { setTileSize(v, true); });
+
+        applyTileSize();
+        const int n = static_cast<int>(m_tiles.size());
+        const int cols = std::min(n, 4);
+        const int rows = (n + cols - 1) / cols;
+        const QSize saved = Config::inst()->value(u"MainWindow/SortingCockpit/AltPopupSize"_qs).toSize();
+        if (saved.isValid() && (saved.width() > 0) && (saved.height() > 0))
+            resize(saved.expandedTo(minimumSize()));
+        else
+            resize(cols * (m_tile + AltPopupSpacing) + 34, std::min(rows, 4) * (m_tile + AltPopupSpacing) + 64);
+        reflow();
+    }
+
+    int tileSize() const { return m_tile; }
+
+    void setTileSize(int t, bool resizePopup)
+    {
+        t = std::clamp(t, AltPopupMinTile, AltPopupMaxTile);
+        if (t == m_tile)
+            return;
+        const int old = m_tile;
+        m_tile = t;
+        if (m_slider->value() != t) {
+            const QSignalBlocker b(m_slider);
+            m_slider->setValue(t);
+        }
+        applyTileSize();
+        if (resizePopup) {
+            const double f = double(t) / double(old);
+            resize(QSize(qRound(width() * f), qRound(height() * f)).expandedTo(minimumSize()));
+        }
+        reflow();
+        savePrefs();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *e) override
+    {
+        QFrame::resizeEvent(e);
+        reflow();
+        if (isVisible())
+            savePrefs();
+    }
+
+    void wheelEvent(QWheelEvent *e) override
+    {
+        if (e->modifiers() & Qt::ControlModifier) {
+            const int dy = e->angleDelta().y();
+            if (dy != 0)
+                setTileSize(m_tile + ((dy > 0) ? 12 : -12), true);
+            e->accept();
+            return;
+        }
+        QFrame::wheelEvent(e);
+    }
+
+private:
+    void applyTileSize()
+    {
+        for (auto *tile : std::as_const(m_tiles)) {
+            tile->setFixedSize(m_tile, m_tile);
+            const int labelH = std::clamp(m_tile / 4, 18, 40);
+            tile->setIconSize(QSize(m_tile - 10, m_tile - labelH - 4));
+            QFont f = tile->font();
+            f.setPixelSize(std::clamp(m_tile / 8, 9, 18));
+            tile->setFont(f);
+        }
+        for (const auto &r : std::as_const(m_refreshers))
+            r();
+    }
+
+    void reflow()
+    {
+        if (m_tiles.isEmpty() || !m_scroll)
+            return;
+        const int avail = std::max(m_tile, m_scroll->viewport()->width());
+        const int cols = std::max(1, (avail + AltPopupSpacing) / (m_tile + AltPopupSpacing));
+        if (cols == m_cols)
+            return;
+        m_cols = cols;
+        for (auto *tile : std::as_const(m_tiles))
+            m_grid->removeWidget(tile);
+        for (int i = 0; i < m_tiles.size(); ++i)
+            m_grid->addWidget(m_tiles.at(i), i / cols, i % cols, Qt::AlignLeft | Qt::AlignTop);
+        for (int c = 0; c < 24; ++c)
+            m_grid->setColumnStretch(c, (c == cols) ? 1 : 0);
+    }
+
+    void savePrefs() const
+    {
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/AltPopupTile"_qs, m_tile);
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/AltPopupSize"_qs, size());
+    }
+
+    View *m_view;
+    BrickLink::Lot *m_lot;
+    QVector<const BrickLink::Item *> m_items;
+    QVector<QToolButton *> m_tiles;
+    QVector<std::function<void()>> m_refreshers;
+    QSlider *m_slider = nullptr;
+    QScrollArea *m_scroll = nullptr;
+    QWidget *m_host = nullptr;
+    QGridLayout *m_grid = nullptr;
+    int m_tile = AltPopupMinTile;
+    int m_cols = 0;
+};
+
+} // namespace
+
 void View::showAlternatePartPopup(const QModelIndex &index)
 {
     if (!m_table || !m_model || !index.isValid())
@@ -1436,79 +1680,7 @@ void View::showAlternatePartPopup(const QModelIndex &index)
     if (items.size() <= 1)
         return; // nothing else this row could have been
 
-    const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
-    auto *popup = new QFrame(this, Qt::Popup);
-    popup->setAttribute(Qt::WA_DeleteOnClose);
-    popup->setObjectName(u"AltPartGridPopup"_qs);
-    popup->setStyleSheet(isDark
-        ? u"QFrame#AltPartGridPopup { background: #22272e; border: 1px solid #373e47; border-radius: 8px; }"_qs
-        : u"QFrame#AltPartGridPopup { background: #ffffff; border: 1px solid #dce3ea; border-radius: 8px; }"_qs);
-
-    auto *outer = new QVBoxLayout(popup);
-    outer->setContentsMargins(8, 8, 8, 8);
-    auto *scroll = new QScrollArea(popup);
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    auto *host = new QWidget(scroll);
-    auto *grid = new QGridLayout(host);
-    grid->setContentsMargins(0, 0, 0, 0);
-    grid->setSpacing(6);
-    scroll->setWidget(host);
-    outer->addWidget(scroll);
-
-    constexpr int Columns = 4;
-    constexpr int Tile = 76;
-    const int maxTiles = std::min(24, static_cast<int>(items.size()));
-    const BrickLink::Color *lotColor = lot->color();
-
-    for (int i = 0; i < maxTiles; ++i) {
-        const BrickLink::Item *cand = items.at(i);
-        auto *tile = new QToolButton(host);
-        tile->setFixedSize(Tile, Tile);
-        tile->setIconSize(QSize(Tile - 10, Tile - 22));
-        tile->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        tile->setCursor(Qt::PointingHandCursor);
-        tile->setText(QString::fromLatin1(cand->id()));
-        tile->setToolTip(QString::fromLatin1(cand->id()) + u"  "_qs + cand->name());
-        tile->setAccessibleName(QString::fromLatin1(cand->id()) + u" "_qs + cand->name());
-        const bool current = (cand == lot->item());
-        tile->setStyleSheet(QStringLiteral(
-            "QToolButton { background: %1; border: %2px solid %3; border-radius: 6px; font-size: 9px; color: %4; padding: 1px; }"
-            "QToolButton:hover { border-color: #EEAC28; }")
-            .arg(isDark ? u"#1b1f24"_qs : u"#f8fafc"_qs)
-            .arg(current ? 2 : 1)
-            .arg(current ? u"#EEAC28"_qs : (isDark ? u"#373e47"_qs : u"#dce3ea"_qs))
-            .arg(isDark ? u"#8b949e"_qs : u"#475569"_qs));
-
-        auto refreshIcon = [tile, cand, lotColor]() {
-            if (!BrickLink::core() || !BrickLink::core()->pictureCache())
-                return;
-            auto pic = BrickLink::core()->pictureCache()->picture(cand, lotColor, true);
-            if (pic && pic->isValid() && !pic->image().isNull())
-                tile->setIcon(QIcon(QPixmap::fromImage(pic->image())));
-        };
-        refreshIcon();
-        if (BrickLink::core() && BrickLink::core()->pictureCache()) {
-            connect(BrickLink::core()->pictureCache(), &BrickLink::PictureCache::pictureUpdated,
-                    tile, [refreshIcon]() { refreshIcon(); });
-        }
-        connect(tile, &QToolButton::clicked, popup, [this, popup, lot, cand]() {
-            popup->close();
-            if (!m_model || !m_model->index(lot).isValid() || (lot->item() == cand))
-                return;
-            BrickLink::Lot updated(*lot);
-            updated.setItem(cand);
-            if (cand->itemType() && !cand->itemType()->hasColors())
-                updated.setColor(BrickLink::core()->color(0));
-            m_model->changeLot(lot, updated);
-        });
-        grid->addWidget(tile, i / Columns, i % Columns);
-    }
-
-    const int rows = (maxTiles + Columns - 1) / Columns;
-    const int visibleRows = std::min(rows, 4);
-    popup->resize(Columns * (Tile + 6) + 30, visibleRows * (Tile + 6) + 20);
+    auto *popup = new AltPartGridPopup(this, lot, items);
     const QPoint pos = m_table->viewport()->mapToGlobal(m_table->visualRect(index).bottomLeft());
     popup->move(pos);
     popup->show();
@@ -2299,6 +2471,19 @@ const BrickLink::Color *View::suggestedColorForLot(const BrickLink::Lot *lot) co
     return m_lotScanMeta.value(lot).suggestedColor;
 }
 
+const BrickLink::Color *View::variantPictureColor(const BrickLink::Item *item, const BrickLink::Color *lotColor)
+{
+    if (!item || !lotColor || !item->itemType() || !item->itemType()->hasColors())
+        return lotColor;
+    const auto known = item->knownColors();
+    if (known.isEmpty() || known.contains(lotColor))
+        return lotColor;
+    const BrickLink::Color *fb = item->defaultColor();
+    if (!fb || (fb->id() == 0) || !known.contains(fb))
+        fb = known.constFirst();
+    return fb ? fb : lotColor;
+}
+
 QVector<const BrickLink::Item *> View::alternateItemsForLot(const BrickLink::Lot *lot) const
 {
     QVector<const BrickLink::Item *> out;
@@ -2308,17 +2493,46 @@ QVector<const BrickLink::Item *> View::alternateItemsForLot(const BrickLink::Lot
         if (it && !out.contains(it))
             out.append(it);
     };
-    add(lot->item());
     const auto meta = m_lotScanMeta.value(lot);
+    // Deterministic order that does not depend on which variant the row currently holds:
+    // Brickognize candidates in scan order, then every related mold variant sorted by id.
     for (const auto &c : meta.candidates)
         add(c.item);
-    if (lot->item()) {
-        for (const auto *rm : lot->item()->relationshipMatches()) {
+    const int candidateCount = static_cast<int>(out.size());
+
+    QVector<const BrickLink::Item *> seeds = out;
+    auto addSeed = [&seeds](const BrickLink::Item *it) {
+        if (it && !seeds.contains(it))
+            seeds.append(it);
+    };
+    addSeed(lot->item());
+    for (const auto *prev : m_altSeen.value(lot))
+        addSeed(prev);
+    QVector<const BrickLink::Item *> related;
+    for (const auto *seed : std::as_const(seeds)) {
+        for (const auto *rm : seed->relationshipMatches()) {
             if (!rm)
                 continue;
-            for (const auto *it : rm->items())
-                add(it);
+            for (const auto *it : rm->items()) {
+                if (it && !related.contains(it))
+                    related.append(it);
+            }
         }
     }
+    for (const auto *seed : std::as_const(seeds)) {
+        if (!related.contains(seed))
+            related.append(seed);
+    }
+    std::sort(related.begin(), related.end(), [](const BrickLink::Item *a, const BrickLink::Item *b) {
+        if (a->itemTypeId() != b->itemTypeId())
+            return a->itemTypeId() < b->itemTypeId();
+        return Utility::naturalCompare(QString::fromLatin1(a->id()), QString::fromLatin1(b->id()))
+               == std::strong_ordering::less;
+    });
+    for (const auto *it : std::as_const(related))
+        add(it);
+    Q_UNUSED(candidateCount)
+    // Remember everything shown so swapping to a variant never drops earlier tiles.
+    m_altSeen.insert(lot, out);
     return out;
 }

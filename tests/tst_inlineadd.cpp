@@ -30,6 +30,8 @@
 #include "desktop/quickaddbar.h"
 #include "desktop/sortingcockpit.h"
 #include "desktop/view.h"
+#include "desktop/view_p.h"
+#include "common/config.h"
 #include "scanner/barcodedecoder.h"
 #include "scanner/phonecamera.h"
 #include <QStackedWidget>
@@ -37,6 +39,16 @@
 #include <QAbstractButton>
 #include <QRandomGenerator>
 #include <QTransform>
+#include <algorithm>
+#include <QPair>
+#include <QWheelEvent>
+#include <QFrame>
+#include <QSet>
+#include <QSizeGrip>
+#include <QSlider>
+#include <QMenu>
+#include "desktop/itemscannerdialog.h"
+#include "desktop/picturewidget.h"
 
 class TestInlineAdd : public QObject
 {
@@ -832,7 +844,9 @@ private slots:
         QVERIFY(qAbs(stats.totalValue - (16 * 0.15)) < 0.001);
         QCOMPARE(stats.unpricedLots, 1);
         QCOMPARE(stats.drawers.size(), 3);
-        QCOMPARE(stats.drawers.first().key, u"A1-05"_qs); // Active drawer listed first
+        // Drawers stay in stable natural order; the active drawer is not moved to the top
+        for (int i = 1; i < stats.drawers.size(); ++i)
+            QVERIFY(stats.drawers.at(i - 1).key <= stats.drawers.at(i).key);
         QCOMPARE(stats.splitLots.size(), 1);
         QCOMPARE(stats.splitLots.first().item, p3001);
         QCOMPARE(stats.splitLots.first().color, red);
@@ -1405,12 +1419,33 @@ private slots:
 
         view->selectLot(restored);
         waitMs(80);
-        auto *chip = mw->cockpitInspector()->findChild<QToolButton *>(u"CockpitSuggestedColorChip"_qs);
-        QVERIFY2(chip != nullptr, "Suggested color chip must stay visible after a color change");
-        QVERIFY(chip->isVisibleTo(mw->cockpitInspector()));
-        chip->click();
-        waitMs(60);
-        QCOMPARE(restored->color(), red);
+        // The middle selected-row card (with its suggested chip) is gone; the suggested color
+        // persists as the first "(Suggested)" entry of the table's single-click Color dropdown.
+        for (auto *card : mw->cockpitInspector()->findChildren<QFrame *>(u"CockpitCard"_qs)) {
+            for (auto *chip : card->findChildren<QToolButton *>(u"CockpitSuggestedColorChip"_qs))
+                QVERIFY2(!chip->isVisibleTo(mw->cockpitInspector()), "Middle selected-row card must be removed");
+        }
+        const QModelIndex cidx = model->index(restored).siblingAtColumn(DocumentModel::Color);
+        QVERIFY(cidx.isValid());
+        {
+            auto *tv = view->tableView();
+            tv->scrollTo(cidx);
+            waitMs(40);
+            QTest::mouseClick(tv->viewport(), Qt::LeftButton, Qt::NoModifier, tv->visualRect(cidx).center());
+        }
+        waitMs(120);
+        QMenu *colorMenu = nullptr;
+        for (auto *m : QApplication::topLevelWidgets()) {
+            if (auto *menu = qobject_cast<QMenu *>(m); menu && menu->isVisible())
+                colorMenu = menu;
+        }
+        QVERIFY2(colorMenu != nullptr, "Color dropdown must open on a single click");
+        QVERIFY(!colorMenu->actions().isEmpty());
+        QVERIFY2(colorMenu->actions().constFirst()->text().contains(u"(Suggested)"_qs),
+                 qPrintable(colorMenu->actions().constFirst()->text()));
+        QVERIFY(colorMenu->actions().constFirst()->text().startsWith(red->name()));
+        colorMenu->close();
+        waitMs(40);
 
         mw->setSortingCockpitMode(false);
         while (model->rowCount() > 0)
@@ -1442,8 +1477,9 @@ private slots:
 
         view->setLotScanCandidates(lot, { { p3003, red, 0.7 }, { p3001, red, 0.9 } }, QImage());
         const auto combined = view->alternateItemsForLot(lot);
-        QCOMPARE(combined.constFirst(), p3001);
-        QVERIFY(combined.contains(p3003));
+        // Candidates keep scan order first; the current part is not moved to index 0
+        QCOMPARE(combined.constFirst(), p3003);
+        QVERIFY(combined.contains(p3001));
         QSet<const BrickLink::Item *> uniq(combined.cbegin(), combined.cend());
         QCOMPARE(uniq.size(), combined.size());
         QVERIFY(combined.size() >= plain.size());
@@ -1528,8 +1564,8 @@ private slots:
 
         mw->drawerRail()->refresh();
         mw->cockpitTopBar()->refreshSummary();
-        waitMs(200);
-        QVERIFY(mw->grab().save(u"/home/box/sorting_cockpit_v4_phone_dark.png"_qs));
+        waitMs(2500); // let the async LDraw 3D part load
+        QVERIFY(mw->grab().save(u"/home/box/sorting_cockpit_v5_phone_dark.png"_qs));
         for (auto *sa : insp->findChildren<QScrollArea *>(u"CockpitInspectorScroll"_qs)) {
             if (sa->isVisible() && sa->widget())
                 QVERIFY2(sa->widget()->width() <= sa->viewport()->width(), "Scan panel content must fit without horizontal clipping");
@@ -1547,6 +1583,442 @@ private slots:
             model->removeLot(model->lot(model->index(0, 0)));
         model->undoStack()->clear();
 #endif
+    }
+
+
+    void testEmbeddedPictureWidgetFollowsSelection()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *insp = mw->cockpitInspector();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *blue = BrickLink::core()->color(7);
+        QVERIFY(p3001 && p3003 && red && blue);
+        auto addLot = [&](const BrickLink::Item *it, const BrickLink::Color *col) {
+            auto *l = new BrickLink::Lot(it, col);
+            l->setQuantity(1);
+            model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+            return l;
+        };
+        BrickLink::Lot *a = addLot(p3001, red);
+        BrickLink::Lot *b = addLot(p3003, blue);
+        waitMs(60);
+        mw->setSortingCockpitMode(true);
+        insp->setCurrentTab(CockpitInspectorWidget::TabScan);
+        waitMs(100);
+
+        auto *pic = insp->findChild<PictureWidget *>(u"CockpitPictureWidget"_qs);
+        QVERIFY2(pic != nullptr, "Scan sidebar must embed BrickStore's PictureWidget");
+        QVERIFY(pic->isVisibleTo(insp));
+        QVERIFY2(pic->height() >= 200 && pic->height() <= 280, qPrintable(QString::number(pic->height())));
+        QVERIFY2(pic->mapTo(insp, QPoint(pic->width(), 0)).x() <= insp->width(), "PictureWidget must not clip at the right edge");
+
+        // The middle selected-row card is gone: no visible "Row N" heading above the viewer
+        for (auto *lbl : insp->findChildren<QLabel *>()) {
+            if (lbl->isVisibleTo(insp))
+                QVERIFY2(!lbl->text().startsWith(u"Row "_qs) && !lbl->text().contains(u"PHOTO vs SELECTED"_qs),
+                         qPrintable(lbl->text()));
+        }
+        // Viewer sits between the source header and ALTERNATE PARTS & MOLD VARIANTS
+        QLabel *altHeading = nullptr;
+        for (auto *lbl : insp->findChildren<QLabel *>()) {
+            if (lbl->text().contains(u"ALTERNATE PARTS"_qs) || lbl->text().contains(u"LATEST SCAN CANDIDATES"_qs))
+                altHeading = lbl;
+        }
+        QVERIFY(altHeading != nullptr);
+
+        auto picText = [&]() {
+            QString t;
+            for (auto *l : pic->findChildren<QLabel *>())
+                t += l->text();
+            return t;
+        };
+
+        view->selectLot(a);
+        waitMs(120);
+        QVERIFY2(picText().contains(u"3001"_qs), qPrintable(picText()));
+        QVERIFY(altHeading->mapTo(insp, QPoint(0, 0)).y() >= pic->mapTo(insp, QPoint(0, pic->height())).y());
+
+        view->selectLot(b);
+        waitMs(120);
+        QVERIFY2(picText().contains(u"3003"_qs), qPrintable(picText()));
+        QVERIFY(!picText().contains(u"3001"_qs));
+
+        view->tableView()->clearSelection();
+        waitMs(120);
+        if (view->selectedRowLot() == nullptr)
+            QVERIFY2(!picText().contains(u"3003"_qs), qPrintable(picText()));
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        waitMs(150);
+        QCOMPARE(view->selectedRowLot(), nullptr);
+        QVERIFY2(!picText().contains(u"3001"_qs) && !picText().contains(u"3003"_qs), qPrintable(picText()));
+
+        mw->setSortingCockpitMode(false);
+        model->undoStack()->clear();
+    }
+
+    void testResizableAlternatePartPopout()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/AltPopupTile"_qs, 76);
+        Config::inst()->remove(u"MainWindow/SortingCockpit/AltPopupSize"_qs);
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3001 && p3003 && red);
+        auto *lot = new BrickLink::Lot(p3001, red);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        QImage photo(40, 40, QImage::Format_RGB32);
+        photo.fill(Qt::red);
+        view->setLotScanCandidates(lot, { { p3001, red, 0.9 }, { p3003, red, 0.6 } }, photo);
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+        if (view->alternateItemsForLot(lot).size() <= 1) {
+            QSKIP("No alternate items available for 3001 in this database");
+        }
+
+        auto findPopup = []() -> QFrame * {
+            for (auto *w : QApplication::topLevelWidgets()) {
+                if (auto *f = qobject_cast<QFrame *>(w); f && f->objectName() == u"AltPartGridPopup"_qs && f->isVisible())
+                    return f;
+            }
+            return nullptr;
+        };
+
+        {
+            auto *tv = view->tableView();
+            const QModelIndex pidx = model->index(lot).siblingAtColumn(DocumentModel::Picture);
+            tv->scrollTo(pidx);
+            waitMs(40);
+            QTest::mouseClick(tv->viewport(), Qt::LeftButton, Qt::NoModifier, tv->visualRect(pidx).center());
+        }
+        waitMs(120);
+        QFrame *popup = findPopup();
+        QVERIFY(popup != nullptr);
+        QVERIFY(popup->findChild<QSizeGrip *>(u"AltPartSizeGrip"_qs) != nullptr);
+        auto *slider = popup->findChild<QSlider *>(u"AltPartSizeSlider"_qs);
+        QVERIFY(slider != nullptr);
+        QCOMPARE(slider->minimum(), 76);
+        QCOMPARE(slider->maximum(), 200);
+        auto tiles = popup->findChildren<QToolButton *>(u"AltPartTile"_qs);
+        QVERIFY(tiles.size() >= 2);
+        QCOMPARE(tiles.constFirst()->width(), 76);
+        const QSize smallIcon = tiles.constFirst()->iconSize();
+
+        slider->setValue(160);
+        waitMs(80);
+        QCOMPARE(tiles.constFirst()->width(), 160);
+        QVERIFY(tiles.constFirst()->iconSize().width() > smallIcon.width());
+        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/AltPopupTile"_qs).toInt(), 160);
+
+        // Ctrl+Wheel zooms the photos
+        QWheelEvent wheel(QPointF(20, 40), popup->mapToGlobal(QPoint(20, 40)), QPoint(0, 0), QPoint(0, 120),
+                          Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(popup, &wheel);
+        waitMs(60);
+        QCOMPARE(tiles.constFirst()->width(), 172);
+
+        // Resizing the popup reflows the grid columns
+        const int wideCols = [&]() {
+            popup->resize(760, 420);
+            waitMs(60);
+            QSet<int> xs;
+            for (auto *t : tiles)
+                xs.insert(t->x());
+            return static_cast<int>(xs.size());
+        }();
+        popup->resize(200, 420);
+        waitMs(60);
+        QSet<int> narrowXs;
+        for (auto *t : tiles)
+            narrowXs.insert(t->x());
+        QVERIFY2(wideCols > narrowXs.size(), qPrintable(u"wide %1 narrow %2"_qs.arg(wideCols).arg(narrowXs.size())));
+        const QSize savedSize = popup->size();
+        popup->close();
+        waitMs(80);
+
+        // Reopening remembers the tile size and popup size
+        {
+            auto *tv = view->tableView();
+            const QModelIndex pidx = model->index(lot).siblingAtColumn(DocumentModel::Picture);
+            tv->scrollTo(pidx);
+            waitMs(40);
+            QTest::mouseClick(tv->viewport(), Qt::LeftButton, Qt::NoModifier, tv->visualRect(pidx).center());
+        }
+        waitMs(120);
+        popup = findPopup();
+        QVERIFY(popup != nullptr);
+        tiles = popup->findChildren<QToolButton *>(u"AltPartTile"_qs);
+        QCOMPARE(tiles.constFirst()->width(), 172);
+        QCOMPARE(popup->size(), savedSize);
+        popup->close();
+        waitMs(60);
+
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/AltPopupTile"_qs, 76);
+        Config::inst()->remove(u"MainWindow/SortingCockpit/AltPopupSize"_qs);
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testItemScannerWindowSnappable()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        ItemScannerDialog dlg;
+        const Qt::WindowFlags f = dlg.windowFlags();
+        QCOMPARE(f & Qt::WindowType_Mask, Qt::Window);
+        QVERIFY(f & Qt::WindowMinimizeButtonHint);
+        QVERIFY(f & Qt::WindowMaximizeButtonHint);
+        QVERIFY(f & Qt::WindowCloseButtonHint);
+        QVERIFY(!(f & Qt::MSWindowsFixedSizeDialogHint));
+        QVERIFY(!dlg.isModal());
+        QVERIFY(dlg.isSizeGripEnabled());
+        dlg.resize(520, 420);
+        QCOMPARE(dlg.size(), QSize(520, 420));
+#endif
+    }
+
+
+    void testStableDrawerOrderOnActivate()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        const auto *p3001 = findPart("3001");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3001 && red);
+        for (const auto &d : { u"a0001-1a"_qs, u"a0001-1b"_qs, u"a0001-1c"_qs }) {
+            auto *l = new BrickLink::Lot(p3001, red);
+            l->setQuantity(1);
+            l->setRemarks(d);
+            model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+        }
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+        auto keys = [&](const QString &active) {
+            QStringList out;
+            for (const auto &ds : CockpitAnalytics::compute(model, active).drawers)
+                out << ds.key;
+            return out;
+        };
+        view->setActiveDrawer(u"a0001-1a"_qs);
+        waitMs(60);
+        const QStringList first = keys(view->activeDrawer());
+        QCOMPARE(first, (QStringList { u"a0001-1a"_qs, u"a0001-1b"_qs, u"a0001-1c"_qs }));
+        view->setActiveDrawer(u"a0001-1c"_qs);
+        waitMs(60);
+        QCOMPARE(view->activeDrawer(), u"a0001-1c"_qs);
+        QCOMPARE(keys(view->activeDrawer()), first);
+        view->setActiveDrawer(u"a0001-1b"_qs);
+        waitMs(60);
+        QCOMPARE(keys(view->activeDrawer()), first);
+        mw->drawerRail()->refresh();
+        waitMs(60);
+        // Rail buttons follow the same order top to bottom
+        QVector<QPair<int, QString>> btns;
+        for (auto *b : mw->drawerRail()->findChildren<QAbstractButton *>()) {
+            for (const auto &k : first) {
+                if (b->isVisible() && b->text().startsWith(k))
+                    btns.append({ b->mapTo(mw->drawerRail(), QPoint(0, 0)).y(), k });
+            }
+        }
+        std::sort(btns.begin(), btns.end());
+        QStringList railOrder;
+        for (const auto &bp : btns)
+            railOrder << bp.second;
+        QCOMPARE(railOrder, first);
+
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testStableVariantOrderAndPreviewBeforeSwap()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *insp = mw->cockpitInspector();
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3001 && p3003 && red);
+        auto *l = new BrickLink::Lot(p3001, red);
+        l->setQuantity(1);
+        model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+        BrickLink::Lot *lot = model->lot(model->index(0, 0));
+        view->setLotScanCandidates(lot, { { p3001, red, 0.9 }, { p3003, red, 0.6 } }, QImage());
+        mw->setSortingCockpitMode(true);
+        insp->setCurrentTab(CockpitInspectorWidget::TabScan);
+        view->selectLot(lot);
+        waitMs(150);
+
+        const auto before = view->alternateItemsForLot(lot);
+        QVERIFY(before.size() >= 2);
+        QCOMPARE(before.constFirst(), p3001);
+
+        auto tilesInOrder = [&]() {
+            QVector<QPair<QPair<int, int>, QString>> v;
+            for (auto *t : insp->findChildren<QToolButton *>()) {
+                if (t->property("altVariant").toBool() && t->isVisibleTo(insp)) {
+                    const QPoint pt = t->mapTo(insp, QPoint(0, 0));
+                    v.append({ { pt.y(), pt.x() }, t->text() });
+                }
+            }
+            std::sort(v.begin(), v.end());
+            QStringList out;
+            for (const auto &e : v)
+                out << e.second;
+            return out;
+        };
+        auto tileById = [&](const QString &id) -> QToolButton * {
+            for (auto *t : insp->findChildren<QToolButton *>()) {
+                if (t->property("altVariant").toBool() && t->isVisibleTo(insp) && t->text() == id)
+                    return t;
+            }
+            return nullptr;
+        };
+        auto picText = [&]() {
+            QString t;
+            if (auto *pic = insp->findChild<PictureWidget *>(u"CockpitPictureWidget"_qs)) {
+                for (auto *lb : pic->findChildren<QLabel *>())
+                    t += lb->text();
+            }
+            return t;
+        };
+        const QStringList orderBefore = tilesInOrder();
+        QVERIFY(orderBefore.size() >= 2);
+        auto *swapBtn = insp->findChild<QPushButton *>(u"CockpitSwapPreviewBtn"_qs);
+        QVERIFY(swapBtn != nullptr);
+        QVERIFY(!swapBtn->isVisibleTo(insp));
+
+        // Single click previews in the 3D viewer without swapping
+        QToolButton *t3003 = tileById(u"3003"_qs);
+        QVERIFY(t3003 != nullptr);
+        t3003->click();
+        waitMs(150);
+        QCOMPARE(lot->item(), p3001);
+        QVERIFY2(picText().contains(u"3003"_qs), qPrintable(picText()));
+        QVERIFY2(swapBtn->isVisibleTo(insp), "Swap button must appear while previewing another variant");
+        QCOMPARE(swapBtn->text(), u"Swap to 3003"_qs);
+        QCOMPARE(tilesInOrder(), orderBefore);
+
+        // Swap button commits
+        swapBtn->click();
+        waitMs(200);
+        QCOMPARE(lot->item(), p3003);
+        QVERIFY(!swapBtn->isVisibleTo(insp));
+        QVERIFY2(picText().contains(u"3003"_qs), qPrintable(picText()));
+        QCOMPARE(view->alternateItemsForLot(lot), before);
+        QCOMPARE(tilesInOrder(), orderBefore);
+
+        // Double-click swaps immediately
+        QToolButton *t3001 = tileById(u"3001"_qs);
+        QVERIFY(t3001 != nullptr);
+        QTest::mouseDClick(t3001, Qt::LeftButton);
+        waitMs(200);
+        QCOMPARE(lot->item(), p3001);
+        QCOMPARE(view->alternateItemsForLot(lot), before);
+        QCOMPARE(tilesInOrder(), orderBefore);
+
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testVariantThumbnailColorFallback()
+    {
+        const BrickLink::Color *azure = BrickLink::core()->color(156); // Medium Azure
+        QVERIFY(azure != nullptr);
+        int checked = 0;
+        for (const char *id : { "3003old", "bhol02", "bslot02" }) {
+            const auto *it = findPart(id);
+            if (!it)
+                continue;
+            const auto known = it->knownColors();
+            const auto *resolved = View::variantPictureColor(it, azure);
+            QVERIFY2(resolved != nullptr, id);
+            if (known.contains(azure) || known.isEmpty()) {
+                QCOMPARE(resolved, azure);
+            } else {
+                ++checked;
+                QVERIFY2(resolved != azure, id);
+                QVERIFY2(known.contains(resolved), id);
+                const auto *def = it->defaultColor();
+                if (def && (def->id() != 0) && known.contains(def))
+                    QCOMPARE(resolved, def);
+                else
+                    QCOMPARE(resolved, known.constFirst());
+            }
+            // A color the item does have is kept as-is
+            if (!known.isEmpty())
+                QCOMPARE(View::variantPictureColor(it, known.constFirst()), known.constFirst());
+        }
+        QVERIFY2(checked > 0, "Expected at least one vintage variant that never came in Medium Azure");
+
+        // 3003old renders in the sidebar when its fallback picture is available locally
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *insp = mw->cockpitInspector();
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        const auto *p3003 = findPart("3003");
+        const auto *old3003 = findPart("3003old");
+        QVERIFY(p3003 != nullptr);
+        auto *l = new BrickLink::Lot(p3003, azure);
+        l->setQuantity(1);
+        model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+        BrickLink::Lot *lot = model->lot(model->index(0, 0));
+        mw->setSortingCockpitMode(true);
+        insp->setCurrentTab(CockpitInspectorWidget::TabScan);
+        view->selectLot(lot);
+        waitMs(1200);
+        if (old3003) {
+            const auto *fb = View::variantPictureColor(old3003, azure);
+            auto pic = BrickLink::core()->pictureCache()->picture(old3003, fb, true);
+            waitMs(800);
+            if (pic && pic->isValid() && !pic->image().isNull()) {
+                for (auto *tb : insp->findChildren<QToolButton *>()) {
+                    if (tb->property("altVariant").toBool() && tb->text() == u"3003old"_qs && tb->isVisibleTo(insp))
+                        QVERIFY2(!tb->icon().isNull(), "3003old tile must show its fallback-color picture");
+                }
+            }
+        }
+
+        // Embedded viewer prefers 3D by default (same as Classic View Info dock)
+        if (auto *pic = insp->findChild<PictureWidget *>(u"CockpitPictureWidget"_qs))
+            QVERIFY(pic->prefer3D());
+
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
     }
 
     void cleanupTestCase()
