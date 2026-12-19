@@ -50,6 +50,7 @@
 #include "mainwindow.h"
 #include "mainwindow_p.h"
 #include "progresscircle.h"
+#include "quickaddbar.h"
 #include "rendersettingsdialog.h"
 #include "taskwidgets.h"
 #include "view.h"
@@ -75,7 +76,7 @@ using namespace std::chrono_literals;
 
 
 enum {
-    DockStateVersion = 3 // increase if you change the dock/toolbar setup
+    DockStateVersion = 4 // increase if you change the dock/toolbar setup
 };
 
 
@@ -397,6 +398,8 @@ void MainWindow::languageChange()
             dock->setWindowTitle(tr("Open Documents"));
         if (name == u"dock_recentdocuments")
             dock->setWindowTitle(tr("Recent Documents"));
+        if (name == u"dock_additems")
+            dock->setWindowTitle(tr("Add Items"));
     }
     if (m_progress) {
         m_progress->setToolTipTemplates(tr("Offline"),
@@ -445,13 +448,46 @@ void MainWindow::changeEvent(QEvent *e)
 
 void MainWindow::createCentralWidget()
 {
-    auto *rootSplitter = new QSplitter();
+    auto *centralContainer = new QWidget(this);
+    auto *centralLayout = new QVBoxLayout(centralContainer);
+    centralLayout->setContentsMargins(0, 0, 0, 0);
+    centralLayout->setSpacing(0);
 
+    m_quickAddBar = new QuickAddBar(centralContainer);
+    m_quickAddBarUserVisible = Config::inst()->value(u"MainWindow/QuickAddBar/Visible"_qs, true).toBool();
+    m_quickAddBar->setVisible(false);
+    m_quickAddBar->setEnabled(false);
+
+    connect(m_quickAddBar, &QuickAddBar::toggleAddItemsRequested, this, [this]() {
+        if (!m_add_dock)
+            return;
+        if (m_add_dock->isVisible())
+            m_add_dock->hide();
+        else
+            showAddItemDialog();
+    });
+    connect(m_quickAddBar, &QuickAddBar::multiPartScanRequested, this, [this]() {
+        showMultiPartScannerDialog();
+    });
+    if (m_add_dock) {
+        connect(m_add_dock, &QDockWidget::visibilityChanged,
+                m_quickAddBar, &QuickAddBar::setAddItemsDockVisible);
+        m_quickAddBar->setAddItemsDockVisible(m_add_dock->isVisible());
+    }
+
+    auto *rootSplitter = new QSplitter(centralContainer);
     rootSplitter->setObjectName(u"RootSplitter"_qs);
     auto *vp = createViewPane(nullptr, this);
     rootSplitter->addWidget(vp);
-    setCentralWidget(rootSplitter);
+
+    centralLayout->addWidget(m_quickAddBar, 0);
+    centralLayout->addWidget(rootSplitter, 1);
+
+    setCentralWidget(centralContainer);
     setActiveViewPane(vp);
+
+    if (auto *qaAction = ActionManager::inst()->qAction("view_quickadd"))
+        qaAction->setChecked(m_quickAddBarUserVisible);
 
     connect(qApp, &QApplication::focusChanged,
             this, [this](QWidget *, QWidget *now) {
@@ -532,9 +568,11 @@ QDockWidget *MainWindow::createDock(QWidget *widget, const char *name)
 {
     auto *dock = new QDockWidget(QString(), this);
     dock->setObjectName(QString::fromLatin1(name));
-    dock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
+    dock->setFeatures(QDockWidget::DockWidgetClosable
+                      | QDockWidget::DockWidgetMovable
+                      | QDockWidget::DockWidgetFloatable);
     dock->setTitleBarWidget(new FancyDockTitleBar(dock));
-    dock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    dock->setAllowedAreas(Qt::AllDockWidgetAreas);
     dock->setWidget(widget);
     m_dock_widgets.append(dock);
     return dock;
@@ -752,6 +790,7 @@ void MainWindow::setupMenuBar()
     setupMenu("menu_view", {
                   "view_toolbar",
                   "view_docks",
+                  "view_quickadd",
                   "-",
                   "view_fullscreen",
                   "-",
@@ -893,6 +932,29 @@ void MainWindow::setupDockWidgets()
     tabifyDockWidget(dockRecent, dockOpen);
     tabifyDockWidget(dockOpen, dockInfo);
     tabifyDockWidget(dockInventory, dockPriceGuide);
+
+    m_add_dialog = new AddItemDialog(this, Qt::Widget);
+    m_add_dialog->setObjectName(u"additems"_qs);
+    m_add_dock = createDock(m_add_dialog, "dock_additems");
+    addDockWidget(Qt::RightDockWidgetArea, m_add_dock);
+    m_add_dialog->setDockedMode(true);
+    m_add_dialog->setDockOrientation(Qt::Vertical);
+    m_add_dock->hide();
+
+    connect(m_add_dock, &QDockWidget::topLevelChanged, this, [this](bool floating) {
+        if (m_add_dialog)
+            m_add_dialog->setDockedMode(!floating);
+    });
+    connect(m_add_dock, &QDockWidget::dockLocationChanged, this, [this](Qt::DockWidgetArea area) {
+        if (!m_add_dialog)
+            return;
+        const bool isHorizontalStrip = (area == Qt::BottomDockWidgetArea || area == Qt::TopDockWidgetArea);
+        m_add_dialog->setDockOrientation(isHorizontalStrip ? Qt::Horizontal : Qt::Vertical);
+    });
+    connect(m_add_dock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (visible && m_add_dialog)
+            m_add_dialog->attach(m_activeView);
+    });
 }
 
 QMenu *MainWindow::setupMenu(const QByteArray &name, const QVector<QByteArray> &a_names)
@@ -1001,6 +1063,16 @@ void MainWindow::createActions()
           } },
         { "edit_multipart_scan", [this](bool) {
               showMultiPartScannerDialog();
+          } },
+        { "view_quickadd", [this](bool show) {
+              m_quickAddBarUserVisible = show;
+              Config::inst()->setValue(u"MainWindow/QuickAddBar/Visible"_qs, show);
+              if (m_quickAddBar) {
+                  const bool hasDoc = (m_activeView != nullptr);
+                  m_quickAddBar->setVisible(show && hasDoc);
+                  if (show && hasDoc)
+                      m_quickAddBar->focusSearch();
+              }
           } },
         { "view_fullscreen", [this](bool fullScreen) {
               setWindowState(windowState().setFlag(Qt::WindowFullScreen, fullScreen));
@@ -1206,10 +1278,16 @@ void MainWindow::connectView(View *view)
     }
     ActionManager::inst()->setActiveDocument(m_activeView ? m_activeView->document() : nullptr);
 
+    if (m_quickAddBar) {
+        m_quickAddBar->attach(m_activeView);
+        const bool hasDoc = (m_activeView != nullptr);
+        m_quickAddBar->setEnabled(hasDoc);
+        m_quickAddBar->setVisible(hasDoc && m_quickAddBarUserVisible);
+    }
     if (m_add_dialog) {
         m_add_dialog->attach(m_activeView);
-        if (!m_activeView)
-            m_add_dialog->close();
+        if (!m_activeView && m_add_dock)
+            m_add_dock->hide();
     }
     if (m_multipart_dialog) {
         m_multipart_dialog->attach(m_activeView);
@@ -1241,32 +1319,33 @@ QMenu *MainWindow::createPopupMenu()
     return menu;
 }
 
+AddItemDialog *MainWindow::addItemDialog() const
+{
+    return m_add_dialog;
+}
+
 void MainWindow::showAddItemDialog(const BrickLink::Item *item, const BrickLink::Color *color)
 {
-    if (!m_add_dialog) {
-        m_add_dialog = new AddItemDialog();
-        m_add_dialog->setObjectName(u"additems"_qs);
-        m_add_dialog->attach(m_activeView);
+    if (!m_add_dock || !m_add_dialog)
+        return;
 
-        connect(m_add_dialog, &AddItemDialog::closed,
-                this, [this]() {
-            raise();
-            activateWindow();
-        });
-    }
+    m_add_dialog->attach(m_activeView);
 
-    if (!m_add_dialog->isVisible())
-        m_add_dialog->show();
-    if (m_add_dialog->isMinimized())
-        m_add_dialog->setWindowState(m_add_dialog->windowState() & ~Qt::WindowMinimized);
-    m_add_dialog->raise();
-    m_add_dialog->activateWindow();
+    if (!m_add_dock->isVisible())
+        m_add_dock->show();
+    if (m_add_dock->isMinimized())
+        m_add_dock->setWindowState(m_add_dock->windowState() & ~Qt::WindowMinimized);
+    m_add_dock->raise();
+    if (m_add_dock->isFloating())
+        m_add_dock->activateWindow();
 
     if (item) {
         QMetaObject::invokeMethod(m_add_dialog.get(), [this, item, color]() {
             if (m_add_dialog)
                 m_add_dialog->goToItem(item, color);
         }, Qt::QueuedConnection);
+    } else {
+        m_add_dialog->focusSearch();
     }
 }
 
@@ -1386,7 +1465,8 @@ void MainWindow::resizeEvent(QResizeEvent *e)
 
 void MainWindow::closeAllDialogs()
 {
-    delete m_add_dialog;
+    if (m_add_dock)
+        m_add_dock->hide();
     delete m_multipart_dialog;
     delete m_importinventory_dialog;
     delete m_importorder_dialog;

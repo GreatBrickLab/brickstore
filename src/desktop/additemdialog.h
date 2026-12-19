@@ -6,6 +6,7 @@
 #include <QWidget>
 #include <QPointer>
 #include <QDateTime>
+#include <array>
 
 #include "bricklink/global.h"
 #include "utility/calllater.h"
@@ -35,12 +36,19 @@ class AddItemDialog : public QWidget
 {
     Q_OBJECT
 public:
-    AddItemDialog(QWidget *parent = nullptr);
+    AddItemDialog(QWidget *parent = nullptr, Qt::WindowFlags flags = Qt::Window);
     ~AddItemDialog() override;
 
     void attach(View *view);
 
     void goToItem(const BrickLink::Item *item, const BrickLink::Color *color = nullptr);
+
+    void setDockedMode(bool docked);
+    bool isDockedMode() const { return m_dockedMode; }
+    void setDockOrientation(Qt::Orientation orientation);
+    void focusSearch();
+    bool isBottomPaneVisible(int index) const;
+    bool isCloseButtonVisible() const;
 
 signals:
     void closed();
@@ -104,6 +112,8 @@ private:
 
     QAction *m_toggles[3];
     QAction *m_sellerMode;
+    bool m_dockedMode = false;
+    std::array<bool, 3> m_savedFloatingToggles = { true, true, true };
 
     CallLater<const BrickLink::Item *, const BrickLink::Color *> m_delayedUpdateItemAndColor;
 

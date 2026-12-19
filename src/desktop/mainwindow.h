@@ -33,6 +33,7 @@ class TaskLinksWidget;
 class TaskInventoryWidget;
 class DocumentModel;
 class AddItemDialog;
+class QuickAddBar;
 class MultiPartScannerDialog;
 class ScriptManager;
 class ImportInventoryDialog;
@@ -71,6 +72,11 @@ public:
     void showAddItemDialog(const BrickLink::Item *item = nullptr,
                             const BrickLink::Color *color = nullptr);
     void showMultiPartScannerDialog();
+
+    QuickAddBar *quickAddBar() const { return m_quickAddBar; }
+    QDockWidget *addItemsDock() const { return m_add_dock; }
+    AddItemDialog *addItemDialog() const;
+    const QVector<QDockWidget *> &dockWidgets() const { return m_dock_widgets; }
 
 public slots:
     void blockUpdate(bool blocked);
@@ -130,7 +136,10 @@ private:
     QMenu *m_extrasMenu;
     LoadColumnLayoutMenuAdapter *m_loadColumnLayoutMenu;
     QVector<QDockWidget *> m_dock_widgets;
+    QDockWidget *m_add_dock = nullptr;
     QPointer<AddItemDialog> m_add_dialog;
+    QuickAddBar *m_quickAddBar = nullptr;
+    bool m_quickAddBarUserVisible = true;
     QPointer<MultiPartScannerDialog> m_multipart_dialog;
     QPointer<ImportInventoryDialog> m_importinventory_dialog;
     QPointer<ImportOrderDialog> m_importorder_dialog;

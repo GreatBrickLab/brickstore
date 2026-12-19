@@ -353,6 +353,14 @@ add_subdirectory(3rdparty)
 include_directories(src)
 add_subdirectory(src)
 
+if (BS_DESKTOP AND NOT ANDROID AND NOT IOS)
+    find_package(Qt6 QUIET COMPONENTS Test)
+    if (Qt6Test_FOUND)
+        enable_testing()
+        add_subdirectory(tests)
+    endif()
+endif()
+
 # the generated app icons are not committed, so every platform that needs some
 # needs the tool that scales them
 include(BuildImageScale)

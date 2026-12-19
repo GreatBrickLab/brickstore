@@ -87,6 +87,8 @@ qt_add_library(desktop_module STATIC
     printdialog.ui
     progresscircle.cpp
     progresscircle.h
+    quickaddbar.cpp
+    quickaddbar.h
     renderimagedialog.cpp
     renderimagedialog.h
     renderimagedialog.ui

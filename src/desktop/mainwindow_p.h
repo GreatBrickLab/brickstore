@@ -231,7 +231,29 @@ public:
         m_button->setProperty("iconScaling", true);
         m_button->setPopupMode(QToolButton::InstantPopup);
         m_button->setProperty("noMenuArrow", true);
+        m_button->setAutoRaise(true);
         layout->addWidget(m_button, 0, Qt::AlignRight | Qt::AlignVCenter);
+
+        m_floatButton = new QToolButton();
+        m_floatButton->setIcon(style()->standardIcon(QStyle::SP_TitleBarNormalButton));
+        m_floatButton->setProperty("iconScaling", true);
+        m_floatButton->setAutoRaise(true);
+        m_floatButton->setToolTip(tr("Float / Dock panel"));
+        if (m_dock) {
+            connect(m_floatButton, &QToolButton::clicked, m_dock, [dock = m_dock]() {
+                dock->setFloating(!dock->isFloating());
+            });
+        }
+        layout->addWidget(m_floatButton, 0, Qt::AlignRight | Qt::AlignVCenter);
+
+        m_closeButton = new QToolButton();
+        m_closeButton->setIcon(style()->standardIcon(QStyle::SP_TitleBarCloseButton));
+        m_closeButton->setProperty("iconScaling", true);
+        m_closeButton->setAutoRaise(true);
+        m_closeButton->setToolTip(tr("Close panel"));
+        if (m_dock)
+            connect(m_closeButton, &QToolButton::clicked, m_dock, &QDockWidget::close);
+        layout->addWidget(m_closeButton, 0, Qt::AlignRight | Qt::AlignVCenter);
 
         fontChange();
         paletteChange();
@@ -296,6 +318,8 @@ private:
     QDockWidget *m_dock;
     QLabel *m_text;
     QToolButton *m_button;
+    QToolButton *m_floatButton;
+    QToolButton *m_closeButton;
     std::unique_ptr<QMenu> m_menu;
 };
 

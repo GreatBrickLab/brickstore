@@ -393,6 +393,7 @@ void ActionManager::initialize()
     A("menu_view",                      QT_TR_NOOP("&View"), NoNeed, FlagMenu);
     A("view_toolbar",                   QT_TR_NOOP("View Toolbar"),                                                                   NoNeed, FlagCheckable);
     A("view_docks",                     QT_TR_NOOP("View Info Docks"), NoNeed, FlagMenu);
+    A("view_quickadd",                  QT_TR_NOOP("View Quick-Add Bar"),                QT_TR_NOOP("Ctrl+Shift+Q", "View|QuickAddBar"), NoNeed, FlagCheckable);
     A("view_fullscreen",                QT_TR_NOOP("Full Screen"),                       QKeySequence::FullScreen,                    NoNeed, FlagCheckable);
     A("view_row_height_inc",            QT_TR_NOOP("Increase row height"),                                                            NeedDocument);
     A("view_row_height_dec",            QT_TR_NOOP("Decrease row height"),                                                            NeedDocument);

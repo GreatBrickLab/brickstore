@@ -24,6 +24,7 @@
 #include <QMenu>
 #include <QStringListModel>
 #include <QDialogButtonBox>
+#include <QDockWidget>
 #include <QSplitter>
 
 #include "bricklink/core.h"
@@ -63,8 +64,8 @@ public:
 };
 
 
-AddItemDialog::AddItemDialog(QWidget *parent)
-    : QWidget(parent, Qt::Window)
+AddItemDialog::AddItemDialog(QWidget *parent, Qt::WindowFlags flags)
+    : QWidget(parent, flags)
     , m_delayedUpdateItemAndColor(0ms, this)
     , m_favoriteFilters(new QStringListModel(this))
 {
@@ -457,7 +458,8 @@ AddItemDialog::~AddItemDialog()
     QByteArray ba = w_splitter_bottom->saveState();
     char hidden = 0;
     for (int i = 0; i < 3; ++i) {
-        if (!m_toggles[i]->isChecked())
+        const bool visible = m_dockedMode ? m_savedFloatingToggles[static_cast<size_t>(i)] : m_toggles[i]->isChecked();
+        if (!visible)
             hidden |= (1 << i);
     }
     if (!m_sellerMode->isChecked())
@@ -538,19 +540,82 @@ void AddItemDialog::goToItem(const BrickLink::Item *item, const BrickLink::Color
     }
 }
 
+void AddItemDialog::setDockedMode(bool docked)
+{
+    if (m_dockedMode == docked)
+        return;
+
+    if (docked) {
+        for (int i = 0; i < 3; ++i)
+            m_savedFloatingToggles[static_cast<size_t>(i)] = m_toggles[i]->isChecked();
+        for (int i = 0; i < 3; ++i)
+            m_toggles[i]->setChecked(false);
+    } else {
+        for (int i = 0; i < 3; ++i)
+            m_toggles[i]->setChecked(m_savedFloatingToggles[static_cast<size_t>(i)]);
+        w_splitter_vertical->setOrientation(Qt::Vertical);
+    }
+
+    m_dockedMode = docked;
+
+    if (auto *closeBtn = w_buttons->button(QDialogButtonBox::Close))
+        closeBtn->setVisible(!docked);
+}
+
+void AddItemDialog::setDockOrientation(Qt::Orientation orientation)
+{
+    if (!m_dockedMode) {
+        w_splitter_vertical->setOrientation(Qt::Vertical);
+        return;
+    }
+    // When docked on top/bottom (horizontal strip), place selector and add-fields side by side
+    w_splitter_vertical->setOrientation(orientation);
+}
+
+void AddItemDialog::focusSearch()
+{
+    if (w_select_item)
+        w_select_item->setFocus(Qt::ShortcutFocusReason);
+}
+
+bool AddItemDialog::isBottomPaneVisible(int index) const
+{
+    if (index < 0 || index >= 3)
+        return false;
+    return m_toggles[index] && m_toggles[index]->isChecked();
+}
+
+bool AddItemDialog::isCloseButtonVisible() const
+{
+    if (auto *closeBtn = w_buttons->button(QDialogButtonBox::Close))
+        return !closeBtn->isHidden();
+    return false;
+}
+
 void AddItemDialog::showEvent(QShowEvent *e)
 {
-    auto ba = Config::inst()->value(u"MainWindow/AddItemDialog/Geometry"_qs).toByteArray();
-    if (!ba.isEmpty())
-        restoreGeometry(ba);
+    if (isWindow()) {
+        auto ba = Config::inst()->value(u"MainWindow/AddItemDialog/Geometry"_qs).toByteArray();
+        if (!ba.isEmpty())
+            restoreGeometry(ba);
+    }
 
     QWidget::showEvent(e);
-    activateWindow();
+    if (isWindow())
+        activateWindow();
 }
 
 void AddItemDialog::closeEvent(QCloseEvent *e)
 {
-    Config::inst()->setValue(u"MainWindow/AddItemDialog/Geometry"_qs, saveGeometry());
+    if (isWindow())
+        Config::inst()->setValue(u"MainWindow/AddItemDialog/Geometry"_qs, saveGeometry());
+
+    if (auto *dock = qobject_cast<QDockWidget *>(parentWidget())) {
+        e->accept();
+        dock->hide();
+        emit closed();
+        return;
+    }
 
     QWidget::closeEvent(e);
 
