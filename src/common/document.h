@@ -324,7 +324,7 @@ private:
         BrickLink::Price price;
         double           currencyRate;
         bool             canceled = false;
-		bool             updateBricklinkLots = false;
+        bool             updateBricklinkLots = false;
         BrickLink::NoPriceGuideOption noPgOption;
     };
     std::unique_ptr<SetToPriceGuideData> m_setToPG;

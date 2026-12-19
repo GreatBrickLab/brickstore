@@ -638,7 +638,7 @@ void QmlDocument::cancelBlockingOperation()
 
 void QmlDocument::setPriceToGuide(BrickLink::Time time, BrickLink::Price price, bool forceUpdate)
 {
-    m_doc->setPriceToGuide(time, price, forceUpdate, BrickLink::NoPriceGuideOption::Marker);
+    m_doc->setPriceToGuide(time, price, forceUpdate, BrickLink::NoPriceGuideOption::Marker, true);
 }
 
 void QmlDocument::setColor(BrickLink::QmlColor color)

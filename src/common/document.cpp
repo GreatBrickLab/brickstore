@@ -1055,7 +1055,7 @@ void Document::setPriceToGuide(BrickLink::Time time, BrickLink::Price price, boo
     m_setToPG->price = price;
     m_setToPG->currencyRate = currencyRate;
     m_setToPG->noPgOption = noPgOption;
-	m_setToPG->updateBricklinkLots = updateBricklinkLots;
+    m_setToPG->updateBricklinkLots = updateBricklinkLots;
 
     for (Lot *lot : sel) {
         BrickLink::PriceGuideRef pg = BrickLink::core()->priceGuideCache()->priceGuide(lot->item(), lot->color());
@@ -1112,11 +1112,10 @@ bool Document::updateLotFromPriceGuide(BrickLink::Lot *lot, const BrickLink::Pri
         return false;
 
     }
-    
-	bool hasChanges = false;
+    bool hasChanges = false;
     Lot newLot = *lot;
-	int bricklinkLots = pg->lots(m_setToPG->time);
-    
+    int bricklinkLots = pg->lots(m_setToPG->time);
+
     if (!qFuzzyCompare(price, lot->price())) {
         hasChanges = true;
         newLot.setPrice(price);
@@ -2165,6 +2164,7 @@ QVector<ColumnData> Document::defaultColumnLayout(bool simpleMode)
         DocumentModel::QuantityOrig,
         DocumentModel::QuantityDiff,
         DocumentModel::Quantity,
+        DocumentModel::BricklinkLots,
         DocumentModel::PriceOrig,
         DocumentModel::PriceDiff,
         DocumentModel::Price,
@@ -2214,6 +2214,7 @@ QVector<ColumnData> Document::defaultColumnLayout(bool simpleMode)
         DocumentModel::QuantityOrig,
         DocumentModel::QuantityDiff,
         DocumentModel::Weight,
+        DocumentModel::BricklinkLots,
     };
 
     for (auto i : hiddenColumns)

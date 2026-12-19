@@ -49,7 +49,7 @@ Lot &Lot::operator=(const Lot &copy)
     m_tier_quantity[1]    = copy.m_tier_quantity[1];
     m_tier_quantity[2]    = copy.m_tier_quantity[2];
     m_sale                = copy.m_sale;
-	m_bricklink_lots  = copy.m_bricklink_lots;
+    m_bricklink_lots      = copy.m_bricklink_lots;
     m_price               = copy.m_price;
     m_cost                = copy.m_cost;
     m_tier_price[0]       = copy.m_tier_price[0];
@@ -100,7 +100,7 @@ bool Lot::operator==(const Lot &cmp) const
             && (m_tier_quantity[1]      == cmp.m_tier_quantity[1])
             && (m_tier_quantity[2]      == cmp.m_tier_quantity[2])
             && (m_sale                  == cmp.m_sale)
-		    && (m_bricklink_lots    == cmp.m_bricklink_lots)
+            && (m_bricklink_lots        == cmp.m_bricklink_lots)
             && qFuzzyCompare(m_price,         cmp.m_price)
             && qFuzzyCompare(m_cost,          cmp.m_cost)
             && qFuzzyCompare(m_tier_price[0], cmp.m_tier_price[0])
