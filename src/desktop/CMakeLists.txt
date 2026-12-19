@@ -65,6 +65,8 @@ qt_add_library(desktop_module STATIC
     inventorywidget.h
     itemscannerdialog.h
     itemscannerdialog.cpp
+    phonecameradialog.h
+    phonecameradialog.cpp
     mainwindow.cpp
     mainwindow.h
     managecolumnlayoutsdialog.cpp

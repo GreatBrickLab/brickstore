@@ -288,14 +288,21 @@ bool PhoneCameraServer::start()
 
 void PhoneCameraServer::stop()
 {
+    // QHttpServer::bind() reparents the TCP server to the HTTP server, so deleting the HTTP
+    // server also deletes the TCP server. Only delete the TCP server ourselves if it is not
+    // owned by the HTTP server, otherwise this would be a double free (crash).
+    QTcpServer *tcpServer = d->tcp;
+    d->tcp = nullptr;
     if (d->http) {
+        const bool ownedByHttp = tcpServer && (tcpServer->parent() == d->http);
         delete d->http;
         d->http = nullptr;
+        if (ownedByHttp)
+            tcpServer = nullptr;
     }
-    if (d->tcp) {
-        d->tcp->close();
-        delete d->tcp;
-        d->tcp = nullptr;
+    if (tcpServer) {
+        tcpServer->close();
+        delete tcpServer;
     }
     d->token.clear();
 }

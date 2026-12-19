@@ -28,6 +28,7 @@
 #include <QPainter>
 #include <QShortcut>
 #include <QTimer>
+#include <QSet>
 #include <QInputDialog>
 #include <QSplitter>
 
@@ -38,6 +39,11 @@
 #include "common/config.h"
 #include "common/eventfilter.h"
 #include "desktop/itemscannerdialog.h"
+#if defined(BS_HAS_PHONE_CAMERA)
+#  include "desktop/phonecameradialog.h"
+#  include "scanner/core.h"
+#  include "scanner/phonecamera.h"
+#endif
 #include "desktopuihelpers.h"
 #include "historylineedit.h"
 #include "selectitem.h"
@@ -80,6 +86,15 @@ public:
     const BrickLink::Item *m_colorFilterLastItem = nullptr;
     ItemScannerDialog *m_itemScannerDialog = nullptr;
     bool             m_itemScannerDialogWasVisible = false;
+#if defined(BS_HAS_PHONE_CAMERA)
+    // The phone camera server lives as long as this SelectItem, independent of the QR dialog.
+    Scanner::PhoneCameraServer *m_phoneCamera = nullptr;
+    PhoneCameraDialog *m_phoneCameraDialog = nullptr;
+    QSet<uint>       m_phoneScanIds;
+    bool             m_phoneConnected = false;
+    QString          m_phoneStatus;
+    bool             m_phoneStatusError = false;
+#endif
 };
 
 
@@ -269,8 +284,7 @@ void SelectItem::init()
     d->w_phoneScan->setProperty("iconScaling", true);
     connect(d->w_phoneScan, &QToolButton::clicked, this, [this]() {
         // no local webcam permission is needed for the phone camera over Wi-Fi
-        scanItemInternal();
-        d->m_itemScannerDialog->selectPhoneCamera();
+        showPhoneCamera();
     });
 #endif
 
@@ -555,7 +569,7 @@ void SelectItem::languageChange()
     setToolTipOnButton(d->w_pcc, tr("Find a 7-digit Lego element number"));
     setToolTipOnButton(d->w_itemScan, tr("Find a part using a webcam"));
 #if defined(BS_HAS_PHONE_CAMERA)
-    setToolTipOnButton(d->w_phoneScan, tr("Scan item with a phone camera (Wi-Fi / QR)"));
+    updatePhoneScanButton();
 #endif
     setToolTipOnButton(d->w_viewmode->button(1), tr("List with Images"));
     setToolTipOnButton(d->w_viewmode->button(2), tr("Thumbnails"));
@@ -732,6 +746,161 @@ void SelectItem::setFilterFavoritesModel(QStringListModel *model)
     d->w_filter->setModel(model);
 }
 
+#if defined(BS_HAS_PHONE_CAMERA)
+
+void SelectItem::showPhoneCamera()
+{
+    if (!d->m_phoneCamera) {
+        d->m_phoneCamera = new Scanner::PhoneCameraServer(this);
+
+        connect(d->m_phoneCamera, &Scanner::PhoneCameraServer::clientConnected, this, [this]() {
+            d->m_phoneConnected = true;
+            if (d->m_phoneScanIds.isEmpty()) {
+                setPhoneStatus(tr("Phone connected — you can close this window and keep scanning"));
+            }
+        });
+        connect(d->m_phoneCamera, &Scanner::PhoneCameraServer::imageReceived,
+                this, &SelectItem::scanPhoneImage);
+        connect(Scanner::core(), &Scanner::Core::scanFinished, this,
+                [this](uint scanId, const QVector<Scanner::Core::Result> &itemsAndScores) {
+            if (!d->m_phoneScanIds.remove(scanId))
+                return;
+
+            QVector<const BrickLink::Item *> items;
+            items.reserve(itemsAndScores.size());
+            for (const auto &itemAndScore : itemsAndScores)
+                items << itemAndScore.item;
+
+            if (items.isEmpty()) {
+                setPhoneStatus(tr("No matching item found - try again."), true);
+            } else {
+                const auto *best = items.constFirst();
+                setPhoneStatus(tr("Last scan: %1 (%2)").arg(best->name(), QString::fromLatin1(best->id())));
+                applyScannedItems(items);
+            }
+        });
+        connect(Scanner::core(), &Scanner::Core::scanFailed, this,
+                [this](uint scanId, const QString &error) {
+            if (!d->m_phoneScanIds.remove(scanId))
+                return;
+            setPhoneStatus(tr("An error occurred:") + u' ' + error, true);
+        });
+    }
+
+    if (!d->m_phoneCameraDialog) {
+        d->m_phoneCameraDialog = new PhoneCameraDialog(this);
+        connect(d->m_phoneCameraDialog, &PhoneCameraDialog::disconnectRequested,
+                this, &SelectItem::stopPhoneCamera);
+    }
+
+    // start() does nothing if the server is already running, so the URL and token stay the same
+    if (d->m_phoneCamera->start()) {
+        d->m_phoneCameraDialog->setSessionUrl(d->m_phoneCamera->url());
+        if (d->m_phoneStatus.isEmpty()) {
+            setPhoneStatus(d->m_phoneConnected
+                           ? tr("Phone connected — you can close this window and keep scanning")
+                           : tr("Scan with your phone's camera to connect"));
+        } else {
+            d->m_phoneCameraDialog->setStatus(d->m_phoneStatus, d->m_phoneStatusError);
+        }
+    } else {
+        d->m_phoneCameraDialog->setSessionUrl({ });
+        setPhoneStatus(tr("Could not start the phone camera server:") + u' '
+                       + d->m_phoneCamera->lastError(), true);
+    }
+    updatePhoneScanButton();
+
+    d->m_phoneCameraDialog->show();
+    d->m_phoneCameraDialog->raise();
+    d->m_phoneCameraDialog->activateWindow();
+}
+
+void SelectItem::stopPhoneCamera()
+{
+    if (d->m_phoneCamera)
+        d->m_phoneCamera->stop();
+    d->m_phoneScanIds.clear();
+    d->m_phoneConnected = false;
+    d->m_phoneStatus.clear();
+    d->m_phoneStatusError = false;
+    if (d->m_phoneCameraDialog) {
+        d->m_phoneCameraDialog->setSessionUrl({ });
+        d->m_phoneCameraDialog->hide();
+    }
+    updatePhoneScanButton();
+}
+
+void SelectItem::scanPhoneImage(const QImage &image)
+{
+    if (!d->m_phoneCamera || !d->m_phoneCamera->isListening())
+        return;
+
+    auto itt = currentItemType();
+    const uint scanId = Scanner::core()->scan(image, (itt == BrickLink::ItemTypeModel::AllItemTypes)
+                                                         ? nullptr : itt);
+    if (!scanId) {
+        setPhoneStatus(tr("Scanning failed"), true);
+        return;
+    }
+    d->m_phoneScanIds.insert(scanId);
+    setPhoneStatus(tr("Identifying part..."));
+}
+
+void SelectItem::setPhoneStatus(const QString &text, bool error)
+{
+    d->m_phoneStatus = text;
+    d->m_phoneStatusError = error;
+    if (d->m_phoneCameraDialog)
+        d->m_phoneCameraDialog->setStatus(text, error);
+}
+
+void SelectItem::updatePhoneScanButton()
+{
+    if (!d->w_phoneScan)
+        return;
+    const bool running = d->m_phoneCamera && d->m_phoneCamera->isListening();
+    d->w_phoneScan->setCheckable(true);
+    d->w_phoneScan->setChecked(running);
+    d->w_phoneScan->setToolTip(ActionManager::toolTipLabel(
+        running ? tr("Phone Camera (running — click to show the QR code or disconnect)")
+                : tr("Scan items with a phone camera (shows a QR code)"),
+        d->w_phoneScan->shortcut()));
+}
+
+#endif // BS_HAS_PHONE_CAMERA
+
+void SelectItem::applyScannedItems(const QVector<const BrickLink::Item *> &items)
+{
+    if (items.isEmpty())
+        return;
+
+    const BrickLink::Item *oldItem = currentItem();
+    d->w_items->clearSelection();
+
+    QStringList filter;
+    filter.reserve(items.size());
+    auto *singleItemtype = items.constFirst()->itemType();
+    auto *singleCategory = items.constFirst()->category();
+
+    for (const auto *item : items) {
+        QString s = QChar::fromLatin1(item->itemTypeId()) + QString::fromLatin1(item->id());
+        filter << s;
+
+        if (item->itemType() != singleItemtype)
+            singleItemtype = nullptr;
+        if (item->category() != singleCategory)
+            singleCategory = nullptr;
+    }
+    d->w_filter->setText(u"scan:" + filter.join(u','));
+    setCurrentItemType(singleItemtype ? singleItemtype
+                                      : BrickLink::ItemTypeModel::AllItemTypes);
+    setCurrentCategory(singleCategory ? singleCategory
+                                      : BrickLink::CategoryModel::AllCategories);
+    applyFilter();
+    if (d->itemModel->index(oldItem).isValid())
+        setCurrentItem(oldItem, false);
+}
+
 void SelectItem::scanItemInternal()
 {
     if (d->m_itemScannerDialog) {
@@ -741,36 +910,7 @@ void SelectItem::scanItemInternal()
         d->m_itemScannerDialog = new ItemScannerDialog(this);
 
         connect(d->m_itemScannerDialog, &ItemScannerDialog::itemsScanned,
-                this, [this](const QVector<const BrickLink::Item *> &items) {
-                    if (items.isEmpty())
-                        return;
-
-                    const BrickLink::Item *oldItem = currentItem();
-                    d->w_items->clearSelection();
-
-                    QStringList filter;
-                    filter.reserve(items.size());
-                    auto *singleItemtype = items.constFirst()->itemType();
-                    auto *singleCategory = items.constFirst()->category();
-
-                    for (const auto *item : items) {
-                        QString s = QChar::fromLatin1(item->itemTypeId()) + QString::fromLatin1(item->id());
-                        filter << s;
-
-                        if (item->itemType() != singleItemtype)
-                            singleItemtype = nullptr;
-                        if (item->category() != singleCategory)
-                            singleCategory = nullptr;
-                    }
-                    d->w_filter->setText(u"scan:" + filter.join(u','));
-                    setCurrentItemType(singleItemtype ? singleItemtype
-                                                      : BrickLink::ItemTypeModel::AllItemTypes);
-                    setCurrentCategory(singleCategory ? singleCategory
-                                                      : BrickLink::CategoryModel::AllCategories);
-                    applyFilter();
-                    if (d->itemModel->index(oldItem).isValid())
-                        setCurrentItem(oldItem, false);
-                });
+                this, &SelectItem::applyScannedItems);
     }
 
     auto itt = currentItemType();

@@ -1,9 +1,12 @@
 // Copyright (C) 2004-2026 Robert Griebl
+
 // SPDX-License-Identifier: GPL-3.0-only
 
 #pragma once
 
 #include <QDialog>
+#include <QImage>
+#include <QVector>
 
 #include "bricklink/global.h"
 
@@ -70,6 +73,14 @@ private:
     void ensureSelectionVisible();
     void sortItems(int section, Qt::SortOrder order);
     void scanItemInternal();
+    void applyScannedItems(const QVector<const BrickLink::Item *> &items);
+#if defined(BS_HAS_PHONE_CAMERA)
+    void showPhoneCamera();
+    void stopPhoneCamera();
+    void scanPhoneImage(const QImage &image);
+    void setPhoneStatus(const QString &text, bool error = false);
+    void updatePhoneScanButton();
+#endif
 
 protected:
     std::unique_ptr<SelectItemPrivate> d;
