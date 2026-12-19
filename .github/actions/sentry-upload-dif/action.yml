@@ -33,14 +33,14 @@ runs:
   steps:
 
   - name: Upload debug info to sentry.io (Windows)
-    if: inputs.os == 'windows'
+    if: inputs.os == 'windows' && inputs.auth-token != ''
     shell: cmd
     run: |
       curl.exe -L --output ..\\sentry-cli.exe "https://github.com/getsentry/sentry-cli/releases/latest/download/sentry-cli-Windows-i686.exe"
       ..\\sentry-cli.exe --auth-token ${{ inputs.auth-token }} upload-dif --org ${{ inputs.org }} --project ${{ inputs.project }} ${{ inputs.paths }}
 
   - name: Upload debug info to sentry.io (macOS)
-    if: inputs.os == 'macos'
+    if: inputs.os == 'macos' && inputs.auth-token != ''
     shell: bash
     run: |
       brew trust getsentry/tools
@@ -49,7 +49,7 @@ runs:
           --org ${{ inputs.org }} --project ${{ inputs.project }} ${{ inputs.paths }}
 
   - name: Upload debug info to sentry.io (Linux)
-    if: inputs.os == 'linux'
+    if: inputs.os == 'linux' && inputs.auth-token != ''
     shell: bash
     run: |
       curl -L --output sentry-cli "https://github.com/getsentry/sentry-cli/releases/latest/download/sentry-cli-Linux-x86_64"

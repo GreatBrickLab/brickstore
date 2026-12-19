@@ -1,0 +1,69 @@
+# Copyright (C) 2004-2026 Robert Griebl
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Fork-friendly Windows x64 installer build. The full CMake matrix also builds
+# macOS, iOS, Android, and Windows ARM, and those jobs need upstream signing
+# secrets or extra runners. This workflow only produces the Windows x64 .exe
+# installer and uploads it as an artifact.
+
+name: Windows x64 Installer
+
+env:
+  BUILD_NUMBER: ${{ github.run_number }}
+  BRICKSTORE_QT_DESKTOP_VERSION: '6.11.2'
+  BRICKSTORE_GUI_QT6_INSTALLER_MODULES: >-
+      qtquick3d qtshadertools qtquicktimeline qt5compat qtimageformats qtmultimedia qthttpserver qtwebsockets
+
+defaults:
+  run:
+    shell: bash
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - v*
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    name: "Windows Intel 64bit"
+    runs-on: windows-2022
+
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        fetch-depth: 0
+
+    - uses: $/.github/actions/install-qt
+      with:
+        os: windows
+        version: ${{ env.BRICKSTORE_QT_DESKTOP_VERSION }}
+        host: windows
+        arch: win64_msvc2022_64
+        dir: msvc2022_64
+        modules: ${{ env.BRICKSTORE_GUI_QT6_INSTALLER_MODULES }}
+
+    - name: Build for Windows
+      run: |
+        choco install ninja
+        call "C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Auxiliary/Build/vcvars64.bat"
+        rem imagescale generates the .ico files during the build and is not deployed
+        set PATH=%Qt6_DIR%\bin;%PATH%
+        call %Qt6_DIR%\bin\qt-cmake.bat -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSENTRY=ON -B build -S .
+        cmake --build build --config RelWithDebInfo --parallel --target installer --verbose
+      shell: cmd
+
+    - name: Upload Windows Installer
+      uses: actions/upload-artifact@v7
+      with:
+        name: Windows-x64
+        path: "build/*.exe"
