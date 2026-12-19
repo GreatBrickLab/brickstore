@@ -33,6 +33,7 @@ class TaskLinksWidget;
 class TaskInventoryWidget;
 class DocumentModel;
 class AddItemDialog;
+class MultiPartScannerDialog;
 class ScriptManager;
 class ImportInventoryDialog;
 class ImportOrderDialog;
@@ -69,6 +70,7 @@ public:
 
     void showAddItemDialog(const BrickLink::Item *item = nullptr,
                             const BrickLink::Color *color = nullptr);
+    void showMultiPartScannerDialog();
 
 public slots:
     void blockUpdate(bool blocked);
@@ -129,6 +131,7 @@ private:
     LoadColumnLayoutMenuAdapter *m_loadColumnLayoutMenu;
     QVector<QDockWidget *> m_dock_widgets;
     QPointer<AddItemDialog> m_add_dialog;
+    QPointer<MultiPartScannerDialog> m_multipart_dialog;
     QPointer<ImportInventoryDialog> m_importinventory_dialog;
     QPointer<ImportOrderDialog> m_importorder_dialog;
     QPointer<ImportCartDialog> m_importcart_dialog;

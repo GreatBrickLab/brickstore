@@ -4,6 +4,8 @@
 #pragma once
 
 #include <QObject>
+#include <QRectF>
+#include <QSizeF>
 #include <QVector>
 #include <QLoggingCategory>
 
@@ -40,6 +42,38 @@ public:
         double score = 0;
     };
 
+    struct DetailedItemMatch {
+        const BrickLink::Item *item = nullptr;
+        double score = 0;
+        QString rawId;
+        QString rawName;
+        QString rawType;
+    };
+
+    struct DetailedColorMatch {
+        const BrickLink::Color *color = nullptr;
+        double score = 0;
+        QString rawId;
+        QString rawName;
+    };
+
+    struct BoundingBox {
+        QRectF rect;
+        double score = 0;
+        QSizeF imageSize;
+
+        bool isValid() const { return rect.isValid() && !rect.isEmpty(); }
+    };
+
+    struct DetailedScanResult {
+        QVector<DetailedItemMatch> items;
+        QVector<DetailedColorMatch> colors;
+        BoundingBox boundingBox;
+    };
+
+    static DetailedScanResult parseBrickognizeDetailedJson(const QByteArray &jsonData,
+                                                           bool resolveBrickLink = true);
+
     QByteArrayList availableBackendIds() const;
     void setDefaultBackendId(const QByteArray &id);
     QByteArray defaultBackendId() const;
@@ -48,9 +82,17 @@ public:
     uint scan(const QImage &image, const BrickLink::ItemType *filter = nullptr,
               const QByteArray &backendId = { });
 
+    // Supports multiple concurrent in-flight requests and optionally requests Brickognize color
+    // prediction (predict_color=true) plus bounding box metadata.
+    uint scanDetailed(const QImage &image, const BrickLink::ItemType *filter = nullptr,
+                      bool predictColor = true, const QByteArray &backendId = { });
+
 signals:
     void scanFinished(uint id, const QVector<Scanner::Core::Result> &itemsAndScores);
     void scanFailed(uint id, const QString &error);
+
+    void detailedScanFinished(uint id, const Scanner::Core::DetailedScanResult &result);
+    void detailedScanFailed(uint id, const QString &error);
 
 private:
     Core();
@@ -62,38 +104,3 @@ private:
 inline Core *core() { return Core::inst(); }
 
 } // namespace Scanner
-
-#if 0
-class QmlItemScanner
-{
-    Q_OBJECT
-    QML_NAMED_ELEMENT(ItemScanner)
-    Q_PROPERTY(QVariantList backends READ backends CONSTANT FINAL)
-    Q_PROPERTY(QString defaultBackendId READ defaultBackendId CONSTANT FINAL)
-
-public:
-    Q_INVOKABLE int scan(const QImage &img, const QString &itemTypeId = u"*"_qs, const QString &backendId = { })
-    {
-        return (int) ItemScanner::inst()->scan(img, itemTypeId.toUtf8().at(0), backendId.toUtf8());
-    }
-
-    QVariantList backends() const
-    {
-        QVariantList result;
-        const auto bs = ItemScanner::inst()->availableBackends();
-        for (const auto &backend : bs) {
-            QVariantMap map;
-            map["id"] = QString::fromUtf8(backend.id);
-            map["name"] = backend.name;
-            map["itemTypeFilter"] = QString::fromUtf8(backend.itemTypeFilter);
-            map["preferredImageSize"] = backend.preferredImageSize;
-            result.append(map);
-        }
-        return result;
-    }
-    QString defaultBackendId() const
-    {
-        return QString::fromUtf8(ItemScanner::inst()->defaultBackendId());
-    }
-};
-#endif

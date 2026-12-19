@@ -1,6 +1,8 @@
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
+#include <algorithm>
+
 #include <QDebug>
 #include <QCoreApplication>
 #include <QLoggingCategory>
@@ -13,6 +15,7 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QUrl>
 
 #include "bricklink/core.h"
 #include "bricklink/item.h"
@@ -21,6 +24,91 @@
 Q_LOGGING_CATEGORY(LogScanner, "scanner")
 
 namespace Scanner {
+
+namespace {
+
+QString formatBrickognize422Error(const QByteArray &body)
+{
+    const auto json = QJsonDocument::fromJson(body);
+    const auto jsonDetails = json[u"detail"_qs].toArray();
+    QStringList errorStrings;
+    errorStrings.reserve(jsonDetails.size());
+    for (const auto jsonDetail : jsonDetails) {
+        QString str = jsonDetail[u"msg"_qs].toString() + u" (type: "
+                      + jsonDetail[u"type"_qs].toString() + u")";
+        const auto locs = jsonDetail[u"loc"_qs].toArray();
+        if (!locs.isEmpty()) {
+            QStringList locList;
+            locList.reserve(locs.size());
+            for (const auto loc : locs)
+                locList << loc.toVariant().toString();
+            str = str + u" at [" + locList.join(u", ") + u']';
+        }
+        errorStrings << str;
+    }
+    return u"Brickognize failed: "_qs + errorStrings.join(u", ");
+}
+
+char brickognizeTypeToItemTypeId(const QString &type)
+{
+    if (type == u"part")
+        return 'P';
+    if (type == u"set")
+        return 'S';
+    if (type == u"fig")
+        return 'M';
+    return 0;
+}
+
+const BrickLink::Item *resolveBrickLinkItem(char itemTypeId, const QString &itemId)
+{
+    if (auto *item = BrickLink::core()->item(itemTypeId, itemId.toLatin1()))
+        return item;
+
+    auto *inc = new BrickLink::Incomplete;
+    inc->m_item_id = itemId.toLatin1();
+    inc->m_itemtype_id = itemTypeId;
+    BrickLink::Lot lot;
+    lot.setIncomplete(inc);
+    const auto lastMonth = QDateTime::currentDateTime().addMonths(-3);
+
+    if (BrickLink::core()->resolveIncomplete(&lot, 0, lastMonth)
+            != BrickLink::Core::ResolveResult::Fail) {
+        return lot.item();
+    }
+    return nullptr;
+}
+
+QNetworkReply *postBrickognizeImage(QNetworkAccessManager *nam, const QUrl &url,
+                                    const QImage &image, int preferredImageSize)
+{
+    QByteArray data;
+    QBuffer buffer(&data);
+    buffer.open(QIODevice::WriteOnly);
+    image.scaled({ preferredImageSize, preferredImageSize }, Qt::KeepAspectRatio)
+        .save(&buffer, "JPG");
+    buffer.close();
+
+    QNetworkRequest req(url);
+    const QString ua = QCoreApplication::applicationName() + u'/' + QCoreApplication::applicationVersion();
+    req.setHeader(QNetworkRequest::UserAgentHeader, ua);
+    req.setRawHeader("Accept", "application/json");
+
+    auto *multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+    QHttpPart imagePart;
+    imagePart.setHeader(QNetworkRequest::ContentTypeHeader, u"image/jpg"_qs);
+    imagePart.setHeader(QNetworkRequest::ContentLengthHeader, data.size());
+    imagePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                        u"form-data; name=\"query_image\"; filename=\"capture.jpg\""_qs);
+    imagePart.setBody(data);
+    multiPart->append(imagePart);
+
+    QNetworkReply *reply = nam->post(req, multiPart);
+    multiPart->setParent(reply);
+    return reply;
+}
+
+} // namespace
 
 class CorePrivate
 {
@@ -58,6 +146,82 @@ Core::Core()
         { "brickognize", u"Brickognize.com"_qs, "PSM", 1024 }
     };
     d->defaultBackendId = d->availableBackends.constFirst().id;
+}
+
+Core::DetailedScanResult Core::parseBrickognizeDetailedJson(const QByteArray &jsonData,
+                                                            bool resolveBrickLink)
+{
+    DetailedScanResult result;
+    const auto doc = QJsonDocument::fromJson(jsonData);
+    if (!doc.isObject())
+        return result;
+
+    const QJsonObject root = doc.object();
+
+    // Parse items[]
+    const auto jsonItems = root.value(u"items"_qs).toArray();
+    result.items.reserve(jsonItems.size());
+    for (const auto &val : jsonItems) {
+        const QJsonObject obj = val.toObject();
+        DetailedItemMatch match;
+        match.rawId = obj.value(u"id"_qs).toString();
+        match.rawName = obj.value(u"name"_qs).toString();
+        match.rawType = obj.value(u"type"_qs).toString();
+        match.score = obj.value(u"score"_qs).toDouble();
+
+        if (resolveBrickLink && !match.rawId.isEmpty()) {
+            const char itemTypeId = brickognizeTypeToItemTypeId(match.rawType);
+            match.item = resolveBrickLinkItem(itemTypeId, match.rawId);
+            if (!match.item) {
+                qCWarning(LogScanner) << "Brickognize returned an unresolved match! type:"
+                                      << match.rawType << "id:" << match.rawId;
+            }
+        }
+        result.items.append(std::move(match));
+    }
+    std::sort(result.items.begin(), result.items.end(), [](const auto &a, const auto &b) {
+        return a.score > b.score;
+    });
+
+    // Parse colors[]
+    const auto jsonColors = root.value(u"colors"_qs).toArray();
+    result.colors.reserve(jsonColors.size());
+    for (const auto &val : jsonColors) {
+        const QJsonObject obj = val.toObject();
+        DetailedColorMatch match;
+        match.rawId = obj.value(u"id"_qs).toVariant().toString();
+        match.rawName = obj.value(u"name"_qs).toString();
+        match.score = obj.value(u"score"_qs).toDouble();
+
+        if (resolveBrickLink) {
+            bool ok = false;
+            const uint colorId = match.rawId.toUInt(&ok);
+            if (ok)
+                match.color = BrickLink::core()->color(colorId);
+            if (!match.color && !match.rawName.isEmpty())
+                match.color = BrickLink::core()->colorFromName(match.rawName);
+        }
+        result.colors.append(std::move(match));
+    }
+    std::sort(result.colors.begin(), result.colors.end(), [](const auto &a, const auto &b) {
+        return a.score > b.score;
+    });
+
+    // Parse bounding_box
+    const QJsonValue bbVal = root.value(u"bounding_box"_qs);
+    if (bbVal.isObject()) {
+        const QJsonObject bb = bbVal.toObject();
+        const double left = bb.value(u"left"_qs).toDouble();
+        const double upper = bb.value(u"upper"_qs).toDouble();
+        const double right = bb.value(u"right"_qs).toDouble();
+        const double lower = bb.value(u"lower"_qs).toDouble();
+        result.boundingBox.rect = QRectF(QPointF(left, upper), QPointF(right, lower)).normalized();
+        result.boundingBox.score = bb.value(u"score"_qs).toDouble();
+        result.boundingBox.imageSize = QSizeF(bb.value(u"image_width"_qs).toDouble(),
+                                              bb.value(u"image_height"_qs).toDouble());
+    }
+
+    return result;
 }
 
 QByteArrayList Core::availableBackendIds() const
@@ -122,108 +286,84 @@ uint Core::scan(const QImage &image, const BrickLink::ItemType *filter, const QB
         else if (itemTypeId == 'S')
             path.append(u"sets/");
 
-        QByteArray data;
-        QBuffer buffer(&data);
-        buffer.open(QIODevice::WriteOnly);
-        image.scaled({ backend->preferredImageSize, backend->preferredImageSize }, Qt::KeepAspectRatio)
-            .save(&buffer, "JPG");
-        buffer.close();
+        const QUrl url(u"https://api.brickognize.com"_qs + path);
+        QNetworkReply *reply = postBrickognizeImage(d->nam, url, image, backend->preferredImageSize);
 
-        QNetworkRequest req(QUrl(u"https://api.brickognize.com" + path));
-        QString ua = QCoreApplication::applicationName() + u'/' + QCoreApplication::applicationVersion();
-        req.setHeader(QNetworkRequest::UserAgentHeader, ua);
-        req.setRawHeader("Accept", "application/json");
-
-        auto *multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
-        QHttpPart imagePart;
-        imagePart.setHeader(QNetworkRequest::ContentTypeHeader, u"image/jpg"_qs);
-        imagePart.setHeader(QNetworkRequest::ContentLengthHeader, data.size());
-        imagePart.setHeader(QNetworkRequest::ContentDispositionHeader,
-                            u"form-data; name=\"query_image\"; filename=\"capture.jpg\""_qs);
-        imagePart.setBody(data);
-        multiPart->append(imagePart);
-
-        auto reply = d->nam->post(req, multiPart);
-
-        multiPart->setParent(reply);
-
-        connect(reply, &QNetworkReply::finished, this, [this, reply, scanId, backendId = backend->id]() {
-            auto statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toUInt();
+        connect(reply, &QNetworkReply::finished, this, [this, reply, scanId, resolvedBackendId = backend->id]() {
+            const auto statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toUInt();
 
             if (!statusCode) {
                 emit scanFailed(scanId, reply->errorString());
-
             } else if (statusCode == 422) {
-                const auto json = QJsonDocument::fromJson(reply->readAll());
-                const auto jsonDetails = json[u"detail"_qs].toArray();
-                QStringList errorStrings;
-                errorStrings.reserve(jsonDetails.size());
-                for (const auto jsonDetail : jsonDetails) {
-                    QString str = jsonDetail[u"msg"_qs].toString() + u" (type: "
-                                  + jsonDetail[u"type"_qs].toString() + u")";
-                    const auto locs = jsonDetail[u"loc"_qs].toArray();
-                    if (!locs.isEmpty()) {
-                        QStringList locList;
-                        locList.reserve(locs.size());
-                        for (const auto loc : locs)
-                            locList << loc.toVariant().toString();
-                        str = str + u" at [" + locList.join(u", ") + u']';
-                    }
-                    errorStrings << str;
-                }
-                emit scanFailed(scanId, u"Brickognize failed: " + errorStrings.join(u", "));
-
+                emit scanFailed(scanId, formatBrickognize422Error(reply->readAll()));
             } else if (statusCode != 200) {
-                emit scanFailed(scanId, u"Brickognize returned an invalid status code: "
+                emit scanFailed(scanId, u"Brickognize returned an invalid status code: "_qs
                                             + QString::number(statusCode));
             } else {
-                const auto json = QJsonDocument::fromJson(reply->readAll());
-                const auto jsonItems = json[u"items"_qs].toArray();
-
+                const auto detailed = parseBrickognizeDetailedJson(reply->readAll(), true);
                 QVector<Result> itemsAndScores;
-                itemsAndScores.reserve(jsonItems.size());
-
-                for (const auto jsonItem : jsonItems) {
-                    const auto itemId = jsonItem[u"id"_qs].toString();
-                    const auto type   = jsonItem[u"type"_qs].toString();
-                    const auto score  = jsonItem[u"score"_qs].toDouble();
-                    char itemTypeId = 0;
-
-                    if (type == u"part")
-                        itemTypeId = 'P';
-                    else if (type == u"set")
-                        itemTypeId = 'S';
-                    else if (type == u"fig")
-                        itemTypeId = 'M';
-
-                    if (auto item = BrickLink::core()->item(itemTypeId, itemId.toLatin1())) {
-                        itemsAndScores.emplace_back(item, score);
-                        // qCDebug(LogScanner) << "Match:" << item->itemTypeId() << itemId
-                        //                     << " Score:" << score;
-                    } else {
-                        auto inc = new BrickLink::Incomplete;
-                        inc->m_item_id = itemId.toLatin1();
-                        inc->m_itemtype_id = itemTypeId;
-                        BrickLink::Lot lot;
-                        lot.setIncomplete(inc);
-                        const auto lastMonth = QDateTime::currentDateTime().addMonths(-3);
-
-                        if (BrickLink::core()->resolveIncomplete(&lot, 0, lastMonth)
-                                != BrickLink::Core::ResolveResult::Fail) {
-                            itemsAndScores.emplace_back(lot.item(), score);
-                        } else {
-                            qCWarning(LogScanner) << "Brickognize returned an invalid match! type:"
-                                                  << type << "id:" << itemId;
-                        }
-                    }
+                itemsAndScores.reserve(detailed.items.size());
+                for (const auto &m : detailed.items) {
+                    if (m.item)
+                        itemsAndScores.emplace_back(m.item, m.score);
                 }
-                std::sort(itemsAndScores.begin(), itemsAndScores.end(), [](const auto &is1, const auto &is2) {
-                    return is1.score > is2.score;
-                });
-
                 emit scanFinished(scanId, itemsAndScores);
             }
-            d->scanning.remove(backendId);
+            d->scanning.remove(resolvedBackendId);
+            reply->deleteLater();
+        });
+    }
+
+    return scanId;
+}
+
+uint Core::scanDetailed(const QImage &image, const BrickLink::ItemType *filter,
+                        bool predictColor, const QByteArray &backendId)
+{
+    auto *backend = backendFromId(backendId.isEmpty() ? defaultBackendId() : backendId);
+    if (!backend || image.isNull())
+        return 0;
+
+    char itemTypeId = filter ? filter->id() : char(0);
+    if (itemTypeId && !backend->itemTypeFilter.contains(itemTypeId)) {
+        qCWarning(LogScanner) << "Backend can not filter on the request item-type" << itemTypeId;
+        itemTypeId = 0;
+    }
+
+    uint scanId = ++d->nextId;
+    if (!scanId) // overflow
+        scanId = ++d->nextId;
+
+    if (backend->id == "brickognize") {
+        QString path = u"/predict/"_qs;
+
+        if (itemTypeId == 'P')
+            path.append(u"parts/");
+        else if (itemTypeId == 'M')
+            path.append(u"figs/");
+        else if (itemTypeId == 'S')
+            path.append(u"sets/");
+
+        QUrl url(u"https://api.brickognize.com"_qs + path);
+        if (predictColor)
+            url.setQuery(u"predict_color=true"_qs);
+
+        QNetworkReply *reply = postBrickognizeImage(d->nam, url, image, backend->preferredImageSize);
+
+        connect(reply, &QNetworkReply::finished, this, [this, reply, scanId]() {
+            const auto statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toUInt();
+
+            if (!statusCode) {
+                emit detailedScanFailed(scanId, reply->errorString());
+            } else if (statusCode == 422) {
+                emit detailedScanFailed(scanId, formatBrickognize422Error(reply->readAll()));
+            } else if (statusCode != 200) {
+                emit detailedScanFailed(scanId, u"Brickognize returned an invalid status code: "_qs
+                                                    + QString::number(statusCode));
+            } else {
+                const auto detailed = parseBrickognizeDetailedJson(reply->readAll(), true);
+                emit detailedScanFinished(scanId, detailed);
+            }
             reply->deleteLater();
         });
     }

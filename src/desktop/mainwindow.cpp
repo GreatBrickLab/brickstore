@@ -58,6 +58,7 @@
 
 #include "aboutdialog.h"
 #include "additemdialog.h"
+#include "multipartscannerdialog.h"
 #include "announcementsdialog.h"
 #include "importcartdialog.h"
 #include "importinventorydialog.h"
@@ -719,6 +720,7 @@ void MainWindow::setupMenuBar()
                   "edit_select_none",
                   "-",
                   "edit_additems",
+                  "edit_multipart_scan",
                   "edit_subtractitems",
                   "edit_mergeitems",
                   "edit_partoutitems",
@@ -997,6 +999,9 @@ void MainWindow::createActions()
         { "edit_additems", [this](bool) {
               showAddItemDialog();
           } },
+        { "edit_multipart_scan", [this](bool) {
+              showMultiPartScannerDialog();
+          } },
         { "view_fullscreen", [this](bool fullScreen) {
               setWindowState(windowState().setFlag(Qt::WindowFullScreen, fullScreen));
           } },
@@ -1136,6 +1141,7 @@ QStringList MainWindow::defaultToolBarActionNames() const
         u"edit_delete"_qs,
         u"-"_qs,
         u"edit_additems"_qs,
+        u"edit_multipart_scan"_qs,
         u"edit_subtractitems"_qs,
         u"edit_mergeitems"_qs,
         u"edit_partoutitems"_qs,
@@ -1205,6 +1211,11 @@ void MainWindow::connectView(View *view)
         if (!m_activeView)
             m_add_dialog->close();
     }
+    if (m_multipart_dialog) {
+        m_multipart_dialog->attach(m_activeView);
+        if (!m_activeView)
+            m_multipart_dialog->close();
+    }
 
     blockUpdate(m_activeView ? m_activeView->document()->isBlockingOperationActive() : false);
     titleUpdate();
@@ -1257,6 +1268,28 @@ void MainWindow::showAddItemDialog(const BrickLink::Item *item, const BrickLink:
                 m_add_dialog->goToItem(item, color);
         }, Qt::QueuedConnection);
     }
+}
+
+void MainWindow::showMultiPartScannerDialog()
+{
+    if (!m_multipart_dialog) {
+        m_multipart_dialog = new MultiPartScannerDialog();
+        m_multipart_dialog->setObjectName(u"multipartscanner"_qs);
+        m_multipart_dialog->attach(m_activeView);
+
+        connect(m_multipart_dialog, &MultiPartScannerDialog::closed,
+                this, [this]() {
+            raise();
+            activateWindow();
+        });
+    }
+
+    if (!m_multipart_dialog->isVisible())
+        m_multipart_dialog->show();
+    if (m_multipart_dialog->isMinimized())
+        m_multipart_dialog->setWindowState(m_multipart_dialog->windowState() & ~Qt::WindowMinimized);
+    m_multipart_dialog->raise();
+    m_multipart_dialog->activateWindow();
 }
 
 void MainWindow::blockUpdate(bool blocked)
@@ -1354,6 +1387,7 @@ void MainWindow::resizeEvent(QResizeEvent *e)
 void MainWindow::closeAllDialogs()
 {
     delete m_add_dialog;
+    delete m_multipart_dialog;
     delete m_importinventory_dialog;
     delete m_importorder_dialog;
     delete m_importcart_dialog;

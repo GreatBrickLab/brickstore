@@ -8,6 +8,8 @@ qt_add_library(scanner_module STATIC
     capture.cpp
     qmlapi.h
     qmlapi.cpp
+    multipartsegmenter.h
+    multipartsegmenter.cpp
 )
 
 qt_add_qml_module(scanner_module

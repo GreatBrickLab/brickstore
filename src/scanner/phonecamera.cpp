@@ -585,11 +585,17 @@ input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; poin
     setStatus("Sending…", "sending");
     pick.classList.add("busy");
 
-    fetch("/s/" + token + "/upload", {
+    var controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    var timer = controller ? setTimeout(function () { controller.abort(); }, 12000) : null;
+    var opts = {
       method: "POST",
       body: blob,
       headers: { "Content-Type": "application/octet-stream" }
-    })
+    };
+    if (controller)
+      opts.signal = controller.signal;
+
+    fetch("/s/" + token + "/upload", opts)
       .then(function (r) {
         if (r.ok) {
           setStatus(liveActive ? "Sent to BrickStore! Tap for next part" : "Sent to BrickStore! Take another.", "ok");
@@ -599,10 +605,16 @@ input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; poin
           setStatus("BrickStore could not read this photo (" + r.status + "). Try again.", "error");
         }
       })
-      .catch(function () {
-        setStatus("Could not reach BrickStore. Same Wi-Fi?", "error");
+      .catch(function (err) {
+        if (err && err.name === "AbortError") {
+          setStatus("Upload timed out. Re-scan the QR code in BrickStore.", "error");
+        } else {
+          setStatus("Could not reach BrickStore. Re-scan the QR code or check Wi-Fi.", "error");
+        }
       })
       .then(function () {
+        if (timer)
+          clearTimeout(timer);
         inFlight = Math.max(0, inFlight - 1);
         if (inFlight === 0)
           pick.classList.remove("busy");
@@ -778,7 +790,9 @@ QHttpServerResponse PhoneCameraServerPrivate::handleUpload(const QString &reques
     if (image.isNull())
         return jsonError(QHttpServerResponder::StatusCode::BadRequest, "not an image");
 
-    emit q->imageReceived(image);
+    QMetaObject::invokeMethod(q, [server = q, img = image]() {
+        emit server->imageReceived(img);
+    }, Qt::QueuedConnection);
     return QHttpServerResponse("application/json", QByteArray("{\"ok\": true}"));
 }
 
