@@ -77,6 +77,8 @@ public:
     QDockWidget *addItemsDock() const { return m_add_dock; }
     AddItemDialog *addItemDialog() const;
     const QVector<QDockWidget *> &dockWidgets() const { return m_dock_widgets; }
+    QDockWidget *multiPartScanDock() const { return m_multipart_dock; }
+    MultiPartScannerDialog *multiPartScannerDialog() const;
 
 public slots:
     void blockUpdate(bool blocked);
@@ -141,6 +143,7 @@ private:
     QuickAddBar *m_quickAddBar = nullptr;
     bool m_quickAddBarUserVisible = true;
     QPointer<MultiPartScannerDialog> m_multipart_dialog;
+    QDockWidget *m_multipart_dock = nullptr;
     QPointer<ImportInventoryDialog> m_importinventory_dialog;
     QPointer<ImportOrderDialog> m_importorder_dialog;
     QPointer<ImportCartDialog> m_importcart_dialog;

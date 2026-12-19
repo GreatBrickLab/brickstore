@@ -21,6 +21,7 @@ if (WIN32)
         ${CMAKE_SOURCE_DIR}/3rdparty/qtwinextras/qwinfunctions.cpp
         ${CMAKE_SOURCE_DIR}/3rdparty/qtwinextras/qwintaskbarbutton.cpp
         ${CMAKE_SOURCE_DIR}/3rdparty/qtwinextras/qwintaskbarprogress.cpp
+        ${CMAKE_SOURCE_DIR}/3rdparty/qtwinextras/windowsguidsdefs.cpp
     )
 else()
     list(APPEND TST_3RDPARTY_SOURCES

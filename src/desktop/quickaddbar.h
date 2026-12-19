@@ -4,7 +4,9 @@
 #pragma once
 
 #include <QFrame>
+#include <QImage>
 #include <QPointer>
+#include <QSet>
 #include <QVector>
 
 #include "bricklink/global.h"
@@ -21,6 +23,12 @@ QT_FORWARD_DECLARE_CLASS(QTimer)
 QT_FORWARD_DECLARE_CLASS(QToolButton)
 
 class View;
+#if defined(BS_HAS_PHONE_CAMERA)
+class PhoneCameraDialog;
+namespace Scanner {
+class PhoneCameraServer;
+}
+#endif
 
 class QuickAddBar : public QFrame
 {
@@ -43,6 +51,15 @@ public:
     void setMergeEnabled(bool merge);
 
     bool addCurrentItem();
+
+    // Selects a phone-scanned item (and the predicted color when it is valid) and readies the
+    // bar so that pressing Enter adds it. score is the match confidence in the range 0..1.
+    void applyScannedMatch(const BrickLink::Item *item, const BrickLink::Color *color, double score);
+    void showScanMessage(const QString &text, bool error = false);
+#if defined(BS_HAS_PHONE_CAMERA)
+    void showPhoneCamera();
+    bool isPhoneCameraRunning() const;
+#endif
 
     QLineEdit *searchEdit() const { return m_searchEdit; }
     QComboBox *colorCombo() const { return m_colorCombo; }
@@ -71,7 +88,12 @@ private:
     void languageChange();
     void populateColorsForItem(const BrickLink::Item *item);
     void updateAddEnabled();
-    void showStatus(const QString &text);
+    void showStatus(const QString &text, int durationMs = 3500);
+#if defined(BS_HAS_PHONE_CAMERA)
+    void scanPhoneImage(const QImage &image);
+    void setPhoneStatus(const QString &text, bool error = false);
+    void stopPhoneCamera();
+#endif
     const BrickLink::Item *resolveCurrentInput();
 
     QPointer<View> m_view;
@@ -95,4 +117,15 @@ private:
     QToolButton *m_scanButton = nullptr;
 
     bool m_updatingSearchText = false;
+    bool m_statusIsError = false;
+
+#if defined(BS_HAS_PHONE_CAMERA)
+    Scanner::PhoneCameraServer *m_phoneCamera = nullptr;
+    QPointer<PhoneCameraDialog> m_phoneCameraDialog;
+    QSet<uint> m_phoneScanIds;
+    QToolButton *m_phoneButton = nullptr;
+    bool m_phoneConnected = false;
+    QString m_phoneStatus;
+    bool m_phoneStatusError = false;
+#endif
 };

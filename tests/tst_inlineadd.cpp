@@ -22,6 +22,11 @@
 #include "desktop/additemdialog.h"
 #include "desktop/desktopapplication.h"
 #include "desktop/mainwindow.h"
+#include "desktop/multipartscannerdialog.h"
+#include <QSplitter>
+#include <QTabBar>
+#include <QToolButton>
+#include <QPushButton>
 #include "desktop/quickaddbar.h"
 #include "desktop/view.h"
 
@@ -212,6 +217,123 @@ private slots:
         QVERIFY(mw->addItemDialog()->isDockedMode());
     }
 
+    void testQuickAddScannedMatch()
+    {
+        auto *mw = MainWindow::inst();
+        auto *qab = mw->quickAddBar();
+        auto *model = mw->activeView()->model();
+        const auto *brick3001 = findPart("3001");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *blue = BrickLink::core()->color(7);
+        QVERIFY(brick3001 && red && blue);
+
+        const int rowsBefore = model->rowCount();
+
+        // Predicted color is applied, and the bar is ready for Enter
+        qab->selectColor(blue);
+        qab->applyScannedMatch(brick3001, red, 0.96);
+        waitMs(30);
+        QCOMPARE(qab->currentItem(), brick3001);
+        QCOMPARE(qab->currentColor(), red);
+        QVERIFY(qab->statusLabel()->isVisible());
+        QVERIFY(qab->statusLabel()->text().contains(u"3001"_qs));
+        QVERIFY(qab->statusLabel()->text().contains(u"96%"_qs));
+        QVERIFY(qab->addButton()->isEnabled());
+        QCOMPARE(model->rowCount(), rowsBefore); // nothing added until Enter/Add
+
+        // Pressing Enter in the search box adds the scanned part (may merge into an existing lot)
+        qab->setMergeEnabled(false);
+        qab->setQuantity(1);
+        QTest::keyClick(qab->searchEdit(), Qt::Key_Return);
+        waitMs(50);
+        QCOMPARE(model->rowCount(), rowsBefore + 1);
+        bool found = false;
+        for (const auto *lot : model->lots()) {
+            if (lot->item() == brick3001 && lot->color() == red)
+                found = true;
+        }
+        QVERIFY(found);
+        qab->setMergeEnabled(true);
+        model->undoStack()->undo();
+        waitMs(30);
+        QCOMPARE(model->rowCount(), rowsBefore);
+
+        // No predicted color: falls back to a known color of the item
+        qab->applyScannedMatch(brick3001, nullptr, 0.81);
+        QVERIFY(brick3001->knownColors().contains(qab->currentColor()));
+
+        // No match: non-modal error hint, selection untouched
+        qab->applyScannedMatch(nullptr, nullptr, 0.0);
+        QCOMPARE(qab->currentItem(), brick3001);
+        QVERIFY(qab->statusLabel()->text().contains(u"No match"_qs));
+
+#if defined(BS_HAS_PHONE_CAMERA)
+        QVERIFY(qab->findChild<QToolButton *>(u"quickAddPhoneButton"_qs) != nullptr);
+        QVERIFY(!qab->isPhoneCameraRunning());
+#endif
+    }
+
+    void testMultiPartScanDock()
+    {
+        auto *mw = MainWindow::inst();
+        auto *mpDock = mw->multiPartScanDock();
+        auto *mp = mw->multiPartScannerDialog();
+        auto *addDock = mw->addItemsDock();
+        QVERIFY(mpDock && mp && addDock);
+        QCOMPARE(mpDock->objectName(), u"dock_multipartscan"_qs);
+
+        const auto required = QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable
+                              | QDockWidget::DockWidgetFloatable;
+        QVERIFY((mpDock->features() & required) == required);
+        QCOMPARE(mpDock->allowedAreas(), Qt::AllDockWidgetAreas);
+        QCOMPARE(mp->parentWidget(), mpDock);
+        QVERIFY(!mp->isWindow());
+
+        // Docked on the right (tabbed with Add Items): vertical splitter
+        mw->addDockWidget(Qt::RightDockWidgetArea, addDock);
+        mw->addDockWidget(Qt::RightDockWidgetArea, mpDock);
+        mw->tabifyDockWidget(addDock, mpDock);
+        mpDock->setFloating(false);
+        mw->showMultiPartScannerDialog();
+        waitMs(80);
+        QVERIFY(mpDock->isVisible());
+        QVERIFY(mp->isDockedMode());
+        QCOMPARE(mp->splitterOrientation(), Qt::Vertical);
+
+        // Docked on the bottom: horizontal splitter
+        mw->addDockWidget(Qt::BottomDockWidgetArea, mpDock);
+        waitMs(80);
+        QCOMPARE(mp->splitterOrientation(), Qt::Horizontal);
+
+        // Floating: full mode, horizontal splitter
+        mpDock->setFloating(true);
+        waitMs(80);
+        QVERIFY(!mp->isDockedMode());
+        QCOMPARE(mp->splitterOrientation(), Qt::Horizontal);
+
+        // Back to the right, tabbed
+        mpDock->setFloating(false);
+        mw->addDockWidget(Qt::RightDockWidgetArea, mpDock);
+        mw->tabifyDockWidget(addDock, mpDock);
+        waitMs(80);
+        QVERIFY(mp->isDockedMode());
+        QCOMPARE(mp->splitterOrientation(), Qt::Vertical);
+
+        // Closing the embedded dialog hides the dock without destroying anything
+        mp->close();
+        waitMs(50);
+        QVERIFY(!mpDock->isVisible());
+        QCOMPARE(mw->multiPartScannerDialog(), mp);
+
+        // Re-open and hide via the dock; no crash
+        mw->showMultiPartScannerDialog();
+        waitMs(50);
+        QVERIFY(mpDock->isVisible());
+        mpDock->hide();
+        addDock->hide();
+        waitMs(30);
+    }
+
     void captureScreenshots()
     {
         if (!qEnvironmentVariableIsSet("BS_CAPTURE_SCREENSHOTS"))
@@ -286,6 +408,43 @@ private slots:
             scr->grabWindow(0, 20, 20, 1440, 900).save(u"/home/box/inline_add_floating.png"_qs);
         else
             mw->grab().save(u"/home/box/inline_add_floating.png"_qs);
+    }
+
+    void captureMultiPartScreenshots()
+    {
+        if (!qEnvironmentVariableIsSet("BS_CAPTURE_SCREENSHOTS"))
+            QSKIP("Set BS_CAPTURE_SCREENSHOTS=1 to capture GUI screenshots");
+
+        auto *mw = MainWindow::inst();
+        auto *qab = mw->quickAddBar();
+        auto *addDock = mw->addItemsDock();
+        auto *mpDock = mw->multiPartScanDock();
+
+        addDock->setFloating(false);
+        mpDock->setFloating(false);
+
+        // 1. Quick-Add Bar with Phone button + Add Items and Multi-Part Scan tabbed on the right
+        mw->move(0, 0);
+        mw->resize(1440, 900);
+        mw->addDockWidget(Qt::RightDockWidgetArea, addDock);
+        mw->addDockWidget(Qt::RightDockWidgetArea, mpDock);
+        mw->tabifyDockWidget(addDock, mpDock);
+        addDock->show();
+        mw->showMultiPartScannerDialog();
+        mw->resizeDocks({ mpDock }, { 520 }, Qt::Horizontal);
+        qab->applyScannedMatch(findPart("3001"), BrickLink::core()->color(5), 0.96);
+        waitMs(400);
+        mw->grab().save(u"/home/box/inline_add_multipart_tabbed.png"_qs);
+
+        // 2. Multi-Part Scan docked on the bottom
+        mw->resize(1280, 800);
+        addDock->hide();
+        mw->addDockWidget(Qt::BottomDockWidgetArea, mpDock);
+        mpDock->show();
+        mw->resizeDocks({ mpDock }, { 360 }, Qt::Vertical);
+        waitMs(400);
+        mw->grab().save(u"/home/box/inline_add_multipart_bottom.png"_qs);
+        mpDock->hide();
     }
 
     void cleanupTestCase()

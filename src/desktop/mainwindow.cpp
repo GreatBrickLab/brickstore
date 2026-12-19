@@ -76,7 +76,7 @@ using namespace std::chrono_literals;
 
 
 enum {
-    DockStateVersion = 4 // increase if you change the dock/toolbar setup
+    DockStateVersion = 5 // increase if you change the dock/toolbar setup
 };
 
 
@@ -400,6 +400,8 @@ void MainWindow::languageChange()
             dock->setWindowTitle(tr("Recent Documents"));
         if (name == u"dock_additems")
             dock->setWindowTitle(tr("Add Items"));
+        if (name == u"dock_multipartscan")
+            dock->setWindowTitle(tr("Multi-Part Scan"));
     }
     if (m_progress) {
         m_progress->setToolTipTemplates(tr("Offline"),
@@ -955,6 +957,33 @@ void MainWindow::setupDockWidgets()
         if (visible && m_add_dialog)
             m_add_dialog->attach(m_activeView);
     });
+
+    m_multipart_dialog = new MultiPartScannerDialog(this, Qt::Widget);
+    m_multipart_dialog->setObjectName(u"multipartscanner"_qs);
+    m_multipart_dock = createDock(m_multipart_dialog, "dock_multipartscan");
+    addDockWidget(Qt::RightDockWidgetArea, m_multipart_dock);
+    tabifyDockWidget(m_add_dock, m_multipart_dock);
+    m_multipart_dialog->setDockedMode(true);
+    m_multipart_dialog->setDockOrientation(Qt::Vertical);
+    m_multipart_dock->hide();
+
+    connect(m_multipart_dock, &QDockWidget::topLevelChanged, this, [this](bool floating) {
+        if (!m_multipart_dialog)
+            return;
+        m_multipart_dialog->setDockedMode(!floating);
+        if (floating)
+            m_multipart_dialog->setDockOrientation(Qt::Horizontal);
+    });
+    connect(m_multipart_dock, &QDockWidget::dockLocationChanged, this, [this](Qt::DockWidgetArea area) {
+        if (!m_multipart_dialog)
+            return;
+        const bool isHorizontalStrip = (area == Qt::BottomDockWidgetArea || area == Qt::TopDockWidgetArea);
+        m_multipart_dialog->setDockOrientation(isHorizontalStrip ? Qt::Horizontal : Qt::Vertical);
+    });
+    connect(m_multipart_dock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (visible && m_multipart_dialog)
+            m_multipart_dialog->attach(m_activeView);
+    });
 }
 
 QMenu *MainWindow::setupMenu(const QByteArray &name, const QVector<QByteArray> &a_names)
@@ -1291,8 +1320,8 @@ void MainWindow::connectView(View *view)
     }
     if (m_multipart_dialog) {
         m_multipart_dialog->attach(m_activeView);
-        if (!m_activeView)
-            m_multipart_dialog->close();
+        if (!m_activeView && m_multipart_dock)
+            m_multipart_dock->hide();
     }
 
     blockUpdate(m_activeView ? m_activeView->document()->isBlockingOperationActive() : false);
@@ -1349,26 +1378,27 @@ void MainWindow::showAddItemDialog(const BrickLink::Item *item, const BrickLink:
     }
 }
 
+MultiPartScannerDialog *MainWindow::multiPartScannerDialog() const
+{
+    return m_multipart_dialog;
+}
+
 void MainWindow::showMultiPartScannerDialog()
 {
-    if (!m_multipart_dialog) {
-        m_multipart_dialog = new MultiPartScannerDialog();
-        m_multipart_dialog->setObjectName(u"multipartscanner"_qs);
-        m_multipart_dialog->attach(m_activeView);
+    if (!m_multipart_dock || !m_multipart_dialog)
+        return;
 
-        connect(m_multipart_dialog, &MultiPartScannerDialog::closed,
-                this, [this]() {
-            raise();
-            activateWindow();
-        });
-    }
+    m_multipart_dialog->attach(m_activeView);
 
-    if (!m_multipart_dialog->isVisible())
-        m_multipart_dialog->show();
-    if (m_multipart_dialog->isMinimized())
-        m_multipart_dialog->setWindowState(m_multipart_dialog->windowState() & ~Qt::WindowMinimized);
-    m_multipart_dialog->raise();
-    m_multipart_dialog->activateWindow();
+    m_multipart_dialog->show();
+    if (!m_multipart_dock->isVisible())
+        m_multipart_dock->show();
+    if (m_multipart_dock->isMinimized())
+        m_multipart_dock->setWindowState(m_multipart_dock->windowState() & ~Qt::WindowMinimized);
+    // raise() also brings this dock's tab to the front when it is tabbed with Add Items
+    m_multipart_dock->raise();
+    if (m_multipart_dock->isFloating())
+        m_multipart_dock->activateWindow();
 }
 
 void MainWindow::blockUpdate(bool blocked)
@@ -1467,7 +1497,8 @@ void MainWindow::closeAllDialogs()
 {
     if (m_add_dock)
         m_add_dock->hide();
-    delete m_multipart_dialog;
+    if (m_multipart_dock)
+        m_multipart_dock->hide();
     delete m_importinventory_dialog;
     delete m_importorder_dialog;
     delete m_importcart_dialog;

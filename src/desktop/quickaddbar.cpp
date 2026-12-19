@@ -31,6 +31,11 @@
 #include "common/documentmodel.h"
 #include "view.h"
 #include "quickaddbar.h"
+#if defined(BS_HAS_PHONE_CAMERA)
+#  include "scanner/core.h"
+#  include "scanner/phonecamera.h"
+#  include "phonecameradialog.h"
+#endif
 
 namespace {
 
@@ -170,6 +175,16 @@ QuickAddBar::QuickAddBar(QWidget *parent)
     layout->addWidget(divider, 0);
     layout->addWidget(m_addDockButton, 0);
     layout->addWidget(m_scanButton, 0);
+#if defined(BS_HAS_PHONE_CAMERA)
+    m_phoneButton = new QToolButton(this);
+    m_phoneButton->setObjectName(u"quickAddPhoneButton"_qs);
+    m_phoneButton->setAutoRaise(true);
+    m_phoneButton->setCheckable(true);
+    m_phoneButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_phoneButton->setIcon(QIcon::fromTheme(u"phone-camera"_qs));
+    layout->addWidget(m_phoneButton, 0);
+    connect(m_phoneButton, &QToolButton::clicked, this, &QuickAddBar::showPhoneCamera);
+#endif
 
     m_lastColorId = Config::inst()->value(u"MainWindow/QuickAddBar/ColorId"_qs, 11u).toUInt();
 
@@ -396,8 +411,14 @@ void QuickAddBar::languageChange()
     m_addButton->setToolTip(tr("Add item to current document (Enter)"));
     m_addDockButton->setText(tr("Add Items"));
     m_addDockButton->setToolTip(tr("Show or hide the dockable Add Items panel"));
-    m_scanButton->setText(tr("Scan"));
-    m_scanButton->setToolTip(tr("Open Multi-Part Scanner"));
+    m_scanButton->setText(tr("Multi-Part"));
+    m_scanButton->setToolTip(tr("Open the Multi-Part Scanner panel"));
+#if defined(BS_HAS_PHONE_CAMERA)
+    m_phoneButton->setText(tr("Phone"));
+    m_phoneButton->setToolTip(isPhoneCameraRunning()
+            ? tr("Phone Camera (running — click to show the QR code or disconnect)")
+            : tr("Scan a single part with your phone camera (shows a QR code)"));
+#endif
 }
 
 void QuickAddBar::populateColorsForItem(const BrickLink::Item *item)
@@ -568,6 +589,7 @@ bool QuickAddBar::addCurrentItem()
             ? tr("Added %1× %2 (%3)").arg(qty).arg(itemId, colorName)
             : tr("Added %1× %2").arg(qty).arg(itemId);
     m_statusLabel->setToolTip(fullMsg);
+    m_statusIsError = false;
     showStatus(tr("✓ %1× %2").arg(qty).arg(itemId));
 
     m_searchEdit->setFocus();
@@ -587,9 +609,183 @@ void QuickAddBar::updateAddEnabled()
     m_addButton->setEnabled(hasDoc && hasInput);
 }
 
-void QuickAddBar::showStatus(const QString &text)
+void QuickAddBar::showStatus(const QString &text, int durationMs)
 {
     m_statusLabel->setText(text);
     m_statusLabel->setVisible(!text.isEmpty());
-    m_statusTimer->start();
+    const bool isDark = palette().color(QPalette::Window).lightness() < 128;
+    if (m_statusIsError) {
+        m_statusLabel->setStyleSheet(isDark
+                ? u"QLabel#quickAddStatus { color: #f87171; padding: 0 4px; }"_qs
+                : u"QLabel#quickAddStatus { color: #b42318; padding: 0 4px; }"_qs);
+    } else {
+        m_statusLabel->setStyleSheet(isDark
+                ? u"QLabel#quickAddStatus { color: #4ade80; padding: 0 4px; }"_qs
+                : u"QLabel#quickAddStatus { color: #1a7f37; padding: 0 4px; }"_qs);
+    }
+    m_statusTimer->start(durationMs);
 }
+
+void QuickAddBar::showScanMessage(const QString &text, bool error)
+{
+    m_statusIsError = error;
+    m_statusLabel->setToolTip(text);
+    showStatus(text, error ? 6000 : 12000);
+}
+
+void QuickAddBar::applyScannedMatch(const BrickLink::Item *item, const BrickLink::Color *color, double score)
+{
+    if (!item) {
+        showScanMessage(tr("No match — try again"), true);
+        return;
+    }
+
+    selectItem(item);
+
+    const bool hasColors = item->itemType() && item->itemType()->hasColors();
+    if (hasColors) {
+        if (color && (color->id() != 0))
+            selectColor(color);
+        else if (!item->knownColors().contains(currentColor()) && !item->knownColors().isEmpty())
+            selectColor(item->knownColors().constFirst());
+    }
+
+    const QString itemId = QString::fromLatin1(item->id());
+    const int pct = qBound(0, qRound(score * 100.0), 100);
+    const auto *col = currentColor();
+    QString msg = (score > 0.0) ? tr("Scanned: %1 (%2%)").arg(itemId).arg(pct)
+                                : tr("Scanned: %1").arg(itemId);
+    if (hasColors && col && (col->id() != 0))
+        msg += u" "_qs + col->name();
+    m_statusLabel->setToolTip(tr("%1 — %2. Press Enter to add.").arg(msg, item->name()));
+    m_statusIsError = false;
+    showStatus(msg + tr(" — Enter to add"), 12000);
+
+    m_searchEdit->setFocus(Qt::OtherFocusReason);
+    m_searchEdit->selectAll();
+    if (m_completer->popup())
+        m_completer->popup()->hide();
+}
+
+#if defined(BS_HAS_PHONE_CAMERA)
+
+bool QuickAddBar::isPhoneCameraRunning() const
+{
+    return m_phoneCamera && m_phoneCamera->isListening();
+}
+
+void QuickAddBar::showPhoneCamera()
+{
+    if (!m_phoneCamera) {
+        m_phoneCamera = new Scanner::PhoneCameraServer(this);
+
+        connect(m_phoneCamera, &Scanner::PhoneCameraServer::clientConnected, this, [this]() {
+            m_phoneConnected = true;
+            if (m_phoneScanIds.isEmpty()) {
+                setPhoneStatus(tr("Phone connected — you can close this window and keep scanning"));
+                showScanMessage(tr("Phone connected"));
+            }
+        });
+        connect(m_phoneCamera, &Scanner::PhoneCameraServer::imageReceived,
+                this, &QuickAddBar::scanPhoneImage);
+        connect(Scanner::core(), &Scanner::Core::detailedScanFinished, this,
+                [this](uint scanId, const Scanner::Core::DetailedScanResult &result) {
+            if (!m_phoneScanIds.remove(scanId))
+                return;
+            if (result.items.isEmpty() || !result.items.constFirst().item) {
+                setPhoneStatus(tr("No matching item found - try again."), true);
+                showScanMessage(tr("No match — try again"), true);
+                return;
+            }
+            const auto &best = result.items.constFirst();
+            const BrickLink::Color *color = nullptr;
+            if (!result.colors.isEmpty())
+                color = result.colors.constFirst().color;
+            applyScannedMatch(best.item, color, best.score);
+            setPhoneStatus(tr("Last scan: %1 (%2)").arg(best.item->name(),
+                                                       QString::fromLatin1(best.item->id())));
+            if (window())
+                window()->activateWindow();
+            m_searchEdit->setFocus(Qt::OtherFocusReason);
+        });
+        connect(Scanner::core(), &Scanner::Core::detailedScanFailed, this,
+                [this](uint scanId, const QString &error) {
+            if (!m_phoneScanIds.remove(scanId))
+                return;
+            setPhoneStatus(tr("An error occurred:") + u' ' + error, true);
+            showScanMessage(tr("Scan failed"), true);
+            m_statusLabel->setToolTip(error);
+        });
+    }
+
+    if (!m_phoneCameraDialog) {
+        m_phoneCameraDialog = new PhoneCameraDialog(window());
+        connect(m_phoneCameraDialog, &PhoneCameraDialog::disconnectRequested,
+                this, &QuickAddBar::stopPhoneCamera);
+    }
+
+    // start() does nothing if the server is already running, so the URL and token stay the same
+    if (m_phoneCamera->start()) {
+        m_phoneCameraDialog->setSessionUrl(m_phoneCamera->url());
+        if (m_phoneStatus.isEmpty()) {
+            setPhoneStatus(m_phoneConnected
+                           ? tr("Phone connected — you can close this window and keep scanning")
+                           : tr("Scan with your phone's camera to connect"));
+        } else {
+            m_phoneCameraDialog->setStatus(m_phoneStatus, m_phoneStatusError);
+        }
+    } else {
+        m_phoneCameraDialog->setSessionUrl({ });
+        setPhoneStatus(tr("Could not start the phone camera server:") + u' '
+                       + m_phoneCamera->lastError(), true);
+    }
+    m_phoneButton->setChecked(isPhoneCameraRunning());
+    languageChange();
+
+    m_phoneCameraDialog->show();
+    m_phoneCameraDialog->raise();
+    m_phoneCameraDialog->activateWindow();
+}
+
+void QuickAddBar::stopPhoneCamera()
+{
+    if (m_phoneCamera)
+        m_phoneCamera->stop();
+    m_phoneScanIds.clear();
+    m_phoneConnected = false;
+    m_phoneStatus.clear();
+    m_phoneStatusError = false;
+    if (m_phoneCameraDialog) {
+        m_phoneCameraDialog->setSessionUrl({ });
+        m_phoneCameraDialog->hide();
+    }
+    m_phoneButton->setChecked(false);
+    languageChange();
+}
+
+void QuickAddBar::scanPhoneImage(const QImage &image)
+{
+    if (!isPhoneCameraRunning())
+        return;
+
+    const uint scanId = Scanner::core()->scanDetailed(image, nullptr, true);
+    if (!scanId) {
+        setPhoneStatus(tr("Scanning failed"), true);
+        showScanMessage(tr("Scanning failed"), true);
+        return;
+    }
+    m_phoneScanIds.insert(scanId);
+    setPhoneStatus(tr("Identifying part..."));
+    showScanMessage(tr("Identifying part..."));
+}
+
+void QuickAddBar::setPhoneStatus(const QString &text, bool error)
+{
+    m_phoneStatus = text;
+    m_phoneStatusError = error;
+    if (m_phoneCameraDialog)
+        m_phoneCameraDialog->setStatus(text, error);
+}
+
+#endif // BS_HAS_PHONE_CAMERA
+

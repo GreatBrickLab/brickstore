@@ -259,8 +259,13 @@ public:
         paletteChange();
 
         QMetaObject::invokeMethod(this, [this]() {
-            m_menu.reset(MainWindow::inst()->createPopupMenu());
-            m_button->setMenu(m_menu.get());
+            if (!MainWindow::inst())
+                return;
+            m_menu = MainWindow::inst()->createPopupMenu();
+            if (m_menu) {
+                m_menu->setParent(this, Qt::Popup);
+                m_button->setMenu(m_menu);
+            }
         }, Qt::QueuedConnection);
     }
 
@@ -320,7 +325,7 @@ private:
     QToolButton *m_button;
     QToolButton *m_floatButton;
     QToolButton *m_closeButton;
-    std::unique_ptr<QMenu> m_menu;
+    QPointer<QMenu> m_menu;
 };
 
 

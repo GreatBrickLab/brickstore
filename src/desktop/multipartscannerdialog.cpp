@@ -25,6 +25,7 @@
 #include <QScrollArea>
 #include <QSlider>
 #include <QSplitter>
+#include <QDockWidget>
 #include <QStandardPaths>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -449,12 +450,11 @@ private:
 // MultiPartScannerDialog
 // -----------------------------------------------------------------------------
 
-MultiPartScannerDialog::MultiPartScannerDialog(QWidget *parent)
-    : QDialog(parent)
+MultiPartScannerDialog::MultiPartScannerDialog(QWidget *parent, Qt::WindowFlags flags)
+    : QWidget(parent, flags)
     , m_mediaDevices(new QMediaDevices(this))
 {
     setWindowTitle(tr("Multi-Part Scan"));
-    setSizeGripEnabled(true);
     resize(1040, 700);
 
     auto *rootLayout = new QVBoxLayout(this);
@@ -576,7 +576,8 @@ MultiPartScannerDialog::MultiPartScannerDialog(QWidget *parent)
     rootLayout->addWidget(m_webcamPanel);
 
     // --- Main Horizontal Splitter ---
-    auto *splitter = new QSplitter(Qt::Horizontal, this);
+    m_splitter = new QSplitter(Qt::Horizontal, this);
+    auto *splitter = m_splitter;
     m_photoWidget = new AnnotatedPhotoWidget(splitter);
     splitter->addWidget(m_photoWidget);
 
@@ -722,6 +723,27 @@ MultiPartScannerDialog::~MultiPartScannerDialog()
 #endif
 }
 
+void MultiPartScannerDialog::setDockedMode(bool docked)
+{
+    m_dockedMode = docked;
+    if (!docked && m_splitter)
+        m_splitter->setOrientation(Qt::Horizontal);
+}
+
+void MultiPartScannerDialog::setDockOrientation(Qt::Orientation orientation)
+{
+    if (!m_splitter)
+        return;
+    // Docked left/right (narrow): photo on top, results below (Qt::Vertical).
+    // Docked top/bottom or floating: photo left, results right (Qt::Horizontal).
+    m_splitter->setOrientation(m_dockedMode ? orientation : Qt::Horizontal);
+}
+
+Qt::Orientation MultiPartScannerDialog::splitterOrientation() const
+{
+    return m_splitter ? m_splitter->orientation() : Qt::Horizontal;
+}
+
 void MultiPartScannerDialog::attach(View *view)
 {
     m_view = view;
@@ -729,6 +751,13 @@ void MultiPartScannerDialog::attach(View *view)
 
 void MultiPartScannerDialog::closeEvent(QCloseEvent *e)
 {
+    if (auto *dock = qobject_cast<QDockWidget *>(parentWidget())) {
+        // Embedded in a dock: just hide the dock and keep the phone connection alive.
+        e->accept();
+        dock->hide();
+        emit closed();
+        return;
+    }
     ++m_scanGeneration;
     stopWebcam();
     if (m_webcamToggleBtn->isChecked())
@@ -739,14 +768,14 @@ void MultiPartScannerDialog::closeEvent(QCloseEvent *e)
     if (m_phoneToggleBtn->isChecked())
         m_phoneToggleBtn->setChecked(false);
 #endif
-    QDialog::closeEvent(e);
+    QWidget::closeEvent(e);
     emit closed();
 }
 
 void MultiPartScannerDialog::hideEvent(QHideEvent *e)
 {
     stopWebcam();
-    QDialog::hideEvent(e);
+    QWidget::hideEvent(e);
 }
 
 bool MultiPartScannerDialog::loadPhotoFromFile(const QString &filePath, bool autoScan)

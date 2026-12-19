@@ -5,7 +5,7 @@
 
 #include <memory>
 
-#include <QDialog>
+#include <QWidget>
 #include <QImage>
 #include <QPointer>
 #include <QVector>
@@ -26,6 +26,7 @@ QT_FORWARD_DECLARE_CLASS(QProgressBar)
 QT_FORWARD_DECLARE_CLASS(QPushButton)
 QT_FORWARD_DECLARE_CLASS(QScrollArea)
 QT_FORWARD_DECLARE_CLASS(QSlider)
+QT_FORWARD_DECLARE_CLASS(QSplitter)
 QT_FORWARD_DECLARE_CLASS(QToolButton)
 QT_FORWARD_DECLARE_CLASS(QVBoxLayout)
 
@@ -41,7 +42,7 @@ class PhoneCameraServer;
 class AnnotatedPhotoWidget;
 class ReviewRowWidget;
 
-class MultiPartScannerDialog : public QDialog
+class MultiPartScannerDialog : public QWidget
 {
     Q_OBJECT
 
@@ -50,7 +51,7 @@ public:
     static constexpr double ColorConfidenceThreshold = 0.35;
     static constexpr int MaxConcurrentScans = 4;
 
-    explicit MultiPartScannerDialog(QWidget *parent = nullptr);
+    explicit MultiPartScannerDialog(QWidget *parent = nullptr, Qt::WindowFlags flags = { });
     ~MultiPartScannerDialog() override;
 
     void attach(View *view);
@@ -61,6 +62,11 @@ public:
     int detectedPartCount() const;
     int autoAddedCount() const;
     int needsReviewCount() const;
+
+    void setDockedMode(bool docked);
+    bool isDockedMode() const { return m_dockedMode; }
+    void setDockOrientation(Qt::Orientation orientation);
+    Qt::Orientation splitterOrientation() const;
 
 signals:
     void closed();
@@ -114,6 +120,8 @@ private:
     void captureFromWebcam();
 
     QPointer<View> m_view;
+    QSplitter *m_splitter = nullptr;
+    bool m_dockedMode = false;
     QImage m_sourcePhoto;
     QVector<PartEntry> m_parts;
     QHash<uint, int> m_scanIdToPartIdx;
