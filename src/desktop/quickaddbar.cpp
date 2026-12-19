@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCompleter>
@@ -254,11 +255,20 @@ QuickAddBar::~QuickAddBar()
 
 void QuickAddBar::attach(View *view)
 {
+    for (const auto &conn : std::as_const(m_modelConns))
+        disconnect(conn);
+    m_modelConns.clear();
+
     if (m_view)
         disconnect(m_view, &View::activeDrawerChanged, this, nullptr);
 
     m_view = view;
     m_lastAutoAddedLot = nullptr;
+    if (m_view && m_view->model()) {
+        auto clearLot = [this]() { m_lastAutoAddedLot = nullptr; };
+        m_modelConns.append(connect(m_view->model(), &QAbstractItemModel::rowsRemoved, this, clearLot));
+        m_modelConns.append(connect(m_view->model(), &QAbstractItemModel::modelReset, this, clearLot));
+    }
     if (m_view) {
         m_drawerEdit->setText(m_view->activeDrawer());
         connect(m_view, &View::activeDrawerChanged, this, [this](const QString &drawer) {
@@ -442,8 +452,12 @@ QVector<const BrickLink::Item *> QuickAddBar::rankItems(const QString &query, in
 
 void QuickAddBar::changeEvent(QEvent *e)
 {
-    if (e->type() == QEvent::LanguageChange)
+    if (e->type() == QEvent::LanguageChange) {
         languageChange();
+    } else if (e->type() == QEvent::ApplicationPaletteChange && m_compactCockpitMode) {
+        m_compactCockpitMode = false;
+        setCompactCockpitMode(true);
+    }
     QFrame::changeEvent(e);
 }
 
@@ -746,7 +760,12 @@ void QuickAddBar::setCompactCockpitMode(bool compact)
         m_phoneButton->setVisible(!compact);
 #endif
     if (compact) {
-        const bool isDark = palette().color(QPalette::Window).lightness() < 128;
+        setMinimumWidth(0);
+        if (m_searchEdit)
+            m_searchEdit->setMinimumWidth(80);
+        if (m_colorCombo)
+            m_colorCombo->setMinimumWidth(90);
+        const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
         setStyleSheet(isDark
             ? u"QFrame#QuickAddBar { background: #1F2630; border-bottom: 1px solid #2D3748; } "
               "QPushButton#quickAddButton { background: #0B556E; color: #FFFFFF; border: none; border-radius: 6px; padding: 5px 14px; font-weight: 600; } "
@@ -768,12 +787,13 @@ void QuickAddBar::setCompactCockpitMode(bool compact)
 void QuickAddBar::clearScanCandidates()
 {
     m_lastCandidates.clear();
+    m_lastScanPhoto = QImage();
     m_activeCandidateIndex = -1;
     m_lastAutoAddedLot = nullptr;
     emit scanCandidatesChanged();
 }
 
-void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidates)
+void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidates, const QImage &photo)
 {
     QVector<ScanCandidate> valid;
     valid.reserve(candidates.size());
@@ -792,6 +812,8 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
     }
 
     m_lastCandidates = valid;
+    if (!photo.isNull())
+        m_lastScanPhoto = photo;
     m_activeCandidateIndex = 0;
     m_lastAutoAddedLot = nullptr;
 
@@ -813,6 +835,13 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
     if (m_autoAddOnScan && m_view && m_view->model()) {
         if (addCurrentItem()) {
             m_lastAutoAddedLot = m_view->lastAddedLot();
+            if (m_lastAutoAddedLot) {
+                QVector<View::LotScanCandidate> viewCands;
+                viewCands.reserve(m_lastCandidates.size());
+                for (const auto &c : std::as_const(m_lastCandidates))
+                    viewCands.append(View::LotScanCandidate { c.item, c.color, c.score });
+                m_view->setLotScanCandidates(m_lastAutoAddedLot, viewCands, m_lastScanPhoto);
+            }
             QString msg = (best.score > 0.0)
                     ? tr("Auto-added %1 (%2%)").arg(itemId).arg(pct)
                     : tr("Auto-added %1").arg(itemId);
@@ -905,7 +934,12 @@ bool QuickAddBar::isPhoneCameraRunning() const
     return m_phoneCamera && m_phoneCamera->isListening();
 }
 
-void QuickAddBar::showPhoneCamera()
+QString QuickAddBar::phoneSessionUrl() const
+{
+    return (m_phoneCamera && m_phoneCamera->isListening()) ? m_phoneCamera->url().toString() : QString();
+}
+
+bool QuickAddBar::startPhoneCameraServer()
 {
     if (!m_phoneCamera) {
         m_phoneCamera = new Scanner::PhoneCameraServer(this);
@@ -923,6 +957,7 @@ void QuickAddBar::showPhoneCamera()
                 [this](uint scanId, const Scanner::Core::DetailedScanResult &result) {
             if (!m_phoneScanIds.remove(scanId))
                 return;
+            const QImage scannedPhoto = m_phoneScanImages.take(scanId);
             if (result.items.isEmpty() || !result.items.constFirst().item) {
                 setPhoneStatus(tr("No matching item found - try again."), true);
                 showScanMessage(tr("No match — try again"), true);
@@ -939,7 +974,7 @@ void QuickAddBar::showPhoneCamera()
                 if (result.items.at(i).item)
                     candidates.append(ScanCandidate { result.items.at(i).item, color, result.items.at(i).score });
             }
-            applyScannedCandidates(candidates);
+            applyScannedCandidates(candidates, scannedPhoto);
             setPhoneStatus(tr("Last scan: %1 (%2)").arg(best.item->name(),
                                                        QString::fromLatin1(best.item->id())));
             if (window())
@@ -950,20 +985,40 @@ void QuickAddBar::showPhoneCamera()
                 [this](uint scanId, const QString &error) {
             if (!m_phoneScanIds.remove(scanId))
                 return;
+            m_phoneScanImages.remove(scanId);
             setPhoneStatus(tr("An error occurred:") + u' ' + error, true);
             showScanMessage(tr("Scan failed"), true);
             m_statusLabel->setToolTip(error);
         });
     }
 
+    const bool started = m_phoneCamera->start();
+    if (started) {
+        if (m_phoneStatus.isEmpty()) {
+            setPhoneStatus(m_phoneConnected
+                           ? tr("Phone connected — you can close this window and keep scanning")
+                           : tr("Scan with your phone's camera to connect"));
+        }
+    } else {
+        setPhoneStatus(tr("Could not start the phone camera server:") + u' '
+                       + m_phoneCamera->lastError(), true);
+    }
+    if (m_phoneButton)
+        m_phoneButton->setChecked(isPhoneCameraRunning());
+    languageChange();
+    return started;
+}
+
+void QuickAddBar::showPhoneCamera()
+{
+    const bool started = startPhoneCameraServer();
     if (!m_phoneCameraDialog) {
         m_phoneCameraDialog = new PhoneCameraDialog(window());
         connect(m_phoneCameraDialog, &PhoneCameraDialog::disconnectRequested,
                 this, &QuickAddBar::stopPhoneCamera);
     }
 
-    // start() does nothing if the server is already running, so the URL and token stay the same
-    if (m_phoneCamera->start()) {
+    if (started) {
         m_phoneCameraDialog->setSessionUrl(m_phoneCamera->url());
         if (m_phoneStatus.isEmpty()) {
             setPhoneStatus(m_phoneConnected
@@ -990,6 +1045,7 @@ void QuickAddBar::stopPhoneCamera()
     if (m_phoneCamera)
         m_phoneCamera->stop();
     m_phoneScanIds.clear();
+    m_phoneScanImages.clear();
     m_phoneConnected = false;
     m_phoneStatus.clear();
     m_phoneStatusError = false;
@@ -1014,6 +1070,8 @@ void QuickAddBar::scanPhoneImage(const QImage &image)
         return;
     }
     m_phoneScanIds.insert(scanId);
+    m_phoneScanImages.insert(scanId, image);
+    emit phonePhotoReceived(image);
     setPhoneStatus(tr("Identifying part..."));
     showScanMessage(tr("Identifying part..."));
 }

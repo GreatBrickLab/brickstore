@@ -4,40 +4,64 @@
 #include <algorithm>
 #include <cmath>
 
+#include <QApplication>
 #include <QButtonGroup>
+#include <QComboBox>
 #include <QEvent>
+#include <QFileDialog>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QIcon>
 #include <QItemSelectionModel>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QMap>
+#include <QPainter>
 #include <QPalette>
+#include <QPen>
 #include <QPixmap>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSet>
+#include <QSpinBox>
 #include <QStackedWidget>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#if defined(BS_HAS_QT_MULTIMEDIA)
+#  include <QCamera>
+#  include <QCameraDevice>
+#  include <QImageCapture>
+#  include <QMediaCaptureSession>
+#  include <QMediaDevices>
+#  include <QVideoWidget>
+#endif
 
 #include "bricklink/category.h"
 #include "bricklink/color.h"
 #include "bricklink/core.h"
 #include "bricklink/item.h"
+#include "bricklink/itemtype.h"
 #include "bricklink/lot.h"
 #include "bricklink/picture.h"
-#include "bricklink/priceguide.h"
 #include "common/currency.h"
 #include "common/document.h"
 #include "common/documentmodel.h"
+#include "scanner/multipartsegmenter.h"
+#if defined(BS_HAS_PHONE_CAMERA)
+#  include "scanner/qrcode.h"
+#endif
 #include "quickaddbar.h"
 #include "sortingcockpit.h"
 #include "view.h"
 
 namespace {
+
+constexpr double MultiPartAutoAddThreshold = 0.80;
 
 struct CockpitPalette {
     bool dark = false;
@@ -47,9 +71,11 @@ struct CockpitPalette {
     QString border;
     QString textPrimary;
     QString textMuted;
-    QString navy = u"#033D4F"_qs;
-    QString navyHover = u"#055068"_qs;
+    QString navy;
+    QString navyHover;
     QString gold = u"#EEAC28"_qs;
+    QString activePillBg;
+    QString activePillFg;
     QString goldSoftBg;
     QString activeRowBg;
     QString successBg;
@@ -58,40 +84,49 @@ struct CockpitPalette {
     QString warnFg;
 };
 
-CockpitPalette paletteFor(const QWidget *w)
+bool isAppDarkMode()
+{
+    return QApplication::palette().color(QPalette::Window).lightness() < 128;
+}
+
+CockpitPalette currentPalette()
 {
     CockpitPalette p;
-    p.dark = w->palette().color(QPalette::Window).lightness() < 128;
+    p.dark = isAppDarkMode();
     if (p.dark) {
-        p.surfaceBg   = u"#161B22"_qs;
-        p.cardBg      = u"#1F2630"_qs;
-        p.cardHoverBg = u"#273140"_qs;
-        p.border      = u"#2D3748"_qs;
-        p.textPrimary = u"#F1F5F9"_qs;
-        p.textMuted   = u"#94A3B8"_qs;
-        p.navy        = u"#0B556E"_qs;
-        p.navyHover   = u"#0F6A88"_qs;
-        p.goldSoftBg  = u"rgba(238, 172, 40, 0.18)"_qs;
-        p.activeRowBg = u"rgba(11, 85, 110, 0.35)"_qs;
-        p.successBg   = u"rgba(34, 197, 94, 0.16)"_qs;
-        p.successFg   = u"#4ADE80"_qs;
-        p.warnBg      = u"rgba(245, 158, 11, 0.16)"_qs;
-        p.warnFg      = u"#FBBF24"_qs;
+        p.surfaceBg    = u"#1b1f24"_qs;
+        p.cardBg       = u"#22272e"_qs;
+        p.cardHoverBg  = u"#2d333b"_qs;
+        p.border       = u"#373e47"_qs;
+        p.textPrimary  = u"#e6edf3"_qs;
+        p.textMuted    = u"#8b949e"_qs;
+        p.navy         = u"#0b5b75"_qs;
+        p.navyHover    = u"#0e6f8f"_qs;
+        p.activePillBg = u"#2d2412"_qs;
+        p.activePillFg = u"#ffe49e"_qs;
+        p.goldSoftBg   = u"#282215"_qs;
+        p.activeRowBg  = u"#163240"_qs;
+        p.successBg    = u"#132c1e"_qs;
+        p.successFg    = u"#4ade80"_qs;
+        p.warnBg       = u"#2d2412"_qs;
+        p.warnFg       = u"#fbbf24"_qs;
     } else {
-        p.surfaceBg   = u"#F6F8FA"_qs;
-        p.cardBg      = u"#FFFFFF"_qs;
-        p.cardHoverBg = u"#EEF3F7"_qs;
-        p.border      = u"#DCE3EA"_qs;
-        p.textPrimary = u"#0F172A"_qs;
-        p.textMuted   = u"#64748B"_qs;
-        p.navy        = u"#033D4F"_qs;
-        p.navyHover   = u"#055068"_qs;
-        p.goldSoftBg  = u"#FEF6E4"_qs;
-        p.activeRowBg = u"#E6F1F5"_qs;
-        p.successBg   = u"#ECFDF3"_qs;
-        p.successFg   = u"#15803D"_qs;
-        p.warnBg      = u"#FFFBEB"_qs;
-        p.warnFg      = u"#B45309"_qs;
+        p.surfaceBg    = u"#f6f8fa"_qs;
+        p.cardBg       = u"#ffffff"_qs;
+        p.cardHoverBg  = u"#eef3f7"_qs;
+        p.border       = u"#dce3ea"_qs;
+        p.textPrimary  = u"#0f172a"_qs;
+        p.textMuted    = u"#64748b"_qs;
+        p.navy         = u"#033d4f"_qs;
+        p.navyHover    = u"#055068"_qs;
+        p.activePillBg = u"#fef6e4"_qs;
+        p.activePillFg = u"#033d4f"_qs;
+        p.goldSoftBg   = u"#fef6e4"_qs;
+        p.activeRowBg  = u"#e6f1f5"_qs;
+        p.successBg    = u"#ecfdf3"_qs;
+        p.successFg    = u"#15803d"_qs;
+        p.warnBg       = u"#fffbeb"_qs;
+        p.warnFg       = u"#b45309"_qs;
     }
     return p;
 }
@@ -101,8 +136,10 @@ void clearLayout(QLayout *layout)
     if (!layout)
         return;
     while (QLayoutItem *item = layout->takeAt(0)) {
-        if (QWidget *w = item->widget())
+        if (QWidget *w = item->widget()) {
+            w->hide();
             w->deleteLater();
+        }
         delete item;
     }
 }
@@ -110,6 +147,28 @@ void clearLayout(QLayout *layout)
 QString formatCurrency(double val, const QString &ccode)
 {
     return Currency::toDisplayString(val, ccode.isEmpty() ? u"USD"_qs : ccode, 2);
+}
+
+QPixmap partThumbnailPixmap(const BrickLink::Item *item, const BrickLink::Color *color, const QSize &size)
+{
+    if (!item || !BrickLink::core() || !BrickLink::core()->pictureCache())
+        return {};
+    const BrickLink::Color *c = color;
+    if (!c && item->itemType() && item->itemType()->hasColors()) {
+        const auto known = item->knownColors();
+        c = !known.isEmpty() ? known.constFirst() : BrickLink::core()->color(86);
+    }
+    auto pic = BrickLink::core()->pictureCache()->picture(item, c, false);
+    if (pic && pic->isValid() && !pic->image().isNull())
+        return QPixmap::fromImage(pic->image()).scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    return {};
+}
+
+QIcon colorSwatchIcon(const BrickLink::Color *col)
+{
+    if (!col)
+        return {};
+    return QIcon(QPixmap::fromImage(col->sampleImage(14, 14)));
 }
 
 } // namespace
@@ -188,7 +247,6 @@ CockpitAnalytics CockpitAnalytics::compute(const DocumentModel *model, const QSt
         }
     }
 
-    // Always include activeDrawer even if empty yet so user sees it in the rail
     if (!trimmedActive.isEmpty() && !drawerMap.contains(trimmedActive)) {
         DrawerStat ds;
         ds.key = trimmedActive;
@@ -196,10 +254,9 @@ CockpitAnalytics CockpitAnalytics::compute(const DocumentModel *model, const QSt
         drawerMap.insert(trimmedActive, ds);
     }
 
-    // Order: active drawer first (if present), then named drawers alphabetically, then (No Drawer)
-    if (!trimmedActive.isEmpty() && drawerMap.contains(trimmedActive)) {
+    if (!trimmedActive.isEmpty() && drawerMap.contains(trimmedActive))
         result.drawers.append(drawerMap.take(trimmedActive));
-    }
+
     DrawerStat noDrawerStat;
     const bool hasNoDrawer = drawerMap.contains(u"__EMPTY__"_qs);
     if (hasNoDrawer)
@@ -244,14 +301,14 @@ DrawerRailWidget::DrawerRailWidget(QWidget *parent)
 {
     setObjectName(u"CockpitDrawerRail"_qs);
     setFrameShape(QFrame::NoFrame);
-    setMinimumWidth(196);
-    setMaximumWidth(280);
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    setMinimumWidth(184);
+    setMaximumWidth(260);
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(12, 12, 12, 12);
     root->setSpacing(10);
 
-    // Active Drawer Card
     m_activeCard = new QFrame(this);
     m_activeCard->setObjectName(u"CockpitActiveDrawerCard"_qs);
     auto *cardLayout = new QVBoxLayout(m_activeCard);
@@ -313,13 +370,19 @@ DrawerRailWidget::DrawerRailWidget(QWidget *parent)
 void DrawerRailWidget::changeEvent(QEvent *e)
 {
     QFrame::changeEvent(e);
-    if (e->type() == QEvent::ApplicationPaletteChange)
+    if (e->type() == QEvent::ApplicationPaletteChange || e->type() == QEvent::PaletteChange)
         applyTheme();
 }
 
 void DrawerRailWidget::applyTheme()
 {
-    const auto p = paletteFor(this);
+    const int darkNow = isAppDarkMode() ? 1 : 0;
+    if (m_applyingTheme || m_lastThemeDark == darkNow)
+        return;
+    m_applyingTheme = true;
+    m_lastThemeDark = darkNow;
+
+    const auto p = currentPalette();
     setStyleSheet(QStringLiteral(R"(
         QFrame#CockpitDrawerRail {
             background: %1;
@@ -338,12 +401,12 @@ void DrawerRailWidget::applyTheme()
         }
         QLabel#CockpitActivePill {
             background: %9;
-            color: %7;
-            border: 1px solid %8;
+            color: %12;
+            border: 1.5px solid %8;
             border-radius: 6px;
-            padding: 3px 9px;
+            padding: 3px 10px;
             font-size: 13px;
-            font-weight: 700;
+            font-weight: 800;
         }
         QLabel#CockpitMutedText {
             color: %6;
@@ -352,7 +415,7 @@ void DrawerRailWidget::applyTheme()
         }
         QPushButton#CockpitPrimaryBtn {
             background: %7;
-            color: #FFFFFF;
+            color: #ffffff;
             border: none;
             border-radius: 7px;
             padding: 7px 12px;
@@ -371,7 +434,7 @@ void DrawerRailWidget::applyTheme()
             color: %5;
             border: 1px solid transparent;
             border-radius: 8px;
-            padding: 8px 10px;
+            padding: 7px 10px;
             font-size: 12px;
         }
         QPushButton[cockpitRow="true"]:hover {
@@ -388,7 +451,9 @@ void DrawerRailWidget::applyTheme()
             font-weight: 700;
         }
     )").arg(p.surfaceBg, p.cardBg, p.cardHoverBg, p.border, p.textPrimary, p.textMuted,
-            p.navy, p.gold, p.goldSoftBg, p.navyHover, p.activeRowBg));
+            p.navy, p.gold, p.activePillBg, p.navyHover, p.activeRowBg, p.activePillFg));
+
+    m_applyingTheme = false;
 }
 
 void DrawerRailWidget::disconnectModel()
@@ -408,10 +473,10 @@ void DrawerRailWidget::attach(View *view)
     m_view = view;
     if (m_view) {
         m_model = m_view->model();
-        connect(m_view, &View::activeDrawerChanged, this, [this](const QString &) { refresh(); });
-        connect(m_view, &View::drawerFilterChanged, this, [this](const QString &, bool) { refresh(); });
+        connect(m_view, &View::activeDrawerChanged, this, [this](const QString &) { scheduleRefresh(); });
+        connect(m_view, &View::drawerFilterChanged, this, [this](const QString &, bool) { scheduleRefresh(); });
         if (m_model) {
-            auto sched = [this]() { refresh(); };
+            auto sched = [this]() { scheduleRefresh(); };
             m_modelConns.append(connect(m_model, &QAbstractItemModel::rowsInserted, this, sched));
             m_modelConns.append(connect(m_model, &QAbstractItemModel::rowsRemoved, this, sched));
             m_modelConns.append(connect(m_model, &QAbstractItemModel::dataChanged, this, sched));
@@ -419,6 +484,17 @@ void DrawerRailWidget::attach(View *view)
         }
     }
     refresh();
+}
+
+void DrawerRailWidget::scheduleRefresh()
+{
+    if (m_refreshPending)
+        return;
+    m_refreshPending = true;
+    QTimer::singleShot(0, this, [this]() {
+        m_refreshPending = false;
+        refresh();
+    });
 }
 
 void DrawerRailWidget::refresh()
@@ -442,7 +518,6 @@ void DrawerRailWidget::refresh()
 
     clearLayout(m_listLayout);
 
-    // "All Drawers" row
     {
         auto *allBtn = new QPushButton(m_listContainer);
         allBtn->setProperty("cockpitRow", true);
@@ -468,17 +543,22 @@ void DrawerRailWidget::refresh()
         rowBtn->setProperty("selected", isSelected);
         rowBtn->setCursor(Qt::PointingHandCursor);
 
-        const QString titleLine = isActive
-                ? tr("%1  ● Active").arg(ds.label)
-                : ds.label;
+        const QString titleLine = isActive ? tr("%1  ● Active").arg(ds.label) : ds.label;
         rowBtn->setText(QStringLiteral("%1\n%2 lots · %3 pcs")
                             .arg(titleLine)
                             .arg(ds.lots)
                             .arg(ds.pieces));
         const QString key = ds.key;
-        connect(rowBtn, &QPushButton::clicked, this, [this, key]() {
-            if (m_view)
-                m_view->setDrawerFilter(key);
+        const bool isNamed = (key != u"__EMPTY__"_qs);
+        rowBtn->setToolTip(isNamed
+            ? tr("Click to filter to %1 (also sets %1 as Active Drawer)").arg(ds.label)
+            : tr("Click to filter to items without a drawer"));
+        connect(rowBtn, &QPushButton::clicked, this, [this, key, isNamed]() {
+            if (!m_view)
+                return;
+            if (isNamed)
+                m_view->setActiveDrawer(key);
+            m_view->setDrawerFilter(key);
         });
         m_listLayout->addWidget(rowBtn);
     }
@@ -495,25 +575,26 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
 {
     setObjectName(u"CockpitTopBar"_qs);
     setFrameShape(QFrame::NoFrame);
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
 
-    // Tier 1: Main Header Bar
     m_headerBar = new QFrame(this);
     m_headerBar->setObjectName(u"CockpitHeaderBar"_qs);
-    m_headerBar->setMinimumHeight(48);
+    m_headerBar->setMinimumHeight(46);
     auto *hLayout = new QHBoxLayout(m_headerBar);
-    hLayout->setContentsMargins(14, 8, 14, 8);
-    hLayout->setSpacing(10);
+    hLayout->setContentsMargins(12, 7, 12, 7);
+    hLayout->setSpacing(8);
 
     m_brandBadge = new QLabel(tr("SORTING COCKPIT"), m_headerBar);
     m_brandBadge->setObjectName(u"CockpitBrandBadge"_qs);
 
     m_docTitleLabel = new QLabel(tr("No Document"), m_headerBar);
     m_docTitleLabel->setObjectName(u"CockpitDocTitle"_qs);
+    m_docTitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_docTitleLabel->setMinimumWidth(60);
 
     m_summaryPill = new QLabel(tr("0 lots · 0 pcs · 0.0 oz"), m_headerBar);
     m_summaryPill->setObjectName(u"CockpitSummaryPill"_qs);
@@ -523,7 +604,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     m_autoAddBtn->setCheckable(true);
     m_autoAddBtn->setCursor(Qt::PointingHandCursor);
     m_autoAddBtn->setText(tr("Auto-Add: OFF"));
-    m_autoAddBtn->setToolTip(tr("Automatically add #1 phone scan match to the active drawer"));
+    m_autoAddBtn->setToolTip(tr("Automatically add #1 phone/webcam scan match to the active drawer"));
 
     m_phoneScanBtn = new QPushButton(tr("Phone Scan"), m_headerBar);
     m_phoneScanBtn->setObjectName(u"CockpitPhoneScanBtn"_qs);
@@ -546,9 +627,8 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     connect(m_classicViewBtn, &QToolButton::clicked, this, &CockpitTopBar::classicViewRequested);
 
     hLayout->addWidget(m_brandBadge, 0);
-    hLayout->addWidget(m_docTitleLabel, 0);
+    hLayout->addWidget(m_docTitleLabel, 1);
     hLayout->addWidget(m_summaryPill, 0);
-    hLayout->addStretch(1);
     hLayout->addWidget(m_autoAddBtn, 0);
     hLayout->addWidget(m_phoneScanBtn, 0);
     hLayout->addWidget(m_inspectorBtn, 0);
@@ -556,60 +636,25 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
 
     outer->addWidget(m_headerBar, 0);
 
-    // Tier 2: Runner-Up Swap Strip (auto-shown when scan candidates exist)
-    m_runnerUpStrip = new QFrame(this);
-    m_runnerUpStrip->setObjectName(u"CockpitRunnerUpStrip"_qs);
-    m_runnerUpStrip->setVisible(false);
-    auto *rLayout = new QHBoxLayout(m_runnerUpStrip);
-    rLayout->setContentsMargins(14, 5, 14, 5);
-    rLayout->setSpacing(8);
-
-    m_runnerUpPrefix = new QLabel(m_runnerUpStrip);
-    m_runnerUpPrefix->setObjectName(u"CockpitRunnerUpPrefix"_qs);
-
-    m_pillsContainer = new QWidget(m_runnerUpStrip);
-    m_pillsLayout = new QHBoxLayout(m_pillsContainer);
-    m_pillsLayout->setContentsMargins(0, 0, 0, 0);
-    m_pillsLayout->setSpacing(6);
-
-    m_undoBtn = new QToolButton(m_runnerUpStrip);
-    m_undoBtn->setObjectName(u"CockpitUndoBtn"_qs);
-    m_undoBtn->setCursor(Qt::PointingHandCursor);
-    m_undoBtn->setText(tr("Undo"));
-    m_undoBtn->setToolTip(tr("Undo last added part (Ctrl+Z)"));
-    connect(m_undoBtn, &QToolButton::clicked, this, &CockpitTopBar::undoRequested);
-
-    m_dismissBtn = new QToolButton(m_runnerUpStrip);
-    m_dismissBtn->setObjectName(u"CockpitDismissBtn"_qs);
-    m_dismissBtn->setCursor(Qt::PointingHandCursor);
-    m_dismissBtn->setText(u"×"_qs);
-    m_dismissBtn->setToolTip(tr("Dismiss scan strip"));
-    connect(m_dismissBtn, &QToolButton::clicked, this, [this]() {
-        if (m_quickAddBar)
-            m_quickAddBar->clearScanCandidates();
-    });
-
-    rLayout->addWidget(m_runnerUpPrefix, 0);
-    rLayout->addWidget(m_pillsContainer, 0);
-    rLayout->addStretch(1);
-    rLayout->addWidget(m_undoBtn, 0);
-    rLayout->addWidget(m_dismissBtn, 0);
-
-    outer->addWidget(m_runnerUpStrip, 0);
-
     applyTheme();
 }
 
 void CockpitTopBar::changeEvent(QEvent *e)
 {
     QFrame::changeEvent(e);
-    if (e->type() == QEvent::ApplicationPaletteChange)
+    if (e->type() == QEvent::ApplicationPaletteChange || e->type() == QEvent::PaletteChange)
         applyTheme();
 }
 
 void CockpitTopBar::applyTheme()
 {
-    const auto p = paletteFor(this);
+    const int darkNow = isAppDarkMode() ? 1 : 0;
+    if (m_applyingTheme || m_lastThemeDark == darkNow)
+        return;
+    m_applyingTheme = true;
+    m_lastThemeDark = darkNow;
+
+    const auto p = currentPalette();
     setStyleSheet(QStringLiteral(R"(
         QFrame#CockpitHeaderBar {
             background: %2;
@@ -654,7 +699,7 @@ void CockpitTopBar::applyTheme()
         }
         QPushButton#CockpitPhoneScanBtn {
             background: %7;
-            color: #FFFFFF;
+            color: #ffffff;
             border: none;
             border-radius: 7px;
             padding: 6px 12px;
@@ -685,6 +730,11 @@ void CockpitTopBar::applyTheme()
             background: %9;
             border-bottom: 1px solid %8;
         }
+        QLabel#CockpitPhotoThumb {
+            background: %2;
+            border: 1px solid %8;
+            border-radius: 4px;
+        }
         QLabel#CockpitRunnerUpPrefix {
             color: %5;
             font-size: 11px;
@@ -695,7 +745,7 @@ void CockpitTopBar::applyTheme()
             color: %5;
             border: 1px solid %4;
             border-radius: 12px;
-            padding: 3px 10px;
+            padding: 3px 9px;
             font-size: 11px;
             font-weight: 600;
         }
@@ -704,7 +754,7 @@ void CockpitTopBar::applyTheme()
         }
         QToolButton[candPill="true"][active="true"] {
             background: %7;
-            color: #FFFFFF;
+            color: #ffffff;
             border: 1px solid %7;
         }
         QToolButton#CockpitUndoBtn {
@@ -726,6 +776,8 @@ void CockpitTopBar::applyTheme()
         }
     )").arg(p.surfaceBg, p.cardBg, p.cardHoverBg, p.border, p.textPrimary, p.textMuted,
             p.navy, p.gold, p.goldSoftBg, p.navyHover, p.activeRowBg, p.successBg, p.successFg));
+
+    m_applyingTheme = false;
 }
 
 void CockpitTopBar::disconnectModel()
@@ -749,9 +801,9 @@ void CockpitTopBar::attach(View *view, QuickAddBar *quickAddBar)
 
     if (m_view) {
         m_model = m_view->model();
-        connect(m_view, &View::windowTitleChanged, this, [this]() { refreshSummary(); });
+        connect(m_view, &View::windowTitleChanged, this, [this]() { scheduleRefreshSummary(); });
         if (m_model) {
-            auto sched = [this]() { refreshSummary(); };
+            auto sched = [this]() { scheduleRefreshSummary(); };
             m_modelConns.append(connect(m_model, &QAbstractItemModel::rowsInserted, this, sched));
             m_modelConns.append(connect(m_model, &QAbstractItemModel::rowsRemoved, this, sched));
             m_modelConns.append(connect(m_model, &QAbstractItemModel::dataChanged, this, sched));
@@ -775,7 +827,7 @@ void CockpitTopBar::attach(View *view, QuickAddBar *quickAddBar)
             m_autoAddBtn->setText(on ? tr("Auto-Add: ON") : tr("Auto-Add: OFF"));
             m_autoAddBtn->blockSignals(false);
         });
-        connect(m_quickAddBar, &QuickAddBar::scanCandidatesChanged, this, &CockpitTopBar::refreshCandidates);
+
         connect(m_quickAddBar, &QuickAddBar::phoneCameraStateChanged, this,
                 [this](bool running, bool connected, const QString &, bool) {
                     if (connected)
@@ -788,7 +840,17 @@ void CockpitTopBar::attach(View *view, QuickAddBar *quickAddBar)
     }
 
     refreshSummary();
-    refreshCandidates();
+}
+
+void CockpitTopBar::scheduleRefreshSummary()
+{
+    if (m_summaryPending)
+        return;
+    m_summaryPending = true;
+    QTimer::singleShot(0, this, [this]() {
+        m_summaryPending = false;
+        refreshSummary();
+    });
 }
 
 void CockpitTopBar::setInspectorOpen(bool open)
@@ -810,58 +872,13 @@ void CockpitTopBar::refreshSummary()
     if (title.isEmpty())
         title = tr("Untitled");
     m_docTitleLabel->setText(title);
+    m_docTitleLabel->setToolTip(title);
 
     const auto stats = CockpitAnalytics::compute(m_model, m_view->activeDrawer());
     m_summaryPill->setText(tr("%1 lots · %2 pcs · %3 oz")
                                .arg(stats.totalLots)
                                .arg(stats.totalPieces)
                                .arg(QString::number(stats.totalWeightOz(), 'f', 1)));
-}
-
-void CockpitTopBar::refreshCandidates()
-{
-    clearLayout(m_pillsLayout);
-
-    if (!m_quickAddBar || m_quickAddBar->lastCandidates().isEmpty()) {
-        m_runnerUpStrip->setVisible(false);
-        return;
-    }
-
-    const auto &cands = m_quickAddBar->lastCandidates();
-    const int activeIdx = m_quickAddBar->activeCandidateIndex();
-    const auto &shown = (activeIdx >= 0 && activeIdx < cands.size())
-            ? cands.at(activeIdx)
-            : cands.constFirst();
-
-    const int pct = qBound(0, qRound(shown.score * 100.0), 100);
-    const QString actionWord = m_quickAddBar->hasAutoAddedLot()
-            ? tr("Auto-Added")
-            : tr("Scanned");
-    m_runnerUpPrefix->setText(tr("%1 %2 (%3%) — Swap:")
-                                  .arg(actionWord, QString::fromLatin1(shown.item->id()))
-                                  .arg(pct));
-
-    const int count = std::min(4, static_cast<int>(cands.size()));
-    for (int i = 0; i < count; ++i) {
-        const auto &c = cands.at(i);
-        const int cPct = qBound(0, qRound(c.score * 100.0), 100);
-        auto *pill = new QToolButton(m_pillsContainer);
-        pill->setProperty("candPill", true);
-        pill->setProperty("active", i == activeIdx);
-        pill->setCursor(Qt::PointingHandCursor);
-        pill->setText(QStringLiteral("#%1 %2 (%3%)")
-                          .arg(i + 1)
-                          .arg(QString::fromLatin1(c.item->id()))
-                          .arg(cPct));
-        pill->setToolTip(tr("%1 — click to swap in-place (Ctrl+Alt+N cycles)").arg(c.item->name()));
-        connect(pill, &QToolButton::clicked, this, [this, i]() {
-            if (m_quickAddBar)
-                m_quickAddBar->swapLastAddedToCandidate(i);
-        });
-        m_pillsLayout->addWidget(pill);
-    }
-
-    m_runnerUpStrip->setVisible(true);
 }
 
 // ============================================================================
@@ -873,6 +890,7 @@ CockpitInspectorWidget::CockpitInspectorWidget(QWidget *parent)
 {
     setObjectName(u"CockpitInspector"_qs);
     setFrameShape(QFrame::NoFrame);
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     setMinimumWidth(300);
     setMaximumWidth(420);
 
@@ -880,11 +898,10 @@ CockpitInspectorWidget::CockpitInspectorWidget(QWidget *parent)
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    // Segmented Tab Header
     m_tabHeader = new QFrame(this);
     m_tabHeader->setObjectName(u"CockpitTabHeader"_qs);
     auto *thLayout = new QHBoxLayout(m_tabHeader);
-    thLayout->setContentsMargins(12, 10, 12, 10);
+    thLayout->setContentsMargins(12, 9, 12, 9);
     thLayout->setSpacing(6);
 
     m_tabGroup = new QButtonGroup(this);
@@ -928,7 +945,36 @@ CockpitInspectorWidget::CockpitInspectorWidget(QWidget *parent)
             refreshCatalogTab();
     });
 
+    if (Scanner::core()) {
+        connect(Scanner::core(), &Scanner::Core::detailedScanFinished,
+                this, &CockpitInspectorWidget::onDetailedScanFinished);
+        connect(Scanner::core(), &Scanner::Core::detailedScanFailed,
+                this, &CockpitInspectorWidget::onDetailedScanFailed);
+    }
+
+    if (BrickLink::core() && BrickLink::core()->pictureCache()) {
+        connect(BrickLink::core()->pictureCache(), &BrickLink::PictureCache::pictureUpdated,
+                this, [this]() {
+                    if (currentTab() == TabCatalog && !m_catResults.isEmpty())
+                        QTimer::singleShot(50, this, [this]() {
+                            for (int i = 0; i < m_catResultList->count() && i < m_catResults.size(); ++i) {
+                                if (auto *li = m_catResultList->item(i); li && li->icon().isNull()) {
+                                    if (const QPixmap pm = partThumbnailPixmap(m_catResults.at(i), nullptr, QSize(44, 34)); !pm.isNull())
+                                        li->setIcon(QIcon(pm));
+                                }
+                            }
+                        });
+                });
+    }
+
     applyTheme();
+}
+
+CockpitInspectorWidget::~CockpitInspectorWidget()
+{
+#if defined(BS_HAS_QT_MULTIMEDIA)
+    stopWebcam();
+#endif
 }
 
 QWidget *CockpitInspectorWidget::buildAnalyticsPage()
@@ -980,7 +1026,6 @@ QWidget *CockpitInspectorWidget::buildAnalyticsPage()
     kpiGrid->addWidget(makeKpiCard(tr("Est. Value"), &m_kpiValueVal, &m_kpiValueSub), 1, 1);
     layout->addLayout(kpiGrid);
 
-    // Pieces per Drawer section
     auto *drawerHeading = new QLabel(tr("PIECES PER DRAWER"), page);
     drawerHeading->setObjectName(u"CockpitSectionCaption"_qs);
     layout->addWidget(drawerHeading);
@@ -994,7 +1039,6 @@ QWidget *CockpitInspectorWidget::buildAnalyticsPage()
     m_drawerBarsLayout = barsCardLayout;
     layout->addWidget(barsCard);
 
-    // Split Across Drawers Health Check
     m_splitHeaderLabel = new QLabel(tr("SPLIT ACROSS DRAWERS CHECK"), page);
     m_splitHeaderLabel->setObjectName(u"CockpitSectionCaption"_qs);
     layout->addWidget(m_splitHeaderLabel);
@@ -1024,45 +1068,278 @@ QWidget *CockpitInspectorWidget::buildScanPage()
     auto *page = new QWidget(scroll);
     page->setObjectName(u"CockpitInspectorPage"_qs);
     auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(14, 14, 14, 14);
-    layout->setSpacing(14);
+    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setSpacing(12);
 
-    // Phone Camera Status Card
-    auto *phoneCard = new QFrame(page);
-    phoneCard->setObjectName(u"CockpitCard"_qs);
-    auto *pl = new QVBoxLayout(phoneCard);
-    pl->setContentsMargins(12, 12, 12, 12);
-    pl->setSpacing(8);
+    // 3 Source Pills + Load Photo
+    auto *srcRow = new QHBoxLayout();
+    srcRow->setContentsMargins(0, 0, 0, 0);
+    srcRow->setSpacing(4);
 
-    auto *pTitle = new QLabel(tr("DESK SCANNER"), phoneCard);
-    pTitle->setObjectName(u"CockpitSectionCaption"_qs);
+    m_scanSourceGroup = new QButtonGroup(this);
+    m_scanSourceGroup->setExclusive(true);
 
-    m_phoneStatusBadge = new QLabel(tr("Phone Disconnected"), phoneCard);
-    m_phoneStatusBadge->setObjectName(u"CockpitStatusPill"_qs);
+    auto makeSrcBtn = [this, page](const QString &text, int id) {
+        auto *b = new QToolButton(page);
+        b->setProperty("scanSrc", true);
+        b->setCheckable(true);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setText(text);
+        b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        m_scanSourceGroup->addButton(b, id);
+        return b;
+    };
 
-    m_phoneStatusDetail = new QLabel(tr("Connect your iPhone over Wi-Fi to snap single parts directly into your active drawer."), phoneCard);
-    m_phoneStatusDetail->setObjectName(u"CockpitMutedSmall"_qs);
-    m_phoneStatusDetail->setWordWrap(true);
+    m_srcWebcamBtn = makeSrcBtn(tr("Webcam"), SourceWebcam);
+    m_srcPhoneBtn = makeSrcBtn(tr("Phone"), SourcePhone);
+    m_srcMultiPartBtn = makeSrcBtn(tr("Multi-Part"), SourceMultiPart);
+    m_srcPhoneBtn->setChecked(true);
 
-    m_connectPhoneBtn = new QPushButton(tr("Connect Phone (QR)"), phoneCard);
-    m_connectPhoneBtn->setObjectName(u"CockpitPrimaryBtn"_qs);
-    m_connectPhoneBtn->setCursor(Qt::PointingHandCursor);
-    connect(m_connectPhoneBtn, &QPushButton::clicked, this, &CockpitInspectorWidget::connectPhoneRequested);
+    m_loadPhotoBtn = new QToolButton(page);
+    m_loadPhotoBtn->setObjectName(u"CockpitSmallBtn"_qs);
+    m_loadPhotoBtn->setCursor(Qt::PointingHandCursor);
+    m_loadPhotoBtn->setText(tr("Photo..."));
+    m_loadPhotoBtn->setToolTip(tr("Load a part or mat photo from disk"));
+    connect(m_loadPhotoBtn, &QToolButton::clicked, this, &CockpitInspectorWidget::loadPhotoFromDisk);
 
-    m_multiPartBtn = new QPushButton(tr("Open Multi-Part Mat Scan"), phoneCard);
-    m_multiPartBtn->setObjectName(u"CockpitSecondaryBtn"_qs);
-    m_multiPartBtn->setIcon(QIcon::fromTheme(u"camera-photo"_qs));
-    m_multiPartBtn->setCursor(Qt::PointingHandCursor);
-    connect(m_multiPartBtn, &QPushButton::clicked, this, &CockpitInspectorWidget::openMultiPartScanRequested);
+    srcRow->addWidget(m_srcWebcamBtn);
+    srcRow->addWidget(m_srcPhoneBtn);
+    srcRow->addWidget(m_srcMultiPartBtn);
+    srcRow->addWidget(m_loadPhotoBtn);
+    layout->addLayout(srcRow);
 
-    pl->addWidget(pTitle);
-    pl->addWidget(m_phoneStatusBadge, 0, Qt::AlignLeft);
-    pl->addWidget(m_phoneStatusDetail);
-    pl->addWidget(m_connectPhoneBtn);
-    pl->addWidget(m_multiPartBtn);
-    layout->addWidget(phoneCard);
+    // Source Stack
+    m_scanSourceStack = new QStackedWidget(page);
+    m_scanSourceStack->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
 
-    // Live Candidates Card
+    // --- Source 0: Native Webcam ---
+    {
+        auto *camCard = new QFrame(m_scanSourceStack);
+        camCard->setObjectName(u"CockpitCard"_qs);
+        auto *cl = new QVBoxLayout(camCard);
+        cl->setContentsMargins(10, 10, 10, 10);
+        cl->setSpacing(8);
+
+        m_webcamCombo = new QComboBox(camCard);
+        m_webcamStatusLabel = new QLabel(camCard);
+        m_webcamStatusLabel->setObjectName(u"CockpitMutedSmall"_qs);
+        m_webcamStatusLabel->setWordWrap(true);
+
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        m_mediaDevices = new QMediaDevices(this);
+        m_captureSession = new QMediaCaptureSession(this);
+        m_imageCapture = new QImageCapture(this);
+        m_videoWidget = new QVideoWidget(camCard);
+        m_videoWidget->setMinimumHeight(148);
+        m_videoWidget->setMaximumHeight(170);
+        m_videoWidget->setStyleSheet(u"background: #0d1117; border-radius: 6px;"_qs);
+        m_captureSession->setVideoOutput(m_videoWidget);
+        m_captureSession->setImageCapture(m_imageCapture);
+
+        connect(m_mediaDevices, &QMediaDevices::videoInputsChanged,
+                this, &CockpitInspectorWidget::refreshWebcamDevices);
+        connect(m_imageCapture, &QImageCapture::imageCaptured,
+                this, [this](int, const QImage &img) {
+                    if (img.isNull())
+                        return;
+                    if (m_nextCaptureIsMultiPart) {
+                        setScanSource(SourceMultiPart);
+                        processMultiPartImage(img);
+                    } else if (Scanner::core()) {
+                        const uint sid = Scanner::core()->scanDetailed(img, nullptr, true);
+                        if (sid) {
+                            m_singleWebcamScans.insert(sid, img);
+                            m_webcamStatusLabel->setText(tr("Identifying snapped part..."));
+                        }
+                    }
+                });
+
+        m_webcamToggleBtn = new QPushButton(tr("Start Camera"), camCard);
+        m_webcamToggleBtn->setObjectName(u"CockpitPrimaryBtn"_qs);
+        m_webcamToggleBtn->setCursor(Qt::PointingHandCursor);
+        connect(m_webcamToggleBtn, &QPushButton::clicked, this, [this]() {
+            if (m_camera)
+                stopWebcam();
+            else
+                startWebcam();
+        });
+
+        auto *snapRow = new QHBoxLayout();
+        snapRow->setSpacing(6);
+        m_webcamSnapSingleBtn = new QPushButton(tr("Snap Part"), camCard);
+        m_webcamSnapSingleBtn->setObjectName(u"CockpitSecondaryBtn"_qs);
+        m_webcamSnapSingleBtn->setCursor(Qt::PointingHandCursor);
+        m_webcamSnapSingleBtn->setEnabled(false);
+        connect(m_webcamSnapSingleBtn, &QPushButton::clicked, this, [this]() {
+            captureWebcamFrame(false);
+        });
+
+        m_webcamSnapMatBtn = new QPushButton(tr("Snap Mat"), camCard);
+        m_webcamSnapMatBtn->setObjectName(u"CockpitSecondaryBtn"_qs);
+        m_webcamSnapMatBtn->setCursor(Qt::PointingHandCursor);
+        m_webcamSnapMatBtn->setEnabled(false);
+        connect(m_webcamSnapMatBtn, &QPushButton::clicked, this, [this]() {
+            captureWebcamFrame(true);
+        });
+        snapRow->addWidget(m_webcamSnapSingleBtn);
+        snapRow->addWidget(m_webcamSnapMatBtn);
+
+        cl->addWidget(m_webcamCombo);
+        cl->addWidget(m_videoWidget);
+        cl->addWidget(m_webcamToggleBtn);
+        cl->addLayout(snapRow);
+        cl->addWidget(m_webcamStatusLabel);
+        refreshWebcamDevices();
+#else
+        m_webcamStatusLabel->setText(tr("Qt Multimedia webcam support is not enabled in this build. Use Phone or Photo instead."));
+        cl->addWidget(m_webcamStatusLabel);
+#endif
+        m_scanSourceStack->addWidget(camCard);
+    }
+
+    // --- Source 1: Embedded Phone Camera ---
+    {
+        auto *phoneCard = new QFrame(m_scanSourceStack);
+        phoneCard->setObjectName(u"CockpitCard"_qs);
+        auto *pl = new QVBoxLayout(phoneCard);
+        pl->setContentsMargins(10, 10, 10, 10);
+        pl->setSpacing(8);
+
+        m_phoneStatusBadge = new QLabel(tr("Phone Disconnected"), phoneCard);
+        m_phoneStatusBadge->setObjectName(u"CockpitStatusPill"_qs);
+
+        m_phoneQrLabel = new QLabel(phoneCard);
+        m_phoneQrLabel->setAlignment(Qt::AlignCenter);
+        m_phoneQrLabel->setVisible(false);
+        m_phoneQrLabel->setStyleSheet(u"background: #ffffff; border-radius: 8px; padding: 6px;"_qs);
+
+        m_phoneStatusDetail = new QLabel(tr("Connect your iPhone over Wi-Fi to snap parts directly into your active drawer."), phoneCard);
+        m_phoneStatusDetail->setObjectName(u"CockpitMutedSmall"_qs);
+        m_phoneStatusDetail->setWordWrap(true);
+
+        auto *btnRow = new QHBoxLayout();
+        btnRow->setSpacing(6);
+        m_phoneStartToggleBtn = new QPushButton(tr("Connect Phone (QR)"), phoneCard);
+        m_phoneStartToggleBtn->setObjectName(u"CockpitPrimaryBtn"_qs);
+        m_phoneStartToggleBtn->setCursor(Qt::PointingHandCursor);
+        connect(m_phoneStartToggleBtn, &QPushButton::clicked, this, [this]() {
+#if defined(BS_HAS_PHONE_CAMERA)
+            if (!m_quickAddBar)
+                return;
+            if (!m_quickAddBar->isPhoneCameraRunning()) {
+                m_phoneQrExpanded = true;
+                m_quickAddBar->startPhoneCameraServer();
+            } else {
+                m_phoneQrExpanded = !m_phoneQrExpanded;
+            }
+            updatePhonePanel();
+#endif
+        });
+
+        m_phoneDisconnectBtn = new QPushButton(tr("Disconnect"), phoneCard);
+        m_phoneDisconnectBtn->setObjectName(u"CockpitSecondaryBtn"_qs);
+        m_phoneDisconnectBtn->setCursor(Qt::PointingHandCursor);
+        m_phoneDisconnectBtn->setVisible(false);
+        connect(m_phoneDisconnectBtn, &QPushButton::clicked, this, [this]() {
+#if defined(BS_HAS_PHONE_CAMERA)
+            if (m_quickAddBar)
+                m_quickAddBar->stopPhoneCamera();
+            m_phoneQrExpanded = true;
+            updatePhonePanel();
+#endif
+        });
+
+        btnRow->addWidget(m_phoneStartToggleBtn, 1);
+        btnRow->addWidget(m_phoneDisconnectBtn, 0);
+
+        pl->addWidget(m_phoneStatusBadge, 0, Qt::AlignLeft);
+        pl->addWidget(m_phoneQrLabel, 0, Qt::AlignCenter);
+        pl->addWidget(m_phoneStatusDetail);
+        pl->addLayout(btnRow);
+        m_scanSourceStack->addWidget(phoneCard);
+    }
+
+    // --- Source 2: Embedded Multi-Part Mat ---
+    {
+        auto *mpCard = new QFrame(m_scanSourceStack);
+        mpCard->setObjectName(u"CockpitCard"_qs);
+        auto *ml = new QVBoxLayout(mpCard);
+        ml->setContentsMargins(10, 10, 10, 10);
+        ml->setSpacing(8);
+
+        m_mpPreviewLabel = new QLabel(tr("Load a mat photo or click Snap Mat in Webcam to detect & auto-add multiple parts (>= 80%)."), mpCard);
+        m_mpPreviewLabel->setObjectName(u"CockpitMutedSmall"_qs);
+        m_mpPreviewLabel->setAlignment(Qt::AlignCenter);
+        m_mpPreviewLabel->setWordWrap(true);
+        m_mpPreviewLabel->setMinimumHeight(88);
+
+        m_mpStatusLabel = new QLabel(mpCard);
+        m_mpStatusLabel->setObjectName(u"CockpitMutedSmall"_qs);
+        m_mpStatusLabel->setWordWrap(true);
+
+        m_mpCardsHost = new QWidget(mpCard);
+        m_mpCardsLayout = new QVBoxLayout(m_mpCardsHost);
+        m_mpCardsLayout->setContentsMargins(0, 0, 0, 0);
+        m_mpCardsLayout->setSpacing(6);
+
+        ml->addWidget(m_mpPreviewLabel);
+        ml->addWidget(m_mpStatusLabel);
+        ml->addWidget(m_mpCardsHost);
+        m_scanSourceStack->addWidget(mpCard);
+    }
+
+    m_scanSourceStack->setCurrentIndex(SourcePhone);
+    connect(m_scanSourceGroup, &QButtonGroup::idClicked, this, [this](int id) {
+        m_scanSourceStack->setCurrentIndex(id);
+        if (id == SourcePhone)
+            updatePhonePanel();
+    });
+    layout->addWidget(m_scanSourceStack);
+
+    // --- Captured Photo vs Active Variant Visual Comparison ---
+    m_compareCard = new QFrame(page);
+    m_compareCard->setObjectName(u"CockpitCard"_qs);
+    m_compareCard->setVisible(false);
+    auto *cmpLayout = new QVBoxLayout(m_compareCard);
+    cmpLayout->setContentsMargins(10, 8, 10, 8);
+    cmpLayout->setSpacing(6);
+
+    auto *cmpHeading = new QLabel(tr("PHOTO vs SELECTED VARIANT"), m_compareCard);
+    cmpHeading->setObjectName(u"CockpitSectionCaption"_qs);
+    cmpLayout->addWidget(cmpHeading);
+
+    auto *cmpRow = new QHBoxLayout();
+    cmpRow->setSpacing(8);
+
+    m_capturedPhotoLabel = new QLabel(m_compareCard);
+    m_capturedPhotoLabel->setFixedSize(92, 68);
+    m_capturedPhotoLabel->setAlignment(Qt::AlignCenter);
+    m_capturedPhotoLabel->setObjectName(u"CockpitThumbBox"_qs);
+
+    m_variantThumbLabel = new QLabel(m_compareCard);
+    m_variantThumbLabel->setFixedSize(92, 68);
+    m_variantThumbLabel->setAlignment(Qt::AlignCenter);
+    m_variantThumbLabel->setObjectName(u"CockpitThumbBox"_qs);
+
+    auto *varInfo = new QVBoxLayout();
+    varInfo->setContentsMargins(0, 0, 0, 0);
+    varInfo->setSpacing(2);
+    m_variantTitleLabel = new QLabel(m_compareCard);
+    m_variantTitleLabel->setObjectName(u"CockpitBodyBold"_qs);
+    m_variantSubLabel = new QLabel(m_compareCard);
+    m_variantSubLabel->setObjectName(u"CockpitMutedSmall"_qs);
+    m_variantSubLabel->setWordWrap(true);
+    varInfo->addWidget(m_variantTitleLabel);
+    varInfo->addWidget(m_variantSubLabel);
+    varInfo->addStretch(1);
+
+    cmpRow->addWidget(m_capturedPhotoLabel);
+    cmpRow->addWidget(m_variantThumbLabel);
+    cmpRow->addLayout(varInfo, 1);
+    cmpLayout->addLayout(cmpRow);
+    layout->addWidget(m_compareCard);
+
+    // --- Latest Scan Candidates ---
     auto *candHeading = new QLabel(tr("LATEST SCAN CANDIDATES"), page);
     candHeading->setObjectName(u"CockpitSectionCaption"_qs);
     layout->addWidget(candHeading);
@@ -1070,13 +1347,13 @@ QWidget *CockpitInspectorWidget::buildScanPage()
     auto *candCard = new QFrame(page);
     candCard->setObjectName(u"CockpitCard"_qs);
     auto *cl = new QVBoxLayout(candCard);
-    cl->setContentsMargins(12, 10, 12, 10);
+    cl->setContentsMargins(10, 10, 10, 10);
     cl->setSpacing(8);
     m_candidatesHost = candCard;
     m_candidatesLayout = cl;
     layout->addWidget(candCard);
 
-    // Gaming Mouse 4-Button Reference Card
+    // --- Gaming Mouse Shortcuts ---
     auto *mouseHeading = new QLabel(tr("GAMING MOUSE SHORTCUTS"), page);
     mouseHeading->setObjectName(u"CockpitSectionCaption"_qs);
     layout->addWidget(mouseHeading);
@@ -1084,22 +1361,21 @@ QWidget *CockpitInspectorWidget::buildScanPage()
     auto *mouseCard = new QFrame(page);
     mouseCard->setObjectName(u"CockpitCard"_qs);
     auto *ml = new QGridLayout(mouseCard);
-    ml->setContentsMargins(12, 10, 12, 10);
-    ml->setHorizontalSpacing(10);
-    ml->setVerticalSpacing(6);
+    ml->setContentsMargins(10, 8, 10, 8);
+    ml->setHorizontalSpacing(8);
+    ml->setVerticalSpacing(5);
 
     const QVector<QPair<QString, QString>> rows = {
-        { tr("Btn 1 · Confirm / Add"),   u"Ctrl+Alt+A"_qs },
-        { tr("Btn 2 · Undo Last Add"),   u"Ctrl+Z"_qs },
-        { tr("Btn 3 · Next Match Swap"), u"Ctrl+Alt+N"_qs },
-        { tr("Btn 4 · Start New Drawer"),u"Ctrl+Shift+D"_qs },
+        { tr("Btn 1 · Confirm / Add"),    u"Ctrl+Alt+A"_qs },
+        { tr("Btn 2 · Undo Last Add"),    u"Ctrl+Z"_qs },
+        { tr("Btn 3 · Next Match Swap"),  u"Ctrl+Alt+N"_qs },
+        { tr("Btn 4 · Start New Drawer"), u"Ctrl+Shift+D"_qs },
     };
     for (int i = 0; i < rows.size(); ++i) {
         auto *lbl = new QLabel(rows.at(i).first, mouseCard);
         lbl->setObjectName(u"CockpitBodySmall"_qs);
         auto *key = new QLabel(rows.at(i).second, mouseCard);
         key->setObjectName(u"CockpitKeyCap"_qs);
-        key->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         ml->addWidget(lbl, i, 0);
         ml->addWidget(key, i, 1, Qt::AlignRight);
     }
@@ -1112,80 +1388,139 @@ QWidget *CockpitInspectorWidget::buildScanPage()
 
 QWidget *CockpitInspectorWidget::buildCatalogPage()
 {
-    auto *scroll = new QScrollArea(this);
-    scroll->setObjectName(u"CockpitInspectorScroll"_qs);
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-
-    auto *page = new QWidget(scroll);
+    auto *page = new QWidget(this);
     page->setObjectName(u"CockpitInspectorPage"_qs);
     auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(14, 14, 14, 14);
-    layout->setSpacing(14);
+    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setSpacing(8);
 
-    auto *selHeading = new QLabel(tr("SELECTED PART & PRICE GUIDE"), page);
-    selHeading->setObjectName(u"CockpitSectionCaption"_qs);
-    layout->addWidget(selHeading);
+    auto *heading = new QLabel(tr("BUILT-IN VISUAL CATALOG"), page);
+    heading->setObjectName(u"CockpitSectionCaption"_qs);
+    layout->addWidget(heading);
 
-    auto *selCard = new QFrame(page);
-    selCard->setObjectName(u"CockpitCard"_qs);
-    auto *sl = new QVBoxLayout(selCard);
-    sl->setContentsMargins(12, 12, 12, 12);
-    sl->setSpacing(8);
+    m_catSearchEdit = new QLineEdit(page);
+    m_catSearchEdit->setObjectName(u"CockpitCatalogSearch"_qs);
+    m_catSearchEdit->setPlaceholderText(tr("Search Item ID or description (e.g. 3001, slope)..."));
+    m_catSearchEdit->setClearButtonEnabled(true);
 
-    m_catImageLabel = new QLabel(selCard);
-    m_catImageLabel->setAlignment(Qt::AlignCenter);
-    m_catImageLabel->setMinimumHeight(96);
+    m_catSearchTimer = new QTimer(this);
+    m_catSearchTimer->setSingleShot(true);
+    m_catSearchTimer->setInterval(80);
+    connect(m_catSearchEdit, &QLineEdit::textChanged, this, [this]() { m_catSearchTimer->start(); });
+    connect(m_catSearchTimer, &QTimer::timeout, this, &CockpitInspectorWidget::updateCatalogResults);
+    layout->addWidget(m_catSearchEdit);
 
-    m_catItemIdLabel = new QLabel(tr("No lot selected"), selCard);
-    m_catItemIdLabel->setObjectName(u"CockpitKpiValue"_qs);
+    auto *filterRow = new QHBoxLayout();
+    filterRow->setSpacing(6);
 
-    m_catItemNameLabel = new QLabel(tr("Select any row in your inventory list to inspect its BrickLink catalog info and cached Price Guide."), selCard);
-    m_catItemNameLabel->setObjectName(u"CockpitBodySmall"_qs);
-    m_catItemNameLabel->setWordWrap(true);
+    m_catTypeCombo = new QComboBox(page);
+    m_catTypeCombo->addItem(tr("All Types"), QVariant(0));
+    if (BrickLink::core()) {
+        for (const auto &it : BrickLink::core()->itemTypes())
+            m_catTypeCombo->addItem(it.name(), QVariant(int(it.id())));
+    }
+    // Default to Part ('P') if available
+    if (const int partIdx = m_catTypeCombo->findData(int('P')); partIdx >= 0)
+        m_catTypeCombo->setCurrentIndex(partIdx);
 
-    m_catColorLabel = new QLabel(selCard);
-    m_catColorLabel->setObjectName(u"CockpitMutedSmall"_qs);
+    m_catCategoryCombo = new QComboBox(page);
+    m_catCategoryCombo->addItem(tr("All Categories"), QVariant(0u));
+    if (BrickLink::core()) {
+        QVector<const BrickLink::Category *> cats;
+        for (const auto &cat : BrickLink::core()->categories())
+            cats.append(&cat);
+        std::sort(cats.begin(), cats.end(), [](const BrickLink::Category *a, const BrickLink::Category *b) {
+            return a->name().compare(b->name(), Qt::CaseInsensitive) < 0;
+        });
+        for (const auto *cat : cats)
+            m_catCategoryCombo->addItem(cat->name(), QVariant(cat->id()));
+    }
 
-    m_catMetaLabel = new QLabel(selCard);
-    m_catMetaLabel->setObjectName(u"CockpitMutedSmall"_qs);
-    m_catMetaLabel->setWordWrap(true);
+    connect(m_catTypeCombo, &QComboBox::currentIndexChanged, this, &CockpitInspectorWidget::updateCatalogResults);
+    connect(m_catCategoryCombo, &QComboBox::currentIndexChanged, this, &CockpitInspectorWidget::updateCatalogResults);
 
-    m_catPriceGuideLabel = new QLabel(selCard);
-    m_catPriceGuideLabel->setObjectName(u"CockpitBodySmall"_qs);
-    m_catPriceGuideLabel->setWordWrap(true);
+    filterRow->addWidget(m_catTypeCombo, 1);
+    filterRow->addWidget(m_catCategoryCombo, 1);
+    layout->addLayout(filterRow);
 
-    sl->addWidget(m_catImageLabel);
-    sl->addWidget(m_catItemIdLabel);
-    sl->addWidget(m_catItemNameLabel);
-    sl->addWidget(m_catColorLabel);
-    sl->addWidget(m_catMetaLabel);
-    sl->addWidget(m_catPriceGuideLabel);
-    layout->addWidget(selCard);
+    m_catResultList = new QListWidget(page);
+    m_catResultList->setObjectName(u"CockpitCatalogList"_qs);
+    m_catResultList->setIconSize(QSize(44, 34));
+    m_catResultList->setUniformItemSizes(false);
+    m_catResultList->setWordWrap(true);
+    m_catResultList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    connect(m_catResultList, &QListWidget::currentRowChanged, this, &CockpitInspectorWidget::onCatalogSelectionChanged);
+    connect(m_catResultList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *) {
+        addSelectedCatalogItem();
+    });
+    layout->addWidget(m_catResultList, 1);
 
-    m_openCatalogBtn = new QPushButton(tr("Open Full Visual Catalog (Add Items)"), page);
-    m_openCatalogBtn->setObjectName(u"CockpitPrimaryBtn"_qs);
-    m_openCatalogBtn->setIcon(QIcon::fromTheme(u"edit-additems"_qs));
-    m_openCatalogBtn->setCursor(Qt::PointingHandCursor);
-    connect(m_openCatalogBtn, &QPushButton::clicked, this, &CockpitInspectorWidget::openFullCatalogRequested);
-    layout->addWidget(m_openCatalogBtn);
+    // Compact Add Card
+    auto *addCard = new QFrame(page);
+    addCard->setObjectName(u"CockpitCard"_qs);
+    auto *al = new QVBoxLayout(addCard);
+    al->setContentsMargins(10, 8, 10, 8);
+    al->setSpacing(6);
 
-    layout->addStretch(1);
-    scroll->setWidget(page);
-    return scroll;
+    m_catColorCombo = new QComboBox(addCard);
+    m_catColorCombo->setMaxVisibleItems(18);
+    al->addWidget(m_catColorCombo);
+
+    auto *qcRow = new QHBoxLayout();
+    qcRow->setSpacing(6);
+    m_catCondCombo = new QComboBox(addCard);
+    m_catCondCombo->addItem(tr("Used"), int(BrickLink::Condition::Used));
+    m_catCondCombo->addItem(tr("New"), int(BrickLink::Condition::New));
+
+    m_catQtySpin = new QSpinBox(addCard);
+    m_catQtySpin->setRange(1, 99999);
+    m_catQtySpin->setValue(1);
+    m_catQtySpin->setPrefix(tr("Qty: "));
+
+    qcRow->addWidget(m_catCondCombo, 1);
+    qcRow->addWidget(m_catQtySpin, 1);
+    al->addLayout(qcRow);
+
+    m_catAddBtn = new QPushButton(tr("+ Add to Active Drawer"), addCard);
+    m_catAddBtn->setObjectName(u"CockpitPrimaryBtn"_qs);
+    m_catAddBtn->setCursor(Qt::PointingHandCursor);
+    m_catAddBtn->setEnabled(false);
+    connect(m_catAddBtn, &QPushButton::clicked, this, [this]() { addSelectedCatalogItem(); });
+    al->addWidget(m_catAddBtn);
+
+    m_catStatusLabel = new QLabel(addCard);
+    m_catStatusLabel->setObjectName(u"CockpitMutedSmall"_qs);
+    m_catStatusLabel->setVisible(false);
+    al->addWidget(m_catStatusLabel);
+
+    layout->addWidget(addCard, 0);
+
+    m_openClassicCatalogBtn = new QPushButton(tr("Classic Add Dialog ↗"), page);
+    m_openClassicCatalogBtn->setObjectName(u"CockpitLinkBtn"_qs);
+    m_openClassicCatalogBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_openClassicCatalogBtn, &QPushButton::clicked, this, &CockpitInspectorWidget::openClassicCatalogRequested);
+    layout->addWidget(m_openClassicCatalogBtn, 0, Qt::AlignRight);
+
+    updateCatalogResults();
+    return page;
 }
 
 void CockpitInspectorWidget::changeEvent(QEvent *e)
 {
     QFrame::changeEvent(e);
-    if (e->type() == QEvent::ApplicationPaletteChange)
+    if (e->type() == QEvent::ApplicationPaletteChange || e->type() == QEvent::PaletteChange)
         applyTheme();
 }
 
 void CockpitInspectorWidget::applyTheme()
 {
-    const auto p = paletteFor(this);
+    const int darkNow = isAppDarkMode() ? 1 : 0;
+    if (m_applyingTheme || m_lastThemeDark == darkNow)
+        return;
+    m_applyingTheme = true;
+    m_lastThemeDark = darkNow;
+
+    const auto p = currentPalette();
     setStyleSheet(QStringLiteral(R"(
         QFrame#CockpitInspector {
             background: %1;
@@ -1210,8 +1545,34 @@ void CockpitInspectorWidget::applyTheme()
         }
         QToolButton[cockpitTab="true"]:checked {
             background: %7;
-            color: #FFFFFF;
+            color: #ffffff;
             border: 1px solid %7;
+        }
+        QToolButton[scanSrc="true"] {
+            background: %2;
+            color: %6;
+            border: 1px solid %4;
+            border-radius: 6px;
+            padding: 5px 6px;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        QToolButton[scanSrc="true"]:checked {
+            background: %7;
+            color: #ffffff;
+            border: 1px solid %7;
+        }
+        QToolButton#CockpitSmallBtn {
+            background: %2;
+            color: %5;
+            border: 1px solid %4;
+            border-radius: 6px;
+            padding: 5px 8px;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        QToolButton#CockpitSmallBtn:hover {
+            background: %3;
         }
         QScrollArea#CockpitInspectorScroll, QWidget#CockpitInspectorPage {
             background: %1;
@@ -1220,6 +1581,11 @@ void CockpitInspectorWidget::applyTheme()
             background: %2;
             border: 1px solid %4;
             border-radius: 10px;
+        }
+        QLabel#CockpitThumbBox {
+            background: %1;
+            border: 1px solid %4;
+            border-radius: 6px;
         }
         QLabel#CockpitSectionCaption {
             color: %6;
@@ -1232,6 +1598,11 @@ void CockpitInspectorWidget::applyTheme()
             font-size: 18px;
             font-weight: 800;
         }
+        QLabel#CockpitBodyBold {
+            color: %5;
+            font-size: 12px;
+            font-weight: 700;
+        }
         QLabel#CockpitBodySmall {
             color: %5;
             font-size: 12px;
@@ -1242,7 +1613,7 @@ void CockpitInspectorWidget::applyTheme()
         }
         QLabel#CockpitStatusPill {
             background: %9;
-            color: %7;
+            color: %11;
             border: 1px solid %8;
             border-radius: 10px;
             padding: 3px 10px;
@@ -1258,9 +1629,36 @@ void CockpitInspectorWidget::applyTheme()
             font-size: 11px;
             font-weight: 600;
         }
+        QLineEdit#CockpitCatalogSearch {
+            background: %2;
+            color: %5;
+            border: 1px solid %4;
+            border-radius: 7px;
+            padding: 6px 9px;
+            font-size: 12px;
+        }
+        QLineEdit#CockpitCatalogSearch:focus {
+            border-color: %7;
+        }
+        QListWidget#CockpitCatalogList {
+            background: %2;
+            color: %5;
+            border: 1px solid %4;
+            border-radius: 8px;
+            padding: 4px;
+            outline: none;
+        }
+        QListWidget#CockpitCatalogList::item {
+            padding: 5px 6px;
+            border-radius: 6px;
+        }
+        QListWidget#CockpitCatalogList::item:selected {
+            background: %7;
+            color: #ffffff;
+        }
         QPushButton#CockpitPrimaryBtn {
             background: %7;
-            color: #FFFFFF;
+            color: #ffffff;
             border: none;
             border-radius: 7px;
             padding: 7px 12px;
@@ -1270,23 +1668,38 @@ void CockpitInspectorWidget::applyTheme()
         QPushButton#CockpitPrimaryBtn:hover {
             background: %10;
         }
+        QPushButton#CockpitPrimaryBtn:disabled {
+            background: %4;
+            color: %6;
+        }
         QPushButton#CockpitSecondaryBtn {
             background: %1;
             color: %5;
             border: 1px solid %4;
             border-radius: 7px;
-            padding: 7px 12px;
+            padding: 6px 10px;
             font-size: 12px;
             font-weight: 600;
         }
         QPushButton#CockpitSecondaryBtn:hover {
             background: %3;
         }
+        QPushButton#CockpitLinkBtn {
+            background: transparent;
+            color: %6;
+            border: none;
+            font-size: 11px;
+            font-weight: 600;
+            padding: 2px 4px;
+        }
+        QPushButton#CockpitLinkBtn:hover {
+            color: %5;
+        }
         QProgressBar[cockpitBar="true"] {
             background: %1;
             border: none;
             border-radius: 4px;
-            height: 8px;
+            height: 7px;
             text-align: center;
         }
         QProgressBar[cockpitBar="true"]::chunk {
@@ -1297,7 +1710,9 @@ void CockpitInspectorWidget::applyTheme()
             background: %8;
         }
     )").arg(p.surfaceBg, p.cardBg, p.cardHoverBg, p.border, p.textPrimary, p.textMuted,
-            p.navy, p.gold, p.goldSoftBg, p.navyHover));
+            p.navy, p.gold, p.activePillBg, p.navyHover, p.activePillFg));
+
+    m_applyingTheme = false;
 }
 
 void CockpitInspectorWidget::disconnectModel()
@@ -1321,37 +1736,48 @@ void CockpitInspectorWidget::attach(View *view, QuickAddBar *quickAddBar)
 
     if (m_view) {
         m_model = m_view->model();
-        connect(m_view, &View::activeDrawerChanged, this, [this](const QString &) { refreshAnalytics(); });
+        connect(m_view, &View::activeDrawerChanged, this, [this](const QString &) { scheduleRefreshAnalytics(); });
         if (m_model) {
-            auto sched = [this]() {
-                refreshAnalytics();
-                if (currentTab() == TabCatalog)
-                    refreshCatalogTab();
-            };
+            auto sched = [this]() { scheduleRefreshAnalytics(); };
             m_modelConns.append(connect(m_model, &QAbstractItemModel::rowsInserted, this, sched));
             m_modelConns.append(connect(m_model, &QAbstractItemModel::rowsRemoved, this, sched));
             m_modelConns.append(connect(m_model, &QAbstractItemModel::dataChanged, this, sched));
             m_modelConns.append(connect(m_model, &QAbstractItemModel::modelReset, this, sched));
         }
-        if (m_view->document() && m_view->document()->selectionModel()) {
-            m_modelConns.append(connect(m_view->document()->selectionModel(),
-                                        &QItemSelectionModel::selectionChanged,
-                                        this, [this]() {
-                                            if (currentTab() == TabCatalog)
-                                                refreshCatalogTab();
-                                        }));
-        }
     }
 
     if (m_quickAddBar) {
-        connect(m_quickAddBar, &QuickAddBar::scanCandidatesChanged, this, &CockpitInspectorWidget::refreshScanTab);
+        connect(m_quickAddBar, &QuickAddBar::scanCandidatesChanged, this, [this]() {
+            QTimer::singleShot(0, this, &CockpitInspectorWidget::refreshScanTab);
+        });
         connect(m_quickAddBar, &QuickAddBar::phoneCameraStateChanged, this,
-                [this](bool, bool, const QString &, bool) { refreshScanTab(); });
+                [this](bool, bool connected, const QString &, bool) {
+                    if (connected)
+                        m_phoneQrExpanded = false; // auto-collapse QR on phone connect!
+                    QTimer::singleShot(0, this, &CockpitInspectorWidget::updatePhonePanel);
+                });
+        connect(m_quickAddBar, &QuickAddBar::phonePhotoReceived, this, [this](const QImage &img) {
+            if (currentTab() == TabScan && scanSource() == SourceMultiPart && !img.isNull())
+                processMultiPartImage(img);
+        });
     }
+
+    if (m_catAddBtn)
+        m_catAddBtn->setEnabled(m_view != nullptr && m_catSelectedItem != nullptr);
 
     refreshAnalytics();
     refreshScanTab();
-    refreshCatalogTab();
+}
+
+void CockpitInspectorWidget::scheduleRefreshAnalytics()
+{
+    if (m_analyticsPending)
+        return;
+    m_analyticsPending = true;
+    QTimer::singleShot(0, this, [this]() {
+        m_analyticsPending = false;
+        refreshAnalytics();
+    });
 }
 
 void CockpitInspectorWidget::setCurrentTab(Tab tab)
@@ -1373,12 +1799,27 @@ CockpitInspectorWidget::Tab CockpitInspectorWidget::currentTab() const
     return static_cast<Tab>(m_stack->currentIndex());
 }
 
+void CockpitInspectorWidget::setScanSource(ScanSource source)
+{
+    const int idx = static_cast<int>(source);
+    m_scanSourceStack->setCurrentIndex(idx);
+    if (auto *b = m_scanSourceGroup->button(idx))
+        b->setChecked(true);
+    if (source == SourcePhone)
+        updatePhonePanel();
+}
+
+CockpitInspectorWidget::ScanSource CockpitInspectorWidget::scanSource() const
+{
+    return static_cast<ScanSource>(m_scanSourceStack->currentIndex());
+}
+
 void CockpitInspectorWidget::refreshAnalytics()
 {
     const QString activeDrawer = m_view ? m_view->activeDrawer() : QString();
     const QString ccode = m_model ? m_model->currencyCode() : u"USD"_qs;
     const auto stats = CockpitAnalytics::compute(m_model, activeDrawer);
-    const auto p = paletteFor(this);
+    const auto p = currentPalette();
 
     m_kpiLotsVal->setText(QString::number(stats.totalLots));
     m_kpiPiecesVal->setText(QString::number(stats.totalPieces));
@@ -1391,7 +1832,6 @@ void CockpitInspectorWidget::refreshAnalytics()
     else
         m_kpiValueSub->setText(tr("Empty file"));
 
-    // Pieces per Drawer bars
     clearLayout(m_drawerBarsLayout);
     int maxPieces = 1;
     for (const auto &ds : stats.drawers)
@@ -1412,10 +1852,7 @@ void CockpitInspectorWidget::refreshAnalytics()
             auto *topRow = new QHBoxLayout();
             topRow->setContentsMargins(0, 0, 0, 0);
             auto *nameLbl = new QLabel(isActive ? tr("%1  ●").arg(ds.label) : ds.label, rowW);
-            nameLbl->setObjectName(u"CockpitBodySmall"_qs);
-            QFont f = nameLbl->font();
-            f.setBold(true);
-            nameLbl->setFont(f);
+            nameLbl->setObjectName(u"CockpitBodyBold"_qs);
 
             const QString metaStr = (ds.value > 0.0)
                     ? tr("%1 pcs · %2 lots · %3")
@@ -1434,7 +1871,7 @@ void CockpitInspectorWidget::refreshAnalytics()
             bar->setProperty("cockpitBar", true);
             bar->setProperty("gold", isActive);
             bar->setTextVisible(false);
-            bar->setFixedHeight(8);
+            bar->setFixedHeight(7);
             bar->setRange(0, maxPieces);
             bar->setValue(ds.pieces);
 
@@ -1444,7 +1881,6 @@ void CockpitInspectorWidget::refreshAnalytics()
         }
     }
 
-    // Split Across Drawers Check
     clearLayout(m_splitListLayout);
     if (stats.splitLots.isEmpty()) {
         m_splitHeaderLabel->setText(tr("SPLIT ACROSS DRAWERS CHECK"));
@@ -1461,8 +1897,7 @@ void CockpitInspectorWidget::refreshAnalytics()
             const QString colorName = w.color ? w.color->name() : tr("N/A");
             auto *itemLbl = new QLabel(
                 tr("<b>%1</b> · %2<br><span style='font-size:10px;'>Drawers: %3 (%4 pcs)</span>")
-                    .arg(QString::fromLatin1(w.item->id()), colorName,
-                         w.drawers.join(u", "_qs))
+                    .arg(QString::fromLatin1(w.item->id()), colorName, w.drawers.join(u", "_qs))
                     .arg(w.totalPieces),
                 m_splitListHost);
             itemLbl->setWordWrap(true);
@@ -1473,13 +1908,15 @@ void CockpitInspectorWidget::refreshAnalytics()
     }
 }
 
-void CockpitInspectorWidget::refreshScanTab()
+void CockpitInspectorWidget::updatePhonePanel()
 {
-    const auto p = paletteFor(this);
+    const auto p = currentPalette();
 #if defined(BS_HAS_PHONE_CAMERA)
     const bool running = m_quickAddBar && m_quickAddBar->isPhoneCameraRunning();
     const bool connected = m_quickAddBar && m_quickAddBar->isPhoneConnected();
     const QString status = m_quickAddBar ? m_quickAddBar->phoneStatusText() : QString();
+    const QString url = m_quickAddBar ? m_quickAddBar->phoneSessionUrl() : QString();
+
     if (connected) {
         m_phoneStatusBadge->setText(tr("● Phone Connected"));
         m_phoneStatusBadge->setStyleSheet(
@@ -1492,13 +1929,38 @@ void CockpitInspectorWidget::refreshScanTab()
         m_phoneStatusBadge->setText(tr("Phone Disconnected"));
         m_phoneStatusBadge->setStyleSheet(QString());
     }
+
     if (!status.isEmpty())
         m_phoneStatusDetail->setText(status);
-#endif
 
+    const bool showQr = running && m_phoneQrExpanded && !url.isEmpty();
+    if (showQr) {
+        const QImage qr = Scanner::qrCodeImage(url, 148);
+        if (!qr.isNull())
+            m_phoneQrLabel->setPixmap(QPixmap::fromImage(qr));
+    }
+    m_phoneQrLabel->setVisible(showQr);
+    m_phoneDisconnectBtn->setVisible(running);
+    if (!running)
+        m_phoneStartToggleBtn->setText(tr("Connect Phone (QR)"));
+    else
+        m_phoneStartToggleBtn->setText(showQr ? tr("Hide QR") : tr("Show QR"));
+#else
+    Q_UNUSED(p);
+    m_phoneStatusBadge->setText(tr("Phone Camera Unavailable"));
+#endif
+}
+
+void CockpitInspectorWidget::refreshScanTab()
+{
+    updatePhonePanel();
+
+    const auto p = currentPalette();
     clearLayout(m_candidatesLayout);
+
     if (!m_quickAddBar || m_quickAddBar->lastCandidates().isEmpty()) {
-        auto *empty = new QLabel(tr("Snap a part with your phone to see ranked Brickognize matches and 1-click swap controls here."), m_candidatesHost);
+        m_compareCard->setVisible(false);
+        auto *empty = new QLabel(tr("Snap a part with your Webcam or Phone to see ranked matches with thumbnails and 1-click swap controls."), m_candidatesHost);
         empty->setObjectName(u"CockpitMutedSmall"_qs);
         empty->setWordWrap(true);
         m_candidatesLayout->addWidget(empty);
@@ -1507,9 +1969,41 @@ void CockpitInspectorWidget::refreshScanTab()
 
     const auto &cands = m_quickAddBar->lastCandidates();
     const int activeIdx = m_quickAddBar->activeCandidateIndex();
+    const QImage captured = m_quickAddBar->lastScanPhoto();
+
+    // Update side-by-side Captured Photo vs Active Variant visual preview
+    const auto &activeCand = (activeIdx >= 0 && activeIdx < cands.size())
+            ? cands.at(activeIdx)
+            : cands.constFirst();
+
+    if (activeCand.item) {
+        m_compareCard->setVisible(true);
+        if (!captured.isNull()) {
+            m_capturedPhotoLabel->setPixmap(QPixmap::fromImage(captured).scaled(88, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        } else {
+            m_capturedPhotoLabel->setPixmap(QPixmap());
+            m_capturedPhotoLabel->setText(tr("Photo"));
+        }
+        if (const QPixmap vt = partThumbnailPixmap(activeCand.item, activeCand.color, QSize(88, 64)); !vt.isNull()) {
+            m_variantThumbLabel->setPixmap(vt);
+        } else {
+            m_variantThumbLabel->setPixmap(QPixmap());
+            m_variantThumbLabel->setText(QString::fromLatin1(activeCand.item->id()));
+        }
+        const int aPct = qBound(0, qRound(activeCand.score * 100.0), 100);
+        m_variantTitleLabel->setText(QStringLiteral("#%1  %2 (%3%)")
+                                         .arg(activeIdx + 1)
+                                         .arg(QString::fromLatin1(activeCand.item->id()))
+                                         .arg(aPct));
+        m_variantSubLabel->setText(activeCand.item->name());
+    } else {
+        m_compareCard->setVisible(false);
+    }
 
     for (int i = 0; i < cands.size(); ++i) {
         const auto &c = cands.at(i);
+        if (!c.item)
+            continue;
         const int pct = qBound(0, qRound(c.score * 100.0), 100);
         const bool isActive = (i == activeIdx);
 
@@ -1518,28 +2012,46 @@ void CockpitInspectorWidget::refreshScanTab()
                                .arg(isActive ? p.activeRowBg : p.surfaceBg,
                                     isActive ? p.navy : p.border));
         auto *rl = new QVBoxLayout(row);
-        rl->setContentsMargins(9, 7, 9, 7);
-        rl->setSpacing(4);
+        rl->setContentsMargins(8, 7, 8, 7);
+        rl->setSpacing(5);
 
-        auto *top = new QHBoxLayout();
-        top->setContentsMargins(0, 0, 0, 0);
-        auto *title = new QLabel(
-            QStringLiteral("#%1  %2").arg(i + 1).arg(QString::fromLatin1(c.item->id())), row);
-        QFont tf = title->font();
-        tf.setBold(true);
-        title->setFont(tf);
-        title->setStyleSheet(QStringLiteral("border: none; background: transparent; color: %1; font-size: 12px;").arg(p.textPrimary));
+        auto *topRow = new QHBoxLayout();
+        topRow->setContentsMargins(0, 0, 0, 0);
+        topRow->setSpacing(8);
 
+        auto *thumbLbl = new QLabel(row);
+        thumbLbl->setFixedSize(46, 36);
+        thumbLbl->setAlignment(Qt::AlignCenter);
+        thumbLbl->setStyleSheet(QStringLiteral("background: %1; border: 1px solid %2; border-radius: 5px;")
+                                    .arg(p.cardBg, p.border));
+        if (const QPixmap pm = partThumbnailPixmap(c.item, c.color, QSize(42, 32)); !pm.isNull())
+            thumbLbl->setPixmap(pm);
+        else
+            thumbLbl->setText(QString::fromLatin1(c.item->id()));
+
+        auto *infoCol = new QVBoxLayout();
+        infoCol->setContentsMargins(0, 0, 0, 0);
+        infoCol->setSpacing(2);
+
+        auto *headLine = new QHBoxLayout();
+        headLine->setContentsMargins(0, 0, 0, 0);
+        auto *title = new QLabel(QStringLiteral("#%1  %2").arg(i + 1).arg(QString::fromLatin1(c.item->id())), row);
+        title->setStyleSheet(QStringLiteral("border: none; background: transparent; color: %1; font-size: 12px; font-weight: 700;").arg(p.textPrimary));
         auto *pctLbl = new QLabel(QStringLiteral("%1%").arg(pct), row);
         pctLbl->setStyleSheet(QStringLiteral("border: none; background: transparent; color: %1; font-size: 11px; font-weight: 700;").arg(p.textMuted));
-
-        top->addWidget(title);
-        top->addStretch(1);
-        top->addWidget(pctLbl);
+        headLine->addWidget(title);
+        headLine->addStretch(1);
+        headLine->addWidget(pctLbl);
 
         auto *nameLbl = new QLabel(c.item->name(), row);
         nameLbl->setWordWrap(true);
         nameLbl->setStyleSheet(QStringLiteral("border: none; background: transparent; color: %1; font-size: 11px;").arg(p.textMuted));
+
+        infoCol->addLayout(headLine);
+        infoCol->addWidget(nameLbl);
+
+        topRow->addWidget(thumbLbl, 0);
+        topRow->addLayout(infoCol, 1);
 
         auto *bar = new QProgressBar(row);
         bar->setProperty("cockpitBar", true);
@@ -1549,13 +2061,13 @@ void CockpitInspectorWidget::refreshScanTab()
         bar->setRange(0, 100);
         bar->setValue(pct);
 
-        rl->addLayout(top);
-        rl->addWidget(nameLbl);
+        rl->addLayout(topRow);
         rl->addWidget(bar);
 
         if (isActive) {
             auto *actLbl = new QLabel(tr("● Active Match"), row);
-            actLbl->setStyleSheet(QStringLiteral("border: none; background: transparent; color: %1; font-size: 10px; font-weight: 700;").arg(p.navy));
+            actLbl->setStyleSheet(QStringLiteral("border: none; background: transparent; color: %1; font-size: 10px; font-weight: 700;")
+                                      .arg(p.dark ? p.gold : p.navy));
             rl->addWidget(actLbl);
         } else {
             auto *swapBtn = new QPushButton(tr("Swap In-Place"), row);
@@ -1572,57 +2084,478 @@ void CockpitInspectorWidget::refreshScanTab()
     }
 }
 
-void CockpitInspectorWidget::refreshCatalogTab()
+void CockpitInspectorWidget::loadPhotoFromDisk()
 {
-    const BrickLink::Lot *lot = nullptr;
-    if (m_view && !m_view->selectedLots().isEmpty())
-        lot = m_view->selectedLots().constFirst();
-    else if (m_model && !m_model->lots().isEmpty())
-        lot = m_model->lots().constFirst();
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Open Part or Mat Photo"), QString(),
+        tr("Images (*.png *.jpg *.jpeg *.webp *.bmp)"));
+    if (path.isEmpty())
+        return;
 
-    if (!lot || !lot->item()) {
-        m_catImageLabel->clear();
-        m_catItemIdLabel->setText(tr("No lot selected"));
-        m_catItemNameLabel->setText(tr("Select any row in your inventory list to inspect its BrickLink catalog info and cached Price Guide."));
-        m_catColorLabel->clear();
-        m_catMetaLabel->clear();
-        m_catPriceGuideLabel->clear();
+    QImage img(path);
+    if (img.isNull())
+        return;
+
+    if (scanSource() == SourceMultiPart) {
+        processMultiPartImage(img);
+    } else if (Scanner::core()) {
+        const uint sid = Scanner::core()->scanDetailed(img, nullptr, true);
+        if (sid) {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+            m_singleWebcamScans.insert(sid, img);
+#endif
+        }
+    }
+}
+
+int CockpitInspectorWidget::processMultiPartImage(const QImage &image)
+{
+    if (image.isNull())
+        return 0;
+
+    m_mpSourcePhoto = image;
+    m_mpParts.clear();
+
+    const auto seg = Scanner::MultiPartSegmenter::segment(image);
+    const auto crops = Scanner::MultiPartSegmenter::cropParts(image, seg.parts);
+
+    for (int i = 0; i < seg.parts.size() && i < crops.size(); ++i) {
+        MultiPartEntry entry;
+        entry.box = seg.parts.at(i).boundingBox;
+        entry.crop = crops.at(i);
+        if (Scanner::core())
+            entry.scanId = Scanner::core()->scanDetailed(entry.crop, nullptr, true);
+        m_mpParts.append(entry);
+    }
+
+    m_mpStatusLabel->setText(m_mpParts.isEmpty()
+        ? tr("No separated parts detected on mat. Spread parts slightly apart on a clean mat.")
+        : tr("Detected %1 part(s) — identifying...").arg(m_mpParts.size()));
+
+    updateMultiPartPreview();
+    rebuildMultiPartCards();
+    return static_cast<int>(m_mpParts.size());
+}
+
+void CockpitInspectorWidget::updateMultiPartPreview()
+{
+    if (m_mpSourcePhoto.isNull())
+        return;
+
+    QImage annotated = m_mpSourcePhoto.convertToFormat(QImage::Format_ARGB32);
+    QPainter painter(&annotated);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const int penW = std::max(2, std::min(annotated.width(), annotated.height()) / 180);
+
+    for (int i = 0; i < m_mpParts.size(); ++i) {
+        const auto &e = m_mpParts.at(i);
+        const QColor col = e.autoAdded ? QColor(u"#22c55e"_qs) : QColor(u"#eeac28"_qs);
+        painter.setPen(QPen(col, penW));
+        painter.drawRect(e.box);
+    }
+    painter.end();
+
+    m_mpPreviewLabel->setPixmap(QPixmap::fromImage(annotated).scaled(280, 145, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+}
+
+void CockpitInspectorWidget::rebuildMultiPartCards()
+{
+    clearLayout(m_mpCardsLayout);
+    const auto p = currentPalette();
+
+    int autoCount = 0;
+    int reviewCount = 0;
+
+    for (int i = 0; i < m_mpParts.size(); ++i) {
+        const auto &e = m_mpParts.at(i);
+        if (e.autoAdded) {
+            ++autoCount;
+            continue;
+        }
+        if (e.handled || !e.item)
+            continue;
+        ++reviewCount;
+
+        auto *card = new QFrame(m_mpCardsHost);
+        card->setStyleSheet(QStringLiteral("background: %1; border: 1px solid %2; border-radius: 7px;")
+                                .arg(p.surfaceBg, p.border));
+        auto *cl = new QHBoxLayout(card);
+        cl->setContentsMargins(6, 5, 6, 5);
+        cl->setSpacing(6);
+
+        auto *thumb = new QLabel(card);
+        thumb->setFixedSize(36, 28);
+        thumb->setAlignment(Qt::AlignCenter);
+        if (const QPixmap pm = partThumbnailPixmap(e.item, e.color, QSize(34, 26)); !pm.isNull())
+            thumb->setPixmap(pm);
+        else if (!e.crop.isNull())
+            thumb->setPixmap(QPixmap::fromImage(e.crop).scaled(34, 26, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+
+        const int pct = qBound(0, qRound(e.score * 100.0), 100);
+        auto *lbl = new QLabel(QStringLiteral("<b>%1</b> (%2%)<br>%3")
+                                   .arg(QString::fromLatin1(e.item->id()))
+                                   .arg(pct)
+                                   .arg(e.item->name()), card);
+        lbl->setWordWrap(true);
+        lbl->setStyleSheet(QStringLiteral("border: none; background: transparent; color: %1; font-size: 11px;").arg(p.textPrimary));
+
+        auto *addBtn = new QToolButton(card);
+        addBtn->setText(tr("Add"));
+        addBtn->setCursor(Qt::PointingHandCursor);
+        addBtn->setObjectName(u"CockpitSmallBtn"_qs);
+        connect(addBtn, &QToolButton::clicked, this, [this, i]() {
+            if (i < 0 || i >= m_mpParts.size() || !m_view || !m_view->model())
+                return;
+            auto &entry = m_mpParts[i];
+            if (entry.item && !entry.handled) {
+                auto *lot = new BrickLink::Lot(entry.item, entry.color ? entry.color : BrickLink::core()->color(0));
+                lot->setQuantity(1);
+                lot->setCondition(BrickLink::Condition::Used);
+                m_view->addLotWithDrawer(lot, true);
+                if (auto *added = m_view->lastAddedLot(); added && !entry.candidates.isEmpty())
+                    m_view->setLotScanCandidates(added, entry.candidates, entry.crop);
+                entry.handled = true;
+                entry.autoAdded = true;
+                QTimer::singleShot(0, this, &CockpitInspectorWidget::rebuildMultiPartCards);
+                updateMultiPartPreview();
+            }
+        });
+
+        auto *skipBtn = new QToolButton(card);
+        skipBtn->setText(u"×"_qs);
+        skipBtn->setCursor(Qt::PointingHandCursor);
+        skipBtn->setObjectName(u"CockpitSmallBtn"_qs);
+        connect(skipBtn, &QToolButton::clicked, this, [this, i]() {
+            if (i >= 0 && i < m_mpParts.size()) {
+                m_mpParts[i].handled = true;
+                QTimer::singleShot(0, this, &CockpitInspectorWidget::rebuildMultiPartCards);
+            }
+        });
+
+        cl->addWidget(thumb);
+        cl->addWidget(lbl, 1);
+        cl->addWidget(addBtn);
+        cl->addWidget(skipBtn);
+        m_mpCardsLayout->addWidget(card);
+    }
+
+    if (!m_mpParts.isEmpty()) {
+        m_mpStatusLabel->setText(tr("%1 detected · %2 auto-added (>=80%) · %3 to review")
+                                     .arg(m_mpParts.size())
+                                     .arg(autoCount)
+                                     .arg(reviewCount));
+    }
+}
+
+void CockpitInspectorWidget::onDetailedScanFinished(uint scanId, const Scanner::Core::DetailedScanResult &result)
+{
+#if defined(BS_HAS_QT_MULTIMEDIA)
+    if (m_singleWebcamScans.contains(scanId)) {
+        const QImage photo = m_singleWebcamScans.take(scanId);
+        if (!m_quickAddBar)
+            return;
+        QVector<QuickAddBar::ScanCandidate> cands;
+        const BrickLink::Color *color = (!result.colors.isEmpty()) ? result.colors.constFirst().color : nullptr;
+        const int maxC = std::min(5, static_cast<int>(result.items.size()));
+        for (int i = 0; i < maxC; ++i) {
+            if (result.items.at(i).item)
+                cands.append(QuickAddBar::ScanCandidate { result.items.at(i).item, color, result.items.at(i).score });
+        }
+        m_quickAddBar->applyScannedCandidates(cands, photo);
+        if (m_webcamStatusLabel) {
+            m_webcamStatusLabel->setText(cands.isEmpty()
+                ? tr("No match found — try repositioning the part.")
+                : tr("Matched %1 (%2%)").arg(QString::fromLatin1(cands.first().item->id()))
+                                        .arg(qBound(0, qRound(cands.first().score * 100.0), 100)));
+        }
+        return;
+    }
+#endif
+
+    for (auto &entry : m_mpParts) {
+        if (entry.scanId != scanId)
+            continue;
+        entry.scanId = 0;
+        if (!result.items.isEmpty() && result.items.constFirst().item) {
+            entry.item = result.items.constFirst().item;
+            entry.score = result.items.constFirst().score;
+            entry.color = (!result.colors.isEmpty() && result.colors.constFirst().color)
+                    ? result.colors.constFirst().color
+                    : BrickLink::core()->color(0);
+            entry.candidates.clear();
+            const int maxC = std::min(5, static_cast<int>(result.items.size()));
+            for (int ci = 0; ci < maxC; ++ci) {
+                if (result.items.at(ci).item)
+                    entry.candidates.append(View::LotScanCandidate { result.items.at(ci).item, entry.color, result.items.at(ci).score });
+            }
+
+            if (entry.score >= MultiPartAutoAddThreshold && m_view && m_view->model()) {
+                auto *lot = new BrickLink::Lot(entry.item, entry.color);
+                lot->setQuantity(1);
+                lot->setCondition(BrickLink::Condition::Used);
+                m_view->addLotWithDrawer(lot, true);
+                if (auto *added = m_view->lastAddedLot(); added && !entry.candidates.isEmpty())
+                    m_view->setLotScanCandidates(added, entry.candidates, entry.crop);
+                entry.autoAdded = true;
+                entry.handled = true;
+            }
+        }
+        updateMultiPartPreview();
+        QTimer::singleShot(0, this, &CockpitInspectorWidget::rebuildMultiPartCards);
+        return;
+    }
+}
+
+void CockpitInspectorWidget::onDetailedScanFailed(uint scanId, const QString &error)
+{
+#if defined(BS_HAS_QT_MULTIMEDIA)
+    if (m_singleWebcamScans.remove(scanId)) {
+        if (m_webcamStatusLabel)
+            m_webcamStatusLabel->setText(tr("Scan error: %1").arg(error));
+        return;
+    }
+#else
+    Q_UNUSED(error);
+#endif
+    for (auto &entry : m_mpParts) {
+        if (entry.scanId == scanId) {
+            entry.scanId = 0;
+            entry.handled = true;
+            QTimer::singleShot(0, this, &CockpitInspectorWidget::rebuildMultiPartCards);
+            return;
+        }
+    }
+}
+
+#if defined(BS_HAS_QT_MULTIMEDIA)
+void CockpitInspectorWidget::refreshWebcamDevices()
+{
+    if (!m_webcamCombo)
+        return;
+    m_webcamCombo->clear();
+    const auto devices = QMediaDevices::videoInputs();
+    if (devices.isEmpty()) {
+        m_webcamCombo->addItem(tr("No webcam detected"), QByteArray());
+        m_webcamCombo->setEnabled(false);
+        if (m_webcamToggleBtn)
+            m_webcamToggleBtn->setEnabled(false);
+        if (m_webcamStatusLabel)
+            m_webcamStatusLabel->setText(tr("No camera found. Connect a USB webcam or switch to Phone."));
         return;
     }
 
-    const auto *item = lot->item();
-    const auto *color = lot->color();
-    const QString ccode = m_model ? m_model->currencyCode() : u"USD"_qs;
+    m_webcamCombo->setEnabled(true);
+    if (m_webcamToggleBtn)
+        m_webcamToggleBtn->setEnabled(true);
+    for (const auto &dev : devices)
+        m_webcamCombo->addItem(dev.description(), dev.id());
+    if (m_webcamStatusLabel)
+        m_webcamStatusLabel->setText(tr("%1 camera(s) available — click Start Camera.").arg(devices.size()));
+}
 
-    if (auto pic = BrickLink::core()->pictureCache()->picture(item, color, false); pic && pic->isValid() && !pic->image().isNull()) {
-        m_catImageLabel->setPixmap(QPixmap::fromImage(pic->image()).scaled(120, 90, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+void CockpitInspectorWidget::startWebcam()
+{
+    stopWebcam();
+    if (!m_webcamCombo || !m_captureSession)
+        return;
+    const QByteArray camId = m_webcamCombo->currentData().toByteArray();
+    if (camId.isEmpty())
+        return;
+
+    QCameraDevice chosen;
+    for (const auto &dev : QMediaDevices::videoInputs()) {
+        if (dev.id() == camId) {
+            chosen = dev;
+            break;
+        }
+    }
+    if (chosen.isNull())
+        return;
+
+    m_camera = std::make_unique<QCamera>(chosen);
+    m_captureSession->setCamera(m_camera.get());
+    m_camera->start();
+
+    if (m_webcamToggleBtn)
+        m_webcamToggleBtn->setText(tr("Stop Camera"));
+    if (m_webcamSnapSingleBtn)
+        m_webcamSnapSingleBtn->setEnabled(true);
+    if (m_webcamSnapMatBtn)
+        m_webcamSnapMatBtn->setEnabled(true);
+    if (m_webcamStatusLabel)
+        m_webcamStatusLabel->setText(tr("Camera live — snap a single part or multi-part mat."));
+}
+
+void CockpitInspectorWidget::stopWebcam()
+{
+    if (m_captureSession)
+        m_captureSession->setCamera(nullptr);
+    if (m_camera) {
+        m_camera->stop();
+        m_camera.reset();
+    }
+    if (m_webcamToggleBtn)
+        m_webcamToggleBtn->setText(tr("Start Camera"));
+    if (m_webcamSnapSingleBtn)
+        m_webcamSnapSingleBtn->setEnabled(false);
+    if (m_webcamSnapMatBtn)
+        m_webcamSnapMatBtn->setEnabled(false);
+}
+
+void CockpitInspectorWidget::captureWebcamFrame(bool multiPartMode)
+{
+    if (!m_camera || !m_imageCapture || !m_imageCapture->isReadyForCapture())
+        return;
+    m_nextCaptureIsMultiPart = multiPartMode;
+    m_imageCapture->capture();
+}
+#endif
+
+// ============================================================================
+// Built-In Catalog Implementation
+// ============================================================================
+
+void CockpitInspectorWidget::refreshCatalogTab()
+{
+    if (m_catResults.isEmpty())
+        updateCatalogResults();
+    if (m_catAddBtn)
+        m_catAddBtn->setEnabled(m_view != nullptr && m_catSelectedItem != nullptr);
+}
+
+void CockpitInspectorWidget::setCatalogSearch(const QString &query)
+{
+    if (!m_catSearchEdit)
+        return;
+    m_catSearchEdit->setText(query);
+    updateCatalogResults();
+}
+
+int CockpitInspectorWidget::catalogResultCount() const
+{
+    return m_catResultList ? m_catResultList->count() : 0;
+}
+
+void CockpitInspectorWidget::updateCatalogResults()
+{
+    if (!m_catResultList || !BrickLink::core())
+        return;
+
+    const QString query = m_catSearchEdit ? m_catSearchEdit->text().trimmed() : QString();
+    const char typeFilter = m_catTypeCombo ? static_cast<char>(m_catTypeCombo->currentData().toInt()) : 0;
+    const uint catFilter = m_catCategoryCombo ? m_catCategoryCombo->currentData().toUInt() : 0u;
+
+    m_catResults.clear();
+    m_catResultList->clear();
+
+    constexpr int MaxResults = 40;
+
+    if (!query.isEmpty()) {
+        const auto ranked = QuickAddBar::rankItems(query, 120);
+        for (const auto *it : ranked) {
+            if (!it)
+                continue;
+            if (typeFilter != 0 && it->itemTypeId() != typeFilter)
+                continue;
+            if (catFilter != 0 && (!it->category() || it->category()->id() != catFilter))
+                continue;
+            m_catResults.append(it);
+            if (m_catResults.size() >= MaxResults)
+                break;
+        }
     } else {
-        m_catImageLabel->setText(tr("(Image cached on demand)"));
+        for (const auto &it : BrickLink::core()->items()) {
+            if (typeFilter != 0 && it.itemTypeId() != typeFilter)
+                continue;
+            if (catFilter != 0 && (!it.category() || it.category()->id() != catFilter))
+                continue;
+            m_catResults.append(&it);
+            if (m_catResults.size() >= MaxResults)
+                break;
+        }
     }
 
-    m_catItemIdLabel->setText(QString::fromLatin1(item->id()));
-    m_catItemNameLabel->setText(item->name());
-    m_catColorLabel->setText(tr("Color: %1 · Drawer: %2")
-                                 .arg(color ? color->name() : tr("N/A"),
-                                      lot->remarks().trimmed().isEmpty() ? tr("(None)") : lot->remarks().trimmed()));
-
-    const QString catName = item->category() ? item->category()->name() : tr("Unknown");
-    m_catMetaLabel->setText(tr("Category: %1 · Weight: %2 g/pc")
-                                .arg(catName)
-                                .arg(QString::number(lot->weight(), 'f', 2)));
-
-    if (auto pg = BrickLink::core()->priceGuideCache()->priceGuide(item, color, false); pg && pg->isValid()) {
-        const auto cond = lot->condition();
-        const double avg6m = pg->price(BrickLink::Time::PastSix, cond, BrickLink::Price::Average);
-        const double avgCur = pg->price(BrickLink::Time::Current, cond, BrickLink::Price::Average);
-        const int qtyCur = pg->quantity(BrickLink::Time::Current, cond);
-        m_catPriceGuideLabel->setText(
-            tr("Cached Price Guide (%1):<br>6-Mo Avg: <b>%2</b> · Current Avg: <b>%3</b> (%4 avail)")
-                .arg(cond == BrickLink::Condition::New ? tr("New") : tr("Used"),
-                     formatCurrency(avg6m, ccode),
-                     formatCurrency(avgCur, ccode))
-                .arg(qtyCur));
-    } else {
-        m_catPriceGuideLabel->setText(tr("Price Guide: not cached locally yet (use Classic Price Guide or Set Price to Price Guide to fetch)."));
+    for (const auto *it : std::as_const(m_catResults)) {
+        auto *row = new QListWidgetItem(
+            QStringLiteral("%1 — %2").arg(QString::fromLatin1(it->id()), it->name()),
+            m_catResultList);
+        if (const QPixmap pm = partThumbnailPixmap(it, nullptr, QSize(44, 34)); !pm.isNull())
+            row->setIcon(QIcon(pm));
     }
+
+    if (m_catResultList->count() > 0)
+        m_catResultList->setCurrentRow(0);
+    else
+        onCatalogSelectionChanged();
+}
+
+void CockpitInspectorWidget::populateCatalogColors(const BrickLink::Item *item)
+{
+    if (!m_catColorCombo || !BrickLink::core())
+        return;
+
+    const uint prevId = m_catColorCombo->currentData().toUInt();
+    m_catColorCombo->clear();
+
+    if (!item || (item->itemType() && !item->itemType()->hasColors())) {
+        if (const auto *na = BrickLink::core()->color(0))
+            m_catColorCombo->addItem(colorSwatchIcon(na), na->name(), na->id());
+        m_catColorCombo->setEnabled(false);
+        return;
+    }
+
+    m_catColorCombo->setEnabled(true);
+    QSet<uint> seen;
+    const auto known = item->knownColors();
+    for (const auto *c : known) {
+        if (c && !seen.contains(c->id())) {
+            seen.insert(c->id());
+            m_catColorCombo->addItem(colorSwatchIcon(c), c->name(), c->id());
+        }
+    }
+    if (!seen.isEmpty())
+        m_catColorCombo->insertSeparator(m_catColorCombo->count());
+
+    for (const auto &c : BrickLink::core()->colors()) {
+        if (!seen.contains(c.id()))
+            m_catColorCombo->addItem(colorSwatchIcon(&c), c.name(), c.id());
+    }
+
+    const int prevIdx = (prevId != 0) ? m_catColorCombo->findData(prevId) : -1;
+    m_catColorCombo->setCurrentIndex(prevIdx >= 0 ? prevIdx : 0);
+}
+
+void CockpitInspectorWidget::onCatalogSelectionChanged()
+{
+    const int row = m_catResultList ? m_catResultList->currentRow() : -1;
+    m_catSelectedItem = (row >= 0 && row < m_catResults.size()) ? m_catResults.at(row) : nullptr;
+    populateCatalogColors(m_catSelectedItem);
+    if (m_catAddBtn)
+        m_catAddBtn->setEnabled(m_view != nullptr && m_catSelectedItem != nullptr);
+}
+
+bool CockpitInspectorWidget::addSelectedCatalogItem()
+{
+    if (!m_view || !m_view->model() || !m_catSelectedItem)
+        return false;
+
+    const uint colorId = m_catColorCombo ? m_catColorCombo->currentData().toUInt() : 0u;
+    const auto *col = BrickLink::core()->color(colorId);
+    auto *lot = new BrickLink::Lot(m_catSelectedItem, col);
+    lot->setQuantity(m_catQtySpin ? m_catQtySpin->value() : 1);
+    lot->setCondition(m_catCondCombo
+        ? static_cast<BrickLink::Condition>(m_catCondCombo->currentData().toInt())
+        : BrickLink::Condition::Used);
+    if (lot->itemType() && lot->itemType()->hasSubConditions())
+        lot->setSubCondition(BrickLink::SubCondition::Complete);
+
+    const bool ok = m_view->addLotWithDrawer(lot, true);
+    if (ok && m_catStatusLabel) {
+        const QString dr = m_view->activeDrawer();
+        m_catStatusLabel->setText(dr.isEmpty()
+            ? tr("✓ Added %1× %2").arg(m_catQtySpin->value()).arg(QString::fromLatin1(m_catSelectedItem->id()))
+            : tr("✓ Added %1× %2 to %3").arg(m_catQtySpin->value()).arg(QString::fromLatin1(m_catSelectedItem->id()), dr));
+        m_catStatusLabel->setVisible(true);
+    }
+    return ok;
 }

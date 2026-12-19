@@ -463,6 +463,14 @@ void ViewPane::setActive(bool b)
     }
 }
 
+void ViewPane::setCockpitMode(bool enabled)
+{
+    if (m_cockpitMode == enabled)
+        return;
+    m_cockpitMode = enabled;
+    paletteChange();
+}
+
 void ViewPane::documentCurrencyChanged(const QString &ccode)
 {
     m_currency->setText(ccode);
@@ -614,7 +622,14 @@ void ViewPane::paletteChange()
         itext = ivp.color(QPalette::Inactive, QPalette::Text);
     }
 
-    if (m_active) {
+    if (m_cockpitMode) {
+        const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+        const QColor flatBg = isDark ? QColor(u"#22272e"_qs) : QColor(u"#f0f4f8"_qs);
+        const QColor flatFg = isDark ? QColor(u"#e6edf3"_qs) : QColor(u"#0f172a"_qs);
+        bgpal.setColor(QPalette::All, QPalette::Window, flatBg);
+        fgpal.setColor(QPalette::All, QPalette::Text, flatFg);
+        fgpal.setColor(QPalette::All, QPalette::ButtonText, flatFg);
+    } else if (m_active) {
         QLinearGradient gradient(0, 0, 1, 0);
         gradient.setCoordinateMode(QGradient::ObjectMode);
         gradient.setStops({ { 0, high },

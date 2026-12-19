@@ -57,6 +57,9 @@
 #include "documentdelegate.h"
 #include "mainwindow.h"
 #include "headerview.h"
+#include <QWidgetAction>
+#include "bricklink/core.h"
+#include "bricklink/picture.h"
 #include "view.h"
 #include "view_p.h"
 
@@ -560,17 +563,28 @@ View::View(Document *document, QWidget *parent)
                     std::bind(&View::zoomFilter, this, _1, _2));
 
     auto scheduleRebuildGroups = [this]() {
+        pruneLotScanMeta();
+        autoRestoreActiveDrawerFromModel();
         if (m_groupBy != GroupBy::None)
             rebuildGroups();
         else if (m_drawerFilter.has_value())
             applyGroupRowVisibility();
     };
+    connect(m_table, &QTableView::clicked, this, [this](const QModelIndex &idx) {
+        if (!m_cockpitMode || !idx.isValid())
+            return;
+        if (idx.column() == DocumentModel::Color)
+            showQuickColorPopup(idx);
+        else if (idx.column() == DocumentModel::Picture)
+            showAlternatePartPopup(idx);
+    });
     connect(m_model, &QAbstractItemModel::rowsInserted, this, scheduleRebuildGroups);
     connect(m_model, &QAbstractItemModel::rowsRemoved, this, scheduleRebuildGroups);
     connect(m_model, &QAbstractItemModel::dataChanged, this, scheduleRebuildGroups);
     connect(m_model, &QAbstractItemModel::layoutChanged, this, scheduleRebuildGroups);
     connect(m_model, &QAbstractItemModel::modelReset, this, scheduleRebuildGroups);
 
+    autoRestoreActiveDrawerFromModel();
     updateCaption();
 
     languageChange();
@@ -592,6 +606,8 @@ void View::changeEvent(QEvent *e)
 {
     if (e->type() == QEvent::LanguageChange)
         languageChange();
+    else if (e->type() == QEvent::ApplicationPaletteChange && m_cockpitMode)
+        applyCockpitTableStyle();
     QWidget::changeEvent(e);
 }
 
@@ -861,19 +877,54 @@ QString View::suggestNextDrawer(const QString &previous)
     if (trimmed.isEmpty())
         return { };
 
+    // Case 1: digits followed by trailing single letter, e.g. a0001-1a -> a0001-1b, a0001-1z -> a0001-2a
+    static const QRegularExpression digitsPlusLetter(uR"(^(.*?)([0-9]+)([A-Za-z])$)"_qs);
+    if (const auto m = digitsPlusLetter.match(trimmed); m.hasMatch()) {
+        const QString prefix = m.captured(1);
+        const QString digits = m.captured(2);
+        const QChar ch = m.captured(3).at(0);
+        const bool isUpper = ch.isUpper();
+        const QChar base = isUpper ? QLatin1Char('A') : QLatin1Char('a');
+        const QChar last = isUpper ? QLatin1Char('Z') : QLatin1Char('z');
+
+        if (ch < last) {
+            return prefix + digits + QChar(ch.unicode() + 1);
+        }
+        bool ok = false;
+        const qint64 num = digits.toLongLong(&ok);
+        if (!ok)
+            return { };
+        return prefix
+                + QStringLiteral("%1").arg(num + 1, static_cast<int>(digits.length()), 10, QLatin1Char('0'))
+                + base;
+    }
+
+    // Case 2: trailing digits, e.g. A1-04 -> A1-05
     static const QRegularExpression trailingDigits(uR"(^(.*?)([0-9]+)$)"_qs);
-    const auto m = trailingDigits.match(trimmed);
-    if (!m.hasMatch())
-        return { };
+    if (const auto m = trailingDigits.match(trimmed); m.hasMatch()) {
+        const QString prefix = m.captured(1);
+        const QString digits = m.captured(2);
+        bool ok = false;
+        const qint64 num = digits.toLongLong(&ok);
+        if (!ok)
+            return { };
+        return prefix + QStringLiteral("%1").arg(num + 1, static_cast<int>(digits.length()), 10, QLatin1Char('0'));
+    }
 
-    const QString prefix = m.captured(1);
-    const QString digits = m.captured(2);
-    bool ok = false;
-    const qint64 num = digits.toLongLong(&ok);
-    if (!ok)
-        return { };
+    // Case 3: trailing standalone letter after a separator, e.g. Bin-a -> Bin-b
+    static const QRegularExpression trailingLetter(uR"(^(.+[-_ ])([A-Za-z])$)"_qs);
+    if (const auto m = trailingLetter.match(trimmed); m.hasMatch()) {
+        const QString prefix = m.captured(1);
+        const QChar ch = m.captured(2).at(0);
+        const bool isUpper = ch.isUpper();
+        const QChar base = isUpper ? QLatin1Char('A') : QLatin1Char('a');
+        const QChar last = isUpper ? QLatin1Char('Z') : QLatin1Char('z');
+        if (ch < last)
+            return prefix + QChar(ch.unicode() + 1);
+        return prefix + QString(2, base);
+    }
 
-    return prefix + QStringLiteral("%1").arg(num + 1, static_cast<int>(digits.length()), 10, QLatin1Char('0'));
+    return { };
 }
 
 bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
@@ -1038,6 +1089,305 @@ void View::setGroupControlBarHidden(bool hidden)
     if (m_groupListScroll)
         m_groupListScroll->setVisible(!hidden && m_groupBy != GroupBy::None);
     updateLayoutGeometry();
+}
+
+void View::autoRestoreActiveDrawerFromModel()
+{
+    if (!m_activeDrawer.isEmpty() || !m_model)
+        return;
+    const auto &lots = m_model->lots();
+    for (int i = static_cast<int>(lots.size()) - 1; i >= 0; --i) {
+        if (const auto *lot = lots.at(i)) {
+            const QString rem = lot->remarks().trimmed();
+            if (!rem.isEmpty()) {
+                setActiveDrawer(rem);
+                return;
+            }
+        }
+    }
+}
+
+void View::setCockpitMode(bool enabled)
+{
+    if (m_cockpitMode == enabled)
+        return;
+    m_cockpitMode = enabled;
+
+    if (m_header) {
+        const int colCount = std::min(m_header->count(), int(DocumentModel::FieldCount));
+        if (enabled) {
+            m_savedClassicHiddenCols.resize(colCount);
+            for (int c = 0; c < colCount; ++c)
+                m_savedClassicHiddenCols[c] = m_header->isSectionHidden(c);
+
+            static const QSet<int> cockpitCols = {
+                DocumentModel::Index,
+                DocumentModel::Picture,
+                DocumentModel::PartNo,
+                DocumentModel::Description,
+                DocumentModel::Condition,
+                DocumentModel::Color,
+                DocumentModel::Quantity,
+                DocumentModel::Remarks,
+                DocumentModel::Price,
+                DocumentModel::Total,
+            };
+            for (int c = 0; c < colCount; ++c)
+                m_header->setSectionHidden(c, !cockpitCols.contains(c));
+        } else if (!m_savedClassicHiddenCols.isEmpty()) {
+            const int restoreCount = std::min(colCount, static_cast<int>(m_savedClassicHiddenCols.size()));
+            for (int c = 0; c < restoreCount; ++c)
+                m_header->setSectionHidden(c, m_savedClassicHiddenCols.at(c));
+            m_savedClassicHiddenCols.clear();
+        }
+    }
+
+    applyCockpitTableStyle();
+    autoRestoreActiveDrawerFromModel();
+}
+
+void View::applyCockpitTableStyle()
+{
+    if (!m_table)
+        return;
+    if (!m_cockpitMode) {
+        m_table->setStyleSheet(QString());
+        return;
+    }
+
+    const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+    if (isDark) {
+        m_table->setStyleSheet(uR"(
+            QTableView {
+                background: #1b1f24;
+                alternate-background-color: #20252c;
+                color: #e6edf3;
+                gridline-color: #2d333b;
+                border: none;
+                selection-background-color: #0b5b75;
+                selection-color: #ffffff;
+            }
+            QHeaderView::section {
+                background: #22272e;
+                color: #8b949e;
+                border: none;
+                border-bottom: 1px solid #373e47;
+                border-right: 1px solid #2d333b;
+                padding: 6px 8px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+        )"_qs);
+    } else {
+        m_table->setStyleSheet(uR"(
+            QTableView {
+                background: #ffffff;
+                alternate-background-color: #f8fafc;
+                color: #0f172a;
+                gridline-color: #e2e8f0;
+                border: none;
+                selection-background-color: #033d4f;
+                selection-color: #ffffff;
+            }
+            QHeaderView::section {
+                background: #f6f8fa;
+                color: #475569;
+                border: none;
+                border-bottom: 1px solid #dce3ea;
+                border-right: 1px solid #e2e8f0;
+                padding: 6px 8px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+        )"_qs);
+    }
+}
+
+void View::showQuickColorPopup(const QModelIndex &index)
+{
+    if (!m_table || !m_model || !index.isValid())
+        return;
+    BrickLink::Lot *lot = m_model->lot(index);
+    if (!lot || !lot->item())
+        return;
+    if (lot->itemType() && !lot->itemType()->hasColors())
+        return;
+
+    auto *menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+
+    const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+    menu->setStyleSheet(isDark
+        ? u"QMenu { background: #22272e; color: #e6edf3; border: 1px solid #373e47; border-radius: 8px; padding: 4px; } "
+          "QMenu::item { padding: 5px 12px; border-radius: 4px; } "
+          "QMenu::item:selected { background: #0b5b75; color: #ffffff; }"_qs
+        : u"QMenu { background: #ffffff; color: #0f172a; border: 1px solid #dce3ea; border-radius: 8px; padding: 4px; } "
+          "QMenu::item { padding: 5px 12px; border-radius: 4px; } "
+          "QMenu::item:selected { background: #033d4f; color: #ffffff; }"_qs);
+
+    QVector<const BrickLink::Color *> paletteColors = lot->item()->knownColors();
+    if (paletteColors.isEmpty()) {
+        static const uint commonIds[] = { 11, 1, 86, 85, 5, 7, 3, 6, 88, 2, 4, 15, 19, 12 };
+        for (uint cid : commonIds) {
+            if (const auto *c = BrickLink::core()->color(cid))
+                paletteColors.append(c);
+        }
+    }
+
+    const int maxQuick = std::min(16, static_cast<int>(paletteColors.size()));
+    for (int i = 0; i < maxQuick; ++i) {
+        const auto *col = paletteColors.at(i);
+        if (!col)
+            continue;
+        QAction *act = menu->addAction(QIcon(QPixmap::fromImage(col->sampleImage(16, 16))), col->name());
+        act->setCheckable(true);
+        act->setChecked(col == lot->color());
+        connect(act, &QAction::triggered, this, [this, lot, col]() {
+            if (!m_model || !m_model->index(lot).isValid())
+                return;
+            BrickLink::Lot updated(*lot);
+            updated.setColor(col);
+            m_model->changeLot(lot, updated);
+        });
+    }
+
+    menu->addSeparator();
+    QAction *allAct = menu->addAction(tr("All Colors..."));
+    connect(allAct, &QAction::triggered, this, [this]() {
+        if (m_table)
+            m_table->editCurrentItem(DocumentModel::Color);
+    });
+
+    const QPoint pos = m_table->viewport()->mapToGlobal(m_table->visualRect(index).bottomLeft());
+    menu->popup(pos);
+}
+
+void View::setLotScanCandidates(const BrickLink::Lot *lot,
+                                const QVector<LotScanCandidate> &candidates,
+                                const QImage &capturedPhoto)
+{
+    if (!lot || candidates.isEmpty())
+        return;
+    LotScanMeta meta;
+    meta.candidates = candidates;
+    meta.capturedPhoto = capturedPhoto;
+    m_lotScanMeta.insert(lot, meta);
+}
+
+bool View::hasLotScanCandidates(const BrickLink::Lot *lot) const
+{
+    return lot && m_lotScanMeta.contains(lot) && !m_lotScanMeta.value(lot).candidates.isEmpty();
+}
+
+void View::pruneLotScanMeta()
+{
+    if (m_lotScanMeta.isEmpty() || !m_model)
+        return;
+    const auto &lots = m_model->lots();
+    QSet<const BrickLink::Lot *> live(lots.cbegin(), lots.cend());
+    for (auto it = m_lotScanMeta.begin(); it != m_lotScanMeta.end(); ) {
+        if (!live.contains(it.key()))
+            it = m_lotScanMeta.erase(it);
+        else
+            ++it;
+    }
+}
+
+bool View::swapLotToCandidate(BrickLink::Lot *lot, int candidateIndex)
+{
+    if (!lot || !m_model || !m_model->index(lot).isValid())
+        return false;
+    const auto it = m_lotScanMeta.constFind(lot);
+    if (it == m_lotScanMeta.cend())
+        return false;
+    const auto &cands = it.value().candidates;
+    if (candidateIndex < 0 || candidateIndex >= cands.size())
+        return false;
+    const auto &cand = cands.at(candidateIndex);
+    if (!cand.item)
+        return false;
+
+    BrickLink::Lot updated(*lot);
+    updated.setItem(cand.item);
+    const bool hasColors = cand.item->itemType() && cand.item->itemType()->hasColors();
+    if (!hasColors)
+        updated.setColor(BrickLink::core()->color(0));
+    else if (cand.color && cand.color->id() != 0)
+        updated.setColor(cand.color);
+    // Preserve active drawer (Remarks), Qty, Condition, and Price in-place (undoable!)
+    m_model->changeLot(lot, updated);
+    return true;
+}
+
+void View::showAlternatePartPopup(const QModelIndex &index)
+{
+    if (!m_table || !m_model || !index.isValid())
+        return;
+    BrickLink::Lot *lot = m_model->lot(index);
+    if (!hasLotScanCandidates(lot))
+        return;
+
+    const auto meta = m_lotScanMeta.value(lot);
+    auto *menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+
+    const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+    menu->setStyleSheet(isDark
+        ? u"QMenu { background: #22272e; color: #e6edf3; border: 1px solid #373e47; border-radius: 8px; padding: 6px; } "
+          "QMenu::item { padding: 6px 12px; border-radius: 5px; } "
+          "QMenu::item:selected { background: #0b5b75; color: #ffffff; }"_qs
+        : u"QMenu { background: #ffffff; color: #0f172a; border: 1px solid #dce3ea; border-radius: 8px; padding: 6px; } "
+          "QMenu::item { padding: 6px 12px; border-radius: 5px; } "
+          "QMenu::item:selected { background: #033d4f; color: #ffffff; }"_qs);
+
+    // Header showing captured photo (if available) + caption
+    auto *headerWidget = new QWidget(menu);
+    auto *hl = new QHBoxLayout(headerWidget);
+    hl->setContentsMargins(8, 4, 8, 6);
+    hl->setSpacing(8);
+    if (!meta.capturedPhoto.isNull()) {
+        auto *photoLbl = new QLabel(headerWidget);
+        photoLbl->setPixmap(QPixmap::fromImage(meta.capturedPhoto).scaled(56, 42, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        photoLbl->setStyleSheet(u"border: 1px solid #EEAC28; border-radius: 4px;"_qs);
+        hl->addWidget(photoLbl, 0);
+    }
+    auto *capLbl = new QLabel(tr("<b>Alternate Scan Matches</b><br><span style='font-size:10px;'>Click to swap this lot in-place</span>"), headerWidget);
+    hl->addWidget(capLbl, 1);
+
+    auto *headerAction = new QWidgetAction(menu);
+    headerAction->setDefaultWidget(headerWidget);
+    menu->addAction(headerAction);
+    menu->addSeparator();
+
+    const int count = std::min(5, static_cast<int>(meta.candidates.size()));
+    for (int i = 0; i < count; ++i) {
+        const auto &c = meta.candidates.at(i);
+        if (!c.item)
+            continue;
+        const int pct = qBound(0, qRound(c.score * 100.0), 100);
+        const QString text = QStringLiteral("#%1  %2 (%3%) — %4")
+                                 .arg(i + 1)
+                                 .arg(QString::fromLatin1(c.item->id()))
+                                 .arg(pct)
+                                 .arg(c.item->name());
+        QIcon ic;
+        if (BrickLink::core() && BrickLink::core()->pictureCache()) {
+            const BrickLink::Color *col = c.color ? c.color : lot->color();
+            if (auto pic = BrickLink::core()->pictureCache()->picture(c.item, col, false);
+                pic && pic->isValid() && !pic->image().isNull()) {
+                ic = QIcon(QPixmap::fromImage(pic->image()).scaled(36, 28, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            }
+        }
+        QAction *act = menu->addAction(ic, text);
+        act->setCheckable(true);
+        act->setChecked(c.item == lot->item());
+        connect(act, &QAction::triggered, this, [this, lot, i]() {
+            swapLotToCandidate(lot, i);
+        });
+    }
+
+    const QPoint pos = m_table->viewport()->mapToGlobal(m_table->visualRect(index).bottomRight());
+    menu->popup(pos);
 }
 
 void View::updateLayoutGeometry()

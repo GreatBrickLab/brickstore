@@ -8,6 +8,7 @@
 
 #include <QWidget>
 #include <QHash>
+#include <QImage>
 #include <QSet>
 #include <QStringList>
 #include <QTimer>
@@ -78,6 +79,27 @@ public:
     void setGroupControlBarHidden(bool hidden);
     bool isGroupControlBarHidden() const { return m_groupControlBarHidden; }
 
+    // Modernized Cockpit table presentation & single-click pickers
+    struct LotScanCandidate {
+        const BrickLink::Item *item = nullptr;
+        const BrickLink::Color *color = nullptr;
+        double score = 0.0;
+    };
+    struct LotScanMeta {
+        QVector<LotScanCandidate> candidates;
+        QImage capturedPhoto;
+    };
+
+    void setCockpitMode(bool enabled);
+    bool isCockpitMode() const { return m_cockpitMode; }
+    void autoRestoreActiveDrawerFromModel();
+
+    void setLotScanCandidates(const BrickLink::Lot *lot,
+                              const QVector<LotScanCandidate> &candidates,
+                              const QImage &capturedPhoto = QImage());
+    bool hasLotScanCandidates(const BrickLink::Lot *lot) const;
+    bool swapLotToCandidate(BrickLink::Lot *lot, int candidateIndex);
+
     // Per-file collapsible column grouping
     enum class GroupBy {
         None = 0,
@@ -124,6 +146,10 @@ private:
     void repositionBlockOverlay();
     void setupGroupingUi();
     void updateLayoutGeometry();
+    void applyCockpitTableStyle();
+    void showQuickColorPopup(const QModelIndex &index);
+    void showAlternatePartPopup(const QModelIndex &index);
+    void pruneLotScanMeta();
     void rebuildGroups();
     void applyGroupRowVisibility();
     QString groupKeyForLot(const BrickLink::Lot *lot) const;
@@ -160,6 +186,9 @@ private:
     QString              m_activeDrawer;
     std::optional<QString> m_drawerFilter;
     bool                 m_groupControlBarHidden = false;
+    bool                 m_cockpitMode = false;
+    QVector<bool>        m_savedClassicHiddenCols;
+    QHash<const BrickLink::Lot *, LotScanMeta> m_lotScanMeta;
     BrickLink::Lot *     m_lastAddedLot = nullptr;
     GroupBy              m_groupBy = GroupBy::None;
     QSet<QString>        m_collapsedGroups;

@@ -66,7 +66,8 @@ public:
     bool isAutoAddOnScan() const { return m_autoAddOnScan; }
     void setAutoAddOnScan(bool enabled);
 
-    void applyScannedCandidates(const QVector<ScanCandidate> &candidates);
+    void applyScannedCandidates(const QVector<ScanCandidate> &candidates, const QImage &photo = QImage());
+    QImage lastScanPhoto() const { return m_lastScanPhoto; }
     bool swapLastAddedToCandidate(int index);
     bool cycleNextMatch();
     void clearScanCandidates();
@@ -86,8 +87,11 @@ public:
     void showScanMessage(const QString &text, bool error = false);
 #if defined(BS_HAS_PHONE_CAMERA)
     void showPhoneCamera();
+    bool startPhoneCameraServer();
+    void stopPhoneCamera();
     bool isPhoneCameraRunning() const;
     bool isPhoneConnected() const { return m_phoneConnected; }
+    QString phoneSessionUrl() const;
     QString phoneStatusText() const { return m_phoneStatus; }
     bool phoneStatusIsError() const { return m_phoneStatusError; }
 #endif
@@ -110,6 +114,7 @@ signals:
     void autoAddOnScanChanged(bool enabled);
     void scanCandidatesChanged();
     void phoneCameraStateChanged(bool running, bool connected, const QString &status, bool error);
+    void phonePhotoReceived(const QImage &image);
 
 protected:
     void changeEvent(QEvent *e) override;
@@ -128,7 +133,6 @@ private:
 #if defined(BS_HAS_PHONE_CAMERA)
     void scanPhoneImage(const QImage &image);
     void setPhoneStatus(const QString &text, bool error = false);
-    void stopPhoneCamera();
 #endif
     const BrickLink::Item *resolveCurrentInput();
 
@@ -161,8 +165,11 @@ private:
     bool m_compactCockpitMode = false;
     bool m_autoAddOnScan = false;
     QVector<ScanCandidate> m_lastCandidates;
+    QImage m_lastScanPhoto;
     int m_activeCandidateIndex = -1;
     BrickLink::Lot *m_lastAutoAddedLot = nullptr;
+    QHash<uint, QImage> m_phoneScanImages;
+    QVector<QMetaObject::Connection> m_modelConns;
 
 #if defined(BS_HAS_PHONE_CAMERA)
     Scanner::PhoneCameraServer *m_phoneCamera = nullptr;

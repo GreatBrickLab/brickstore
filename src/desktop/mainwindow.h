@@ -85,6 +85,7 @@ public:
 
     void setSortingCockpitMode(bool enabled);
     bool isSortingCockpitMode() const { return m_sortingCockpitMode; }
+    void clampToAvailableScreenGeometry();
     DrawerRailWidget *drawerRail() const { return m_drawerRail; }
     CockpitTopBar *cockpitTopBar() const { return m_cockpitTopBar; }
     CockpitInspectorWidget *cockpitInspector() const { return m_cockpitInspector; }

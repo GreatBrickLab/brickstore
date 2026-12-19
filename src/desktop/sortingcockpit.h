@@ -3,23 +3,43 @@
 
 #pragma once
 
+#include <memory>
+
 #include <QFrame>
+#include <QHash>
+#include <QImage>
 #include <QPointer>
+#include <QRect>
 #include <QString>
 #include <QStringList>
 #include <QVector>
 #include <QWidget>
 
 #include "bricklink/global.h"
+#include "scanner/core.h"
+#include "desktop/view.h"
 
 QT_FORWARD_DECLARE_CLASS(QButtonGroup)
+QT_FORWARD_DECLARE_CLASS(QComboBox)
 QT_FORWARD_DECLARE_CLASS(QHBoxLayout)
 QT_FORWARD_DECLARE_CLASS(QLabel)
+QT_FORWARD_DECLARE_CLASS(QLineEdit)
+QT_FORWARD_DECLARE_CLASS(QListWidget)
 QT_FORWARD_DECLARE_CLASS(QPushButton)
 QT_FORWARD_DECLARE_CLASS(QScrollArea)
+QT_FORWARD_DECLARE_CLASS(QSpinBox)
 QT_FORWARD_DECLARE_CLASS(QStackedWidget)
+QT_FORWARD_DECLARE_CLASS(QTimer)
 QT_FORWARD_DECLARE_CLASS(QToolButton)
 QT_FORWARD_DECLARE_CLASS(QVBoxLayout)
+
+#if defined(BS_HAS_QT_MULTIMEDIA)
+QT_FORWARD_DECLARE_CLASS(QCamera)
+QT_FORWARD_DECLARE_CLASS(QImageCapture)
+QT_FORWARD_DECLARE_CLASS(QMediaCaptureSession)
+QT_FORWARD_DECLARE_CLASS(QMediaDevices)
+QT_FORWARD_DECLARE_CLASS(QVideoWidget)
+#endif
 
 class DocumentModel;
 class QuickAddBar;
@@ -65,6 +85,8 @@ public:
 
     void attach(View *view);
     void refresh();
+    void scheduleRefresh();
+    void applyTheme();
 
     QPushButton *newDrawerButton() const { return m_newDrawerBtn; }
 
@@ -75,12 +97,14 @@ protected:
     void changeEvent(QEvent *e) override;
 
 private:
-    void applyTheme();
     void disconnectModel();
 
     QPointer<View> m_view;
     QPointer<DocumentModel> m_model;
     QVector<QMetaObject::Connection> m_modelConns;
+    bool m_refreshPending = false;
+    bool m_applyingTheme = false;
+    int m_lastThemeDark = -1;
 
     QFrame *m_activeCard = nullptr;
     QLabel *m_activeDrawerPill = nullptr;
@@ -100,14 +124,14 @@ public:
 
     void attach(View *view, QuickAddBar *quickAddBar);
     void refreshSummary();
-    void refreshCandidates();
+    void scheduleRefreshSummary();
+    void applyTheme();
     void setInspectorOpen(bool open);
 
     QToolButton *autoAddButton() const { return m_autoAddBtn; }
     QPushButton *phoneScanButton() const { return m_phoneScanBtn; }
     QToolButton *inspectorButton() const { return m_inspectorBtn; }
     QToolButton *classicViewButton() const { return m_classicViewBtn; }
-    QFrame *runnerUpStrip() const { return m_runnerUpStrip; }
 
 signals:
     void phoneScanRequested();
@@ -119,13 +143,15 @@ protected:
     void changeEvent(QEvent *e) override;
 
 private:
-    void applyTheme();
     void disconnectModel();
 
     QPointer<View> m_view;
     QPointer<DocumentModel> m_model;
     QPointer<QuickAddBar> m_quickAddBar;
     QVector<QMetaObject::Connection> m_modelConns;
+    bool m_summaryPending = false;
+    bool m_applyingTheme = false;
+    int m_lastThemeDark = -1;
 
     QFrame *m_headerBar = nullptr;
     QLabel *m_brandBadge = nullptr;
@@ -136,12 +162,7 @@ private:
     QToolButton *m_inspectorBtn = nullptr;
     QToolButton *m_classicViewBtn = nullptr;
 
-    QFrame *m_runnerUpStrip = nullptr;
-    QLabel *m_runnerUpPrefix = nullptr;
-    QWidget *m_pillsContainer = nullptr;
-    QHBoxLayout *m_pillsLayout = nullptr;
-    QToolButton *m_undoBtn = nullptr;
-    QToolButton *m_dismissBtn = nullptr;
+
 };
 
 class CockpitInspectorWidget : public QFrame
@@ -154,35 +175,87 @@ public:
         TabCatalog = 2,
     };
 
+    enum ScanSource {
+        SourceWebcam = 0,
+        SourcePhone = 1,
+        SourceMultiPart = 2,
+    };
+
     explicit CockpitInspectorWidget(QWidget *parent = nullptr);
+    ~CockpitInspectorWidget() override;
 
     void attach(View *view, QuickAddBar *quickAddBar);
     void setCurrentTab(Tab tab);
     Tab currentTab() const;
+    void setScanSource(ScanSource source);
+    ScanSource scanSource() const;
 
     void refreshAnalytics();
+    void scheduleRefreshAnalytics();
     void refreshScanTab();
     void refreshCatalogTab();
+    void applyTheme();
+
+    // Built-in Catalog helpers (also used in tests)
+    void setCatalogSearch(const QString &query);
+    bool addSelectedCatalogItem();
+    int catalogResultCount() const;
+
+    // Built-in Multi-Part Mat helper (also used in tests)
+    int processMultiPartImage(const QImage &image);
+    int multiPartDetectedCount() const { return static_cast<int>(m_mpParts.size()); }
 
 signals:
     void connectPhoneRequested();
-    void openMultiPartScanRequested();
-    void openFullCatalogRequested();
+    void openClassicCatalogRequested();
 
 protected:
     void changeEvent(QEvent *e) override;
 
 private:
-    void applyTheme();
+    struct MultiPartEntry {
+        QRect box;
+        QImage crop;
+        uint scanId = 0;
+        const BrickLink::Item *item = nullptr;
+        const BrickLink::Color *color = nullptr;
+        double score = 0.0;
+        QVector<View::LotScanCandidate> candidates;
+        bool autoAdded = false;
+        bool handled = false;
+    };
+
     void disconnectModel();
     QWidget *buildAnalyticsPage();
     QWidget *buildScanPage();
     QWidget *buildCatalogPage();
 
+    // Catalog internals
+    void updateCatalogResults();
+    void populateCatalogColors(const BrickLink::Item *item);
+    void onCatalogSelectionChanged();
+
+    // Scan / Webcam / Phone / Multi-Part internals
+    void updatePhonePanel();
+    void loadPhotoFromDisk();
+    void updateMultiPartPreview();
+    void rebuildMultiPartCards();
+    void onDetailedScanFinished(uint scanId, const Scanner::Core::DetailedScanResult &result);
+    void onDetailedScanFailed(uint scanId, const QString &error);
+#if defined(BS_HAS_QT_MULTIMEDIA)
+    void refreshWebcamDevices();
+    void startWebcam();
+    void stopWebcam();
+    void captureWebcamFrame(bool multiPartMode);
+#endif
+
     QPointer<View> m_view;
     QPointer<DocumentModel> m_model;
     QPointer<QuickAddBar> m_quickAddBar;
     QVector<QMetaObject::Connection> m_modelConns;
+    bool m_analyticsPending = false;
+    bool m_applyingTheme = false;
+    int m_lastThemeDark = -1;
 
     QFrame *m_tabHeader = nullptr;
     QButtonGroup *m_tabGroup = nullptr;
@@ -204,19 +277,66 @@ private:
     QWidget *m_splitListHost = nullptr;
 
     // Scan tab widgets
+    QButtonGroup *m_scanSourceGroup = nullptr;
+    QToolButton *m_srcWebcamBtn = nullptr;
+    QToolButton *m_srcPhoneBtn = nullptr;
+    QToolButton *m_srcMultiPartBtn = nullptr;
+    QToolButton *m_loadPhotoBtn = nullptr;
+    QStackedWidget *m_scanSourceStack = nullptr;
+
+    // Scan -> Webcam
+    QComboBox *m_webcamCombo = nullptr;
+    QPushButton *m_webcamToggleBtn = nullptr;
+    QPushButton *m_webcamSnapSingleBtn = nullptr;
+    QPushButton *m_webcamSnapMatBtn = nullptr;
+    QLabel *m_webcamStatusLabel = nullptr;
+#if defined(BS_HAS_QT_MULTIMEDIA)
+    QVideoWidget *m_videoWidget = nullptr;
+    QMediaDevices *m_mediaDevices = nullptr;
+    QMediaCaptureSession *m_captureSession = nullptr;
+    QImageCapture *m_imageCapture = nullptr;
+    std::unique_ptr<QCamera> m_camera;
+    bool m_nextCaptureIsMultiPart = false;
+    QHash<uint, QImage> m_singleWebcamScans;
+#endif
+
+    // Scan -> Phone
     QLabel *m_phoneStatusBadge = nullptr;
     QLabel *m_phoneStatusDetail = nullptr;
-    QPushButton *m_connectPhoneBtn = nullptr;
-    QPushButton *m_multiPartBtn = nullptr;
+    QLabel *m_phoneQrLabel = nullptr;
+    QPushButton *m_phoneStartToggleBtn = nullptr;
+    QPushButton *m_phoneDisconnectBtn = nullptr;
+    bool m_phoneQrExpanded = true;
+
+    // Scan -> Multi-Part Mat
+    QImage m_mpSourcePhoto;
+    QVector<MultiPartEntry> m_mpParts;
+    QLabel *m_mpPreviewLabel = nullptr;
+    QLabel *m_mpStatusLabel = nullptr;
+    QWidget *m_mpCardsHost = nullptr;
+    QVBoxLayout *m_mpCardsLayout = nullptr;
+
+    // Scan -> Captured Photo + Active Variant Comparison + Candidates
+    QFrame *m_compareCard = nullptr;
+    QLabel *m_capturedPhotoLabel = nullptr;
+    QLabel *m_variantThumbLabel = nullptr;
+    QLabel *m_variantTitleLabel = nullptr;
+    QLabel *m_variantSubLabel = nullptr;
     QVBoxLayout *m_candidatesLayout = nullptr;
     QWidget *m_candidatesHost = nullptr;
 
     // Catalog tab widgets
-    QLabel *m_catImageLabel = nullptr;
-    QLabel *m_catItemIdLabel = nullptr;
-    QLabel *m_catItemNameLabel = nullptr;
-    QLabel *m_catColorLabel = nullptr;
-    QLabel *m_catMetaLabel = nullptr;
-    QLabel *m_catPriceGuideLabel = nullptr;
-    QPushButton *m_openCatalogBtn = nullptr;
+    QLineEdit *m_catSearchEdit = nullptr;
+    QTimer *m_catSearchTimer = nullptr;
+    QComboBox *m_catTypeCombo = nullptr;
+    QComboBox *m_catCategoryCombo = nullptr;
+    QListWidget *m_catResultList = nullptr;
+    QComboBox *m_catColorCombo = nullptr;
+    QComboBox *m_catCondCombo = nullptr;
+    QSpinBox *m_catQtySpin = nullptr;
+    QPushButton *m_catAddBtn = nullptr;
+    QLabel *m_catStatusLabel = nullptr;
+    QPushButton *m_openClassicCatalogBtn = nullptr;
+    const BrickLink::Item *m_catSelectedItem = nullptr;
+    QVector<const BrickLink::Item *> m_catResults;
 };

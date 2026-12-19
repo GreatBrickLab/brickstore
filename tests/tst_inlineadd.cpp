@@ -898,6 +898,215 @@ private slots:
         mw->setSortingCockpitMode(false);
     }
 
+
+    void testDrawerLetterIncrement()
+    {
+        QCOMPARE(View::suggestNextDrawer(u"a0001-1a"_qs), u"a0001-1b"_qs);
+        QCOMPARE(View::suggestNextDrawer(u"a0001-1z"_qs), u"a0001-2a"_qs);
+        QCOMPARE(View::suggestNextDrawer(u"B09Z"_qs),     u"B10A"_qs);
+        QCOMPARE(View::suggestNextDrawer(u"A1-04"_qs),    u"A1-05"_qs);
+        QCOMPARE(View::suggestNextDrawer(u"Bin-a"_qs),    u"Bin-b"_qs);
+    }
+
+    void testCockpitStressToggleClampCatalogAndMultiPart()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *qab = mw->quickAddBar();
+        auto *insp = mw->cockpitInspector();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        // Session restore active drawer test: empty activeDrawer auto-restores from existing lots
+        view->setActiveDrawer(QString());
+        QVERIFY(view->activeDrawer().isEmpty());
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *p3020 = findPart("3020");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3001 && p3003 && p3020 && red);
+
+        {
+            auto *l = new BrickLink::Lot(p3001, red);
+            l->setQuantity(5);
+            l->setRemarks(u"a0001-1a"_qs);
+            model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+        }
+        waitMs(80);
+        QCOMPARE(view->activeDrawer(), u"a0001-1a"_qs);
+
+        // Stress toggle ON/OFF 4x + verify showAddItemDialog / showMultiPartScannerDialog stay in-cockpit & clamped
+        for (int i = 0; i < 4; ++i) {
+            mw->setSortingCockpitMode(true);
+            waitMs(40);
+            QVERIFY(mw->isSortingCockpitMode());
+            mw->showAddItemDialog();
+            waitMs(30);
+            QCOMPARE(insp->currentTab(), CockpitInspectorWidget::TabCatalog);
+            QVERIFY(!mw->addItemsDock()->isVisible());
+
+            mw->showMultiPartScannerDialog();
+            waitMs(30);
+            QCOMPARE(insp->currentTab(), CockpitInspectorWidget::TabScan);
+            QCOMPARE(insp->scanSource(), CockpitInspectorWidget::SourceMultiPart);
+            QVERIFY(!mw->multiPartScanDock()->isVisible());
+
+            if (QScreen *scr = mw->screen() ? mw->screen() : QGuiApplication::primaryScreen()) {
+                QVERIFY(mw->width() <= scr->availableGeometry().width());
+            }
+
+            mw->setSortingCockpitMode(false);
+            waitMs(40);
+            QVERIFY(!mw->isSortingCockpitMode());
+        }
+
+        // Built-in Catalog search & add to active drawer
+        mw->setSortingCockpitMode(true);
+        insp->setCurrentTab(CockpitInspectorWidget::TabCatalog);
+        insp->setCatalogSearch(u"3003"_qs);
+        waitMs(60);
+        QVERIFY(insp->catalogResultCount() > 0);
+        const int beforeRows = model->rowCount();
+        QVERIFY(insp->addSelectedCatalogItem());
+        waitMs(60);
+        QCOMPARE(model->rowCount(), beforeRows + 1);
+        QCOMPARE(model->lot(model->index(model->rowCount() - 1, 0))->remarks(), u"a0001-1a"_qs);
+
+        // Per-lot scan candidates & single-click alternate part swap helper
+        BrickLink::Lot *targetLot = model->lot(model->index(0, 0));
+        QVERIFY(targetLot != nullptr);
+        QImage fakePhoto(120, 90, QImage::Format_RGB32);
+        fakePhoto.fill(QColor(u"#2b313a"_qs));
+        view->setLotScanCandidates(targetLot, {
+            { p3001, red, 0.91 },
+            { p3003, red, 0.72 },
+            { p3020, red, 0.44 },
+        }, fakePhoto);
+        QVERIFY(view->hasLotScanCandidates(targetLot));
+        QVERIFY(view->swapLotToCandidate(targetLot, 1));
+        QCOMPARE(targetLot->item(), p3003);
+        QCOMPARE(targetLot->remarks(), u"a0001-1a"_qs);
+        QCOMPARE(targetLot->quantity(), 5);
+        model->undoStack()->undo();
+        QCOMPARE(targetLot->item(), p3001);
+
+        // Built-in Multi-Part Mat segmentation integration
+        QImage mat(400, 300, QImage::Format_RGB32);
+        mat.fill(QColor(240, 240, 240));
+        for (int y = 60; y < 140; ++y)
+            for (int x = 50; x < 140; ++x)
+                mat.setPixelColor(x, y, QColor(200, 30, 30));
+        for (int y = 120; y < 220; ++y)
+            for (int x = 230; x < 340; ++x)
+                mat.setPixelColor(x, y, QColor(20, 70, 200));
+
+        const int detected = insp->processMultiPartImage(mat);
+        QVERIFY2(detected >= 2, "Synthetic mat with 2 blocks should detect >= 2 parts");
+
+        qab->clearScanCandidates();
+        mw->setSortingCockpitMode(false);
+    }
+
+    void testCaptureDarkModeCockpitScreenshots()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *qab = mw->quickAddBar();
+        auto *insp = mw->cockpitInspector();
+
+        const QPalette origPal = QApplication::palette();
+
+        // Apply Windows 11 style Dark Mode palette
+        QPalette darkPal;
+        darkPal.setColor(QPalette::Window, QColor(u"#1b1f24"_qs));
+        darkPal.setColor(QPalette::WindowText, QColor(u"#e6edf3"_qs));
+        darkPal.setColor(QPalette::Base, QColor(u"#161b22"_qs));
+        darkPal.setColor(QPalette::AlternateBase, QColor(u"#20252c"_qs));
+        darkPal.setColor(QPalette::Text, QColor(u"#e6edf3"_qs));
+        darkPal.setColor(QPalette::Button, QColor(u"#22272e"_qs));
+        darkPal.setColor(QPalette::ButtonText, QColor(u"#e6edf3"_qs));
+        darkPal.setColor(QPalette::Highlight, QColor(u"#0b5b75"_qs));
+        darkPal.setColor(QPalette::HighlightedText, QColor(u"#ffffff"_qs));
+        QApplication::setPalette(darkPal);
+        waitMs(80);
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *p3020 = findPart("3020");
+        const auto *p3023 = findPart("3023");
+        const auto *p3004 = findPart("3004");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *black = BrickLink::core()->color(11);
+        const auto *yellow = BrickLink::core()->color(3);
+        const auto *lbg = BrickLink::core()->color(86);
+        const auto *blue = BrickLink::core()->color(7);
+        QVERIFY(p3001 && p3003 && p3020 && p3023 && p3004);
+
+        auto addLot = [&](const BrickLink::Item *it, const BrickLink::Color *col, int qty, double price, const QString &drawer) {
+            auto *l = new BrickLink::Lot(it, col);
+            l->setQuantity(qty);
+            l->setPrice(price);
+            l->setCondition(BrickLink::Condition::Used);
+            l->setRemarks(drawer);
+            model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+        };
+
+        addLot(p3020, yellow, 24, 0.08, u"a0001-1a"_qs);
+        addLot(p3004, lbg,    16, 0.11, u"a0001-1a"_qs);
+        addLot(p3023, black,  32, 0.06, u"a0001-1a"_qs);
+        addLot(p3003, blue,   14, 0.12, u"a0001-1b"_qs);
+        addLot(p3001, red,    12, 0.18, u"a0001-1b"_qs);
+        waitMs(80);
+
+        // Synthetic captured part photo
+        QImage captured(160, 120, QImage::Format_RGB32);
+        captured.fill(QColor(u"#2b3038"_qs));
+        for (int y = 26; y < 94; ++y)
+            for (int x = 32; x < 128; ++x)
+                captured.setPixelColor(x, y, QColor(u"#c82828"_qs));
+
+        mw->resize(1440, 900);
+        qab->setActiveDrawer(u"a0001-1a"_qs);
+        qab->setAutoAddOnScan(true);
+        qab->setQuantity(6);
+        qab->applyScannedCandidates({
+            { p3001, red, 0.94 },
+            { p3003, red, 0.68 },
+            { p3020, red, 0.42 },
+        }, captured);
+        waitMs(80);
+
+        mw->move(0, 0);
+        mw->resize(1440, 900);
+        mw->setSortingCockpitMode(true);
+        mw->resize(1440, 900);
+        mw->drawerRail()->refresh();
+        mw->cockpitTopBar()->refreshSummary();
+        insp->setCurrentTab(CockpitInspectorWidget::TabCatalog);
+        insp->setCatalogSearch(u"3001"_qs);
+        waitMs(350);
+        QVERIFY(mw->grab().save(u"/home/box/sorting_cockpit_dark_catalog.png"_qs));
+
+        insp->setCurrentTab(CockpitInspectorWidget::TabScan);
+        insp->setScanSource(CockpitInspectorWidget::SourceWebcam);
+        waitMs(250);
+        QVERIFY(mw->grab().save(u"/home/box/sorting_cockpit_dark_scan.png"_qs));
+
+        qab->setAutoAddOnScan(false);
+        qab->clearScanCandidates();
+        mw->setSortingCockpitMode(false);
+        QApplication::setPalette(origPal);
+        waitMs(60);
+    }
+
     void cleanupTestCase()
     {
         if (m_doc) {

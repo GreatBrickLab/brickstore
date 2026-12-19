@@ -159,6 +159,11 @@ if (MACOS)
     )
 endif()
 
+if (BS_HAS_QT_MULTIMEDIA)
+    target_link_libraries(desktop_module PRIVATE Qt6::MultimediaWidgets)
+    target_compile_definitions(desktop_module PUBLIC BS_HAS_QT_MULTIMEDIA=1)
+endif()
+
 if (MODELTEST)
     target_link_libraries(desktop_module PRIVATE Qt6::Test)
 endif()

@@ -57,6 +57,7 @@ public:
 
     bool isActive() const;
     void setActive(bool b);
+    void setCockpitMode(bool enabled);
 
 signals:
     void viewActivated(View *view);
@@ -103,6 +104,7 @@ private:
     QMap<Document *, View *> m_viewStackMapping;
 
     bool m_active = false;
+    bool m_cockpitMode = false;
     QObject *m_viewConnectionContext = nullptr;
     std::function<ViewPane *(Document *, QWidget *)> m_viewPaneCreate;
 
