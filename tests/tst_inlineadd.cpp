@@ -30,6 +30,9 @@
 #include "desktop/quickaddbar.h"
 #include "desktop/sortingcockpit.h"
 #include "desktop/view.h"
+#include "scanner/barcodedecoder.h"
+#include <QRandomGenerator>
+#include <QTransform>
 
 class TestInlineAdd : public QObject
 {
@@ -1098,13 +1101,206 @@ private slots:
         insp->setCurrentTab(CockpitInspectorWidget::TabScan);
         insp->setScanSource(CockpitInspectorWidget::SourceWebcam);
         waitMs(250);
-        QVERIFY(mw->grab().save(u"/home/box/sorting_cockpit_dark_scan.png"_qs));
+        QVERIFY(mw->grab().save(u"/home/box/sorting_cockpit_dark_scan_only.png"_qs));
 
         qab->setAutoAddOnScan(false);
         qab->clearScanCandidates();
         mw->setSortingCockpitMode(false);
         QApplication::setPalette(origPal);
         waitMs(60);
+    }
+
+    void testBarcodeDecoderCode128()
+    {
+        const QString code = u"a0001-1a"_qs;
+        const QImage base = Scanner::BarcodeDecoder::renderCode128(code, 3, 90);
+        QVERIFY(!base.isNull());
+
+        const auto r1 = Scanner::BarcodeDecoder::decode(base);
+        QCOMPARE(r1.text, code);
+        QCOMPARE(r1.format, u"Code 128"_qs);
+        QVERIFY(r1.votes > 0);
+
+        // scaled down
+        const auto r2 = Scanner::BarcodeDecoder::decode(base.scaled(base.width() / 2, base.height() / 2,
+                                                                    Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+        QCOMPARE(r2.text, code);
+
+        // scaled up
+        const auto r3 = Scanner::BarcodeDecoder::decode(base.scaled(base.width() * 2, base.height() * 2,
+                                                                    Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+        QCOMPARE(r3.text, code);
+
+        // rotated 90 and 270 degrees
+        QTransform rot;
+        rot.rotate(90);
+        QCOMPARE(Scanner::BarcodeDecoder::decode(base.transformed(rot)).text, code);
+        QTransform rot2;
+        rot2.rotate(270);
+        QCOMPARE(Scanner::BarcodeDecoder::decode(base.transformed(rot2)).text, code);
+
+        // slight skew (about 3 degrees)
+        QTransform skew;
+        skew.rotate(3);
+        QCOMPARE(Scanner::BarcodeDecoder::decode(base.transformed(skew, Qt::SmoothTransformation)).text, code);
+
+        // noisy
+        QImage noisy = base.convertToFormat(QImage::Format_RGB32);
+        auto *rng = QRandomGenerator::global();
+        for (int y = 0; y < noisy.height(); ++y) {
+            for (int x = 0; x < noisy.width(); ++x) {
+                const int n = int(rng->bounded(41)) - 20;
+                const QColor c = noisy.pixelColor(x, y);
+                const int v = qBound(0, c.red() + n, 255);
+                noisy.setPixelColor(x, y, QColor(v, v, v));
+            }
+        }
+        QCOMPARE(Scanner::BarcodeDecoder::decode(noisy).text, code);
+
+        // Code 128 subset C (all digits, even length)
+        const QImage digits = Scanner::BarcodeDecoder::renderCode128(u"12345678"_qs, 3, 90);
+        QCOMPARE(Scanner::BarcodeDecoder::decode(digits).text, u"12345678"_qs);
+
+        // uppercase style drawer code
+        const QImage upper = Scanner::BarcodeDecoder::renderCode128(u"A1-05"_qs, 3, 90);
+        QCOMPARE(Scanner::BarcodeDecoder::decode(upper).text, u"A1-05"_qs);
+
+        // blank image: no false positive
+        QImage blank(300, 120, QImage::Format_RGB32);
+        blank.fill(Qt::white);
+        QVERIFY(!Scanner::BarcodeDecoder::decode(blank).isValid());
+    }
+
+    void testEmptyDrawerGuardState()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *qab = mw->quickAddBar();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3001 && red);
+
+        mw->setSortingCockpitMode(true);
+        view->setInteractiveEmptyDrawerPrompt(false); // never block tests on a modal dialog
+        view->setAllowEmptyDrawer(false);
+        view->setActiveDrawer(QString());
+        qab->setActiveDrawer(QString());
+        waitMs(40);
+
+        QVERIFY(!view->allowEmptyDrawer());
+        QVERIFY(!view->confirmDrawerBeforeAdd()); // empty drawer in cockpit: must ask / block
+
+        qab->selectItem(p3001);
+        qab->selectColor(red);
+        qab->setQuantity(1);
+        QVERIFY(!qab->addCurrentItem());
+        waitMs(40);
+        QCOMPARE(model->rowCount(), 0);
+
+        // "Leave Empty" lets later adds through for this document
+        view->setAllowEmptyDrawer(true);
+        QVERIFY(view->confirmDrawerBeforeAdd());
+        QVERIFY(qab->addCurrentItem());
+        waitMs(40);
+        QCOMPARE(model->rowCount(), 1);
+        QVERIFY(model->lot(model->index(0, 0))->remarks().isEmpty());
+
+        // Setting a real drawer resets the allow flag
+        view->setActiveDrawer(u"a0001-1a"_qs);
+        QVERIFY(!view->allowEmptyDrawer());
+        QVERIFY(view->confirmDrawerBeforeAdd());
+
+        // Classic mode never prompts
+        view->setActiveDrawer(QString());
+        mw->setSortingCockpitMode(false);
+        QVERIFY(view->confirmDrawerBeforeAdd());
+        view->setInteractiveEmptyDrawerPrompt(true);
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testRowStickyScanDeleteAndTabs()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *insp = mw->cockpitInspector();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3001 && p3003 && red);
+
+        auto addLot = [&](const BrickLink::Item *it) {
+            auto *l = new BrickLink::Lot(it, red);
+            l->setQuantity(2);
+            l->setRemarks(u"a0001-1a"_qs);
+            model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+            return l;
+        };
+        BrickLink::Lot *a = addLot(p3001);
+        BrickLink::Lot *b = addLot(p3003);
+        waitMs(60);
+
+        mw->setSortingCockpitMode(true);
+        waitMs(60);
+        // Scan is the default first tab
+        QCOMPARE(insp->currentTab(), CockpitInspectorWidget::TabScan);
+        insp->setCurrentTab(CockpitInspectorWidget::TabAnalytics);
+        QCOMPARE(insp->currentTab(), CockpitInspectorWidget::TabAnalytics);
+        insp->setCurrentTab(CockpitInspectorWidget::TabCatalog);
+        QCOMPARE(insp->currentTab(), CockpitInspectorWidget::TabCatalog);
+        insp->setCurrentTab(CockpitInspectorWidget::TabScan);
+
+        // Gaming mouse card removed from the Scan panel
+        QVERIFY(insp->findChildren<QLabel *>(QString(), Qt::FindChildrenRecursively).size() > 0);
+        for (auto *lbl : insp->findChildren<QLabel *>())
+            QVERIFY(!lbl->text().contains(u"GAMING MOUSE"_qs, Qt::CaseInsensitive));
+        for (auto *btn : insp->findChildren<QToolButton *>())
+            QVERIFY(!btn->text().contains(u"Gaming Mouse"_qs, Qt::CaseInsensitive));
+
+        QImage photo(80, 60, QImage::Format_RGB32);
+        photo.fill(Qt::darkGray);
+        view->setLotScanCandidates(b, { { p3003, red, 0.9 }, { p3001, red, 0.6 } }, photo);
+        QVERIFY(view->hasLotScanCandidates(b));
+        QCOMPARE(view->lotScanMeta(b).candidates.size(), 2);
+        QVERIFY(!view->lotScanMeta(b).capturedPhoto.isNull());
+
+        view->selectLot(b);
+        waitMs(60);
+        QCOMPARE(view->selectedLots().size(), 1);
+        QCOMPARE(view->selectedLots().constFirst(), b);
+
+        view->selectLot(a);
+        waitMs(60);
+        QCOMPARE(view->selectedLots().constFirst(), a);
+
+        // 1-click undoable delete of the selected row
+        view->selectLot(b);
+        waitMs(30);
+        QVERIFY(view->deleteSelectedLotsUndoable());
+        waitMs(40);
+        QCOMPARE(model->rowCount(), 1);
+        model->undoStack()->undo();
+        waitMs(40);
+        QCOMPARE(model->rowCount(), 2);
+
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
     }
 
     void cleanupTestCase()

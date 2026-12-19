@@ -43,9 +43,17 @@ public:
     QImage qrImage(int size) const;
     QString lastError() const;
 
+    // Active drawer (Remarks) shown on the phone page and set by drawer barcode scans.
+    QString activeDrawer() const;
+    void setActiveDrawer(const QString &drawer);
+
 signals:
     void imageReceived(const QImage &image);
     void clientConnected();
+    // A drawer code arrived from the phone (barcode scan or manual entry). The desktop
+    // decides whether to accept it (after the verify prompt) and calls setActiveDrawer().
+    void drawerCodeReceived(const QString &code);
+    void activeDrawerChanged(const QString &drawer);
 
 private:
     std::unique_ptr<PhoneCameraServerPrivate> d;

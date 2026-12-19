@@ -9,6 +9,9 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCompleter>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QVBoxLayout>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -274,6 +277,10 @@ void QuickAddBar::attach(View *view)
         connect(m_view, &View::activeDrawerChanged, this, [this](const QString &drawer) {
             if (m_drawerEdit->text().trimmed() != drawer)
                 m_drawerEdit->setText(drawer);
+#if defined(BS_HAS_PHONE_CAMERA)
+            if (m_phoneCamera)
+                m_phoneCamera->setActiveDrawer(drawer);
+#endif
         });
     } else {
         m_drawerEdit->clear();
@@ -301,15 +308,8 @@ void QuickAddBar::promptNewDrawer()
 {
     const QString current = activeDrawer();
     const QString suggested = View::suggestNextDrawer(current);
-    bool ok = false;
-    const QString next = QInputDialog::getText(
-        window(),
-        tr("Start New Drawer"),
-        tr("Which drawer are you filling? (auto-fills Remarks)"),
-        QLineEdit::Normal,
-        suggested,
-        &ok);
-    if (!ok)
+    const QString next = verifyDrawerCode(suggested, tr("Start New Drawer"));
+    if (next.isNull())
         return;
 
     const QString trimmed = next.trimmed();
@@ -672,7 +672,8 @@ bool QuickAddBar::addCurrentItem()
     if (!m_drawerEdit->text().trimmed().isEmpty())
         lot->setRemarks(m_drawerEdit->text().trimmed());
 
-    m_view->addLotWithDrawer(lot, m_mergeCheck->isChecked());
+    if (!m_view->addLotWithDrawer(lot, m_mergeCheck->isChecked()))
+        return false; // cancelled by the Cockpit empty-drawer guard
 
     const QString fullMsg = (!colorName.isEmpty() && color && color->id() != 0)
             ? tr("Added %1× %2 (%3)").arg(qty).arg(itemId, colorName)
@@ -953,6 +954,15 @@ bool QuickAddBar::startPhoneCameraServer()
         });
         connect(m_phoneCamera, &Scanner::PhoneCameraServer::imageReceived,
                 this, &QuickAddBar::scanPhoneImage);
+        connect(m_phoneCamera, &Scanner::PhoneCameraServer::drawerCodeReceived, this,
+                [this](const QString &code) {
+            // Drawer barcode / manual drawer entry from the phone: let Chris eyeball it first.
+            const QString verified = verifyDrawerCode(code, tr("Verify Drawer Barcode"));
+            if (!verified.isNull() && !verified.trimmed().isEmpty())
+                setActiveDrawer(verified.trimmed());
+            if (m_view && m_phoneCamera)
+                m_phoneCamera->setActiveDrawer(m_view->activeDrawer());
+        });
         connect(Scanner::core(), &Scanner::Core::detailedScanFinished, this,
                 [this](uint scanId, const Scanner::Core::DetailedScanResult &result) {
             if (!m_phoneScanIds.remove(scanId))
@@ -993,6 +1003,8 @@ bool QuickAddBar::startPhoneCameraServer()
     }
 
     const bool started = m_phoneCamera->start();
+    if (m_view)
+        m_phoneCamera->setActiveDrawer(m_view->activeDrawer());
     if (started) {
         if (m_phoneStatus.isEmpty()) {
             setPhoneStatus(m_phoneConnected
@@ -1087,3 +1099,30 @@ void QuickAddBar::setPhoneStatus(const QString &text, bool error)
 
 #endif // BS_HAS_PHONE_CAMERA
 
+
+QString QuickAddBar::verifyDrawerCode(const QString &proposed, const QString &title)
+{
+    if (!m_interactiveDrawerVerify)
+        return proposed;
+
+    QDialog dlg(window());
+    dlg.setWindowTitle(title);
+    auto *lay = new QVBoxLayout(&dlg);
+    auto *msg = new QLabel(tr("Check the drawer code, fix it if needed, then press Enter or Confirm."), &dlg);
+    msg->setWordWrap(true);
+    lay->addWidget(msg);
+    auto *edit = new QLineEdit(proposed, &dlg);
+    edit->setAccessibleName(tr("Drawer code"));
+    edit->selectAll();
+    lay->addWidget(edit);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dlg);
+    auto *okBtn = buttons->addButton(tr("Confirm"), QDialogButtonBox::AcceptRole);
+    okBtn->setDefault(true);
+    lay->addWidget(buttons);
+    connect(okBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    edit->setFocus();
+    if (dlg.exec() != QDialog::Accepted)
+        return QString();
+    return edit->text().trimmed();
+}

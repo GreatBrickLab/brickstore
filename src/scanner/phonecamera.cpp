@@ -37,6 +37,10 @@
 #endif
 
 #include "phonecamera.h"
+#include <QJsonDocument>
+#include <QJsonObject>
+
+#include "barcodedecoder.h"
 #include "qrcode.h"
 
 using namespace Qt::StringLiterals;
@@ -450,7 +454,7 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100dvh; overflow: hidde
             background: linear-gradient(to top, rgba(0,0,0,0.72), rgba(0,0,0,0));
             display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; }
 
-.slot-left { display: flex; justify-content: flex-start; align-items: center; }
+.slot-left { display: flex; justify-content: flex-start; align-items: center; gap: 8px; }
 .slot-right { display: flex; justify-content: flex-end; align-items: center; }
 
 #thumb { width: 52px; height: 52px; border-radius: 10px; object-fit: cover;
@@ -486,6 +490,25 @@ label.pick.busy { background: #666; }
 #fb-status.error { color: #f87171; }
 #fb-preview { max-width: 88vw; max-height: 36vh; margin-top: 16px; border-radius: 10px; }
 
+#drawer-pill { pointer-events: auto; margin-top: 8px; display: inline-flex; align-items: center; gap: 6px;
+               padding: 6px 14px; border-radius: 999px; font-size: 0.9rem; font-weight: 600;
+               color: #ffe2a3; background: rgba(3,61,79,0.82); border: 1px solid rgba(238,172,40,0.55);
+               cursor: pointer; }
+#drawer-pill.unset { color: #d4d4d8; border-color: rgba(255,255,255,0.22); }
+.topbar { flex-direction: column; align-items: center; }
+.drawer-btn { display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
+              min-width: 74px; padding: 9px 10px; border-radius: 14px; font-size: 0.8rem; font-weight: 600;
+              color: #1b1f24; background: #eeac28; border: 1px solid rgba(255,255,255,0.25); cursor: pointer; }
+.drawer-btn:disabled { opacity: 0.5; }
+#drawer-sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 9; padding: 16px 16px calc(env(safe-area-inset-bottom, 12px) + 16px);
+                background: rgba(20,20,22,0.96); border-top: 1px solid rgba(255,255,255,0.18); border-radius: 16px 16px 0 0; }
+#drawer-sheet[hidden] { display: none; }
+#drawer-sheet label { display: block; font-size: 0.9rem; color: #d4d4d8; margin-bottom: 8px; }
+#drawer-sheet .row { display: flex; gap: 8px; }
+#drawer-input { flex: 1; min-width: 0; font-size: 1.1rem; padding: 10px 12px; border-radius: 10px; border: 1px solid #555; background: #0f0f11; color: #fff; }
+#drawer-set { padding: 10px 16px; border-radius: 10px; border: 0; background: #eeac28; color: #1b1f24; font-weight: 700; }
+#drawer-cancel { padding: 10px 12px; border-radius: 10px; border: 1px solid #555; background: transparent; color: #fff; }
+#fb-drawer { margin-top: 18px; color: #ffe2a3; font-weight: 600; }
 input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 </style>
 </head>
@@ -496,10 +519,12 @@ input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; poin
   <div id="flash" aria-hidden="true"></div>
   <div class="topbar">
     <div id="pill"><span class="dot"></span><span id="pill-text">Starting camera…</span></div>
+    <button type="button" id="drawer-pill" class="unset" aria-label="Active drawer, tap to edit">Drawer: Not set</button>
   </div>
   <div class="controls">
     <div class="slot-left">
       <img id="thumb" alt="Last capture" hidden>
+      <button id="scan-drawer" class="drawer-btn" type="button" aria-label="Scan drawer label barcode">Scan<br>Drawer</button>
     </div>
     <button id="shutter" type="button" aria-label="Capture part photo" disabled></button>
     <div class="slot-right">
@@ -513,10 +538,21 @@ input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; poin
   <p class="hint" id="fb-hint">Take a photo of the part. It is sent to BrickStore on your computer.</p>
   <label class="pick" id="pick" for="photo">Take photo</label>
   <div id="fb-status">Ready</div>
+  <div id="fb-drawer">Drawer: Not set</div>
+  <button type="button" class="alt-btn" id="fb-edit-drawer">Set drawer code</button>
   <img id="fb-preview" alt="" hidden>
 </div>
 
 <input type="file" id="photo" accept="image/*" capture="environment">
+
+<div id="drawer-sheet" hidden role="dialog" aria-label="Set drawer code">
+  <label for="drawer-input">Drawer code (check it, then tap Set)</label>
+  <div class="row">
+    <input id="drawer-input" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
+    <button type="button" id="drawer-set">Set</button>
+    <button type="button" id="drawer-cancel">Cancel</button>
+  </div>
+</div>
 
 <script>
 (function () {
@@ -543,6 +579,120 @@ input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; poin
   var thumbUrl = null;
   var fbPreviewUrl = null;
   var liveActive = false;
+
+  var drawerPill = document.getElementById("drawer-pill");
+  var fbDrawer = document.getElementById("fb-drawer");
+  var scanDrawerBtn = document.getElementById("scan-drawer");
+  var sheet = document.getElementById("drawer-sheet");
+  var drawerInput = document.getElementById("drawer-input");
+  var activeDrawer = "";
+  var drawerScanning = false;
+
+  function showDrawer(code) {
+    activeDrawer = code || "";
+    var text = activeDrawer ? ("Drawer: " + activeDrawer) : "Drawer: Not set";
+    drawerPill.textContent = text;
+    drawerPill.className = activeDrawer ? "" : "unset";
+    fbDrawer.textContent = text;
+  }
+
+  function pollStatus() {
+    fetch("/s/" + token + "/status", { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { if (j && typeof j.drawer === "string" && !drawerScanning) showDrawer(j.drawer); })
+      .catch(function () {});
+  }
+
+  function openDrawerSheet(prefill) {
+    drawerInput.value = prefill || activeDrawer || "";
+    sheet.hidden = false;
+    setTimeout(function () { drawerInput.focus(); drawerInput.select(); }, 50);
+  }
+
+  function submitDrawer(code) {
+    code = (code || "").trim();
+    if (!code) return;
+    fetch("/s/" + token + "/set-drawer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ drawer: code })
+    }).then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j && j.ok) setStatus("Drawer " + code + " sent — confirm on BrickStore", "ok");
+        else setStatus("Could not set drawer.", "error");
+      })
+      .catch(function () { setStatus("Could not reach BrickStore.", "error"); });
+  }
+
+  function postDrawerImage(blob) {
+    setStatus("Reading drawer barcode…", "sending");
+    fetch("/s/" + token + "/drawer-scan", {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: blob
+    }).then(function (r) { return r.json(); })
+      .then(function (j) {
+        drawerScanning = false;
+        if (j && j.ok && j.drawer) {
+          setStatus("Drawer barcode: " + j.drawer, "ok");
+          openDrawerSheet(j.drawer);
+        } else {
+          setStatus((j && j.error) ? j.error : "No barcode detected — hold label steady and closer", "error");
+        }
+      })
+      .catch(function () {
+        drawerScanning = false;
+        setStatus("Could not reach BrickStore.", "error");
+      });
+  }
+
+  function scanDrawer() {
+    if (!video.videoWidth || !video.videoHeight) return;
+    drawerScanning = true;
+    triggerFlash();
+    // Keep full resolution for crisp bars (no downscale).
+    var canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d").drawImage(video, 0, 0);
+    var fallback = function () {
+      canvas.toBlob(function (blob) {
+        if (!blob) { drawerScanning = false; setStatus("Could not capture frame.", "error"); return; }
+        postDrawerImage(blob);
+      }, "image/png");
+    };
+    if (typeof window.BarcodeDetector === "function") {
+      try {
+        var det = new window.BarcodeDetector({ formats: ["code_128", "code_39"] });
+        det.detect(canvas).then(function (codes) {
+          if (codes && codes.length && codes[0].rawValue) {
+            drawerScanning = false;
+            setStatus("Drawer barcode: " + codes[0].rawValue, "ok");
+            openDrawerSheet(codes[0].rawValue);
+          } else {
+            fallback();
+          }
+        }).catch(fallback);
+        return;
+      } catch (e) { /* fall through */ }
+    }
+    fallback();
+  }
+
+  scanDrawerBtn.addEventListener("click", scanDrawer);
+  drawerPill.addEventListener("click", function () { openDrawerSheet(""); });
+  var fbEdit = document.getElementById("fb-edit-drawer");
+  if (fbEdit) fbEdit.addEventListener("click", function () { openDrawerSheet(""); });
+  document.getElementById("drawer-set").addEventListener("click", function () {
+    sheet.hidden = true;
+    submitDrawer(drawerInput.value);
+  });
+  document.getElementById("drawer-cancel").addEventListener("click", function () { sheet.hidden = true; });
+  drawerInput.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") { sheet.hidden = true; submitDrawer(drawerInput.value); }
+  });
+  pollStatus();
+  setInterval(pollStatus, 2000);
 
   function setStatus(text, state) {
     pillText.textContent = text;
@@ -742,6 +892,12 @@ public:
 
     QHttpServerResponse handlePage(const QString &requestToken, const QHttpServerRequest &);
     QHttpServerResponse handleUpload(const QString &requestToken, const QHttpServerRequest &request);
+    QHttpServerResponse handleStatus(const QString &requestToken);
+    QHttpServerResponse handleSetDrawer(const QString &requestToken, const QHttpServerRequest &request);
+    QHttpServerResponse handleDrawerScan(const QString &requestToken, const QHttpServerRequest &request);
+    bool tokenOk(const QString &requestToken) const { return !token.isEmpty() && (requestToken == token); }
+
+    QString activeDrawer;
 
     PhoneCameraServer *q;
     QHttpServer *http = nullptr;
@@ -794,6 +950,85 @@ QHttpServerResponse PhoneCameraServerPrivate::handleUpload(const QString &reques
         emit server->imageReceived(img);
     }, Qt::QueuedConnection);
     return QHttpServerResponse("application/json", QByteArray("{\"ok\": true}"));
+}
+
+static QString cleanDrawerCode(QString code)
+{
+    code = code.trimmed();
+    QString out;
+    for (QChar ch : std::as_const(code)) {
+        if (ch.isPrint() && !ch.isSpace())
+            out += ch;
+        if (out.size() >= 40)
+            break;
+    }
+    return out;
+}
+
+static QHttpServerResponse jsonObject(const QJsonObject &obj)
+{
+    return QHttpServerResponse("application/json", QJsonDocument(obj).toJson(QJsonDocument::Compact));
+}
+
+QHttpServerResponse PhoneCameraServerPrivate::handleStatus(const QString &requestToken)
+{
+    if (!tokenOk(requestToken))
+        return jsonError(QHttpServerResponder::StatusCode::Forbidden, "invalid session");
+    return jsonObject({ { u"ok"_qs, true }, { u"drawer"_qs, activeDrawer } });
+}
+
+QHttpServerResponse PhoneCameraServerPrivate::handleSetDrawer(const QString &requestToken,
+                                                              const QHttpServerRequest &request)
+{
+    if (!tokenOk(requestToken))
+        return jsonError(QHttpServerResponder::StatusCode::Forbidden, "invalid session");
+    if (request.body().size() > 4096)
+        return jsonError(QHttpServerResponder::StatusCode::PayloadTooLarge, "too large");
+    const QJsonDocument doc = QJsonDocument::fromJson(request.body());
+    const QString code = cleanDrawerCode(doc.object().value(u"drawer"_qs).toString());
+    if (code.isEmpty())
+        return jsonError(QHttpServerResponder::StatusCode::BadRequest, "missing drawer");
+    QMetaObject::invokeMethod(q, [server = q, code]() {
+        emit server->drawerCodeReceived(code);
+    }, Qt::QueuedConnection);
+    return jsonObject({ { u"ok"_qs, true }, { u"drawer"_qs, code } });
+}
+
+QHttpServerResponse PhoneCameraServerPrivate::handleDrawerScan(const QString &requestToken,
+                                                               const QHttpServerRequest &request)
+{
+    if (!tokenOk(requestToken))
+        return jsonError(QHttpServerResponder::StatusCode::Forbidden, "invalid session");
+    const QByteArray body = request.body();
+    if (body.size() > MaxUploadBytes)
+        return jsonError(QHttpServerResponder::StatusCode::PayloadTooLarge, "image too large");
+    if (body.isEmpty())
+        return jsonError(QHttpServerResponder::StatusCode::BadRequest, "empty body");
+
+    QBuffer buffer;
+    buffer.setData(body);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer);
+    reader.setAutoTransform(true);
+    const QSize sz = reader.size();
+    if (sz.isValid() && (qsizetype(sz.width()) * sz.height() > MaxImagePixels))
+        return jsonError(QHttpServerResponder::StatusCode::BadRequest, "image too large");
+    const QImage image = reader.read();
+    if (image.isNull())
+        return jsonError(QHttpServerResponder::StatusCode::BadRequest, "not an image");
+
+    const auto result = BarcodeDecoder::decode(image);
+    const QString code = cleanDrawerCode(result.text);
+    if (code.isEmpty()) {
+        return QHttpServerResponse("application/json",
+            QJsonDocument(QJsonObject { { u"ok"_qs, false },
+                                        { u"error"_qs, u"No barcode detected — hold label steady and closer"_qs } })
+                .toJson(QJsonDocument::Compact));
+    }
+    QMetaObject::invokeMethod(q, [server = q, code]() {
+        emit server->drawerCodeReceived(code);
+    }, Qt::QueuedConnection);
+    return jsonObject({ { u"ok"_qs, true }, { u"drawer"_qs, code }, { u"format"_qs, result.format } });
 }
 
 PhoneCameraServer::PhoneCameraServer(QObject *parent)
@@ -866,6 +1101,18 @@ bool PhoneCameraServer::start()
                    [this](const QString &token, const QHttpServerRequest &request) {
         return d->handleUpload(token, request);
     });
+    d->http->route(u"/s/<arg>/status"_s, QHttpServerRequest::Method::Get,
+                   [this](const QString &token, const QHttpServerRequest &) {
+        return d->handleStatus(token);
+    });
+    d->http->route(u"/s/<arg>/set-drawer"_s, QHttpServerRequest::Method::Post,
+                   [this](const QString &token, const QHttpServerRequest &request) {
+        return d->handleSetDrawer(token, request);
+    });
+    d->http->route(u"/s/<arg>/drawer-scan"_s, QHttpServerRequest::Method::Post,
+                   [this](const QString &token, const QHttpServerRequest &request) {
+        return d->handleDrawerScan(token, request);
+    });
 
     newSessionToken();
     return true;
@@ -924,6 +1171,20 @@ QImage PhoneCameraServer::qrImage(int size) const
 {
     const QUrl u = url();
     return u.isEmpty() ? QImage() : qrCodeImage(u.toString(), size);
+}
+
+QString PhoneCameraServer::activeDrawer() const
+{
+    return d->activeDrawer;
+}
+
+void PhoneCameraServer::setActiveDrawer(const QString &drawer)
+{
+    const QString trimmed = drawer.trimmed();
+    if (d->activeDrawer == trimmed)
+        return;
+    d->activeDrawer = trimmed;
+    emit activeDrawerChanged(d->activeDrawer);
 }
 
 QString PhoneCameraServer::lastError() const

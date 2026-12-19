@@ -51,6 +51,8 @@ if (BS_DESKTOP AND BS_PHONE_CAMERA)
         phonecamera.cpp
         qrcode.h
         qrcode.cpp
+        barcodedecoder.h
+        barcodedecoder.cpp
     )
     target_link_libraries(scanner_module PRIVATE
         Qt6::HttpServer

@@ -53,6 +53,9 @@ public:
     QString activeDrawer() const;
     void setActiveDrawer(const QString &drawer);
     void promptNewDrawer();
+    // Editable verify prompt for a drawer code. Returns a null string when cancelled.
+    QString verifyDrawerCode(const QString &proposed, const QString &title);
+    void setInteractiveDrawerVerify(bool on) { m_interactiveDrawerVerify = on; }
 
     struct ScanCandidate {
         const BrickLink::Item *item = nullptr;
@@ -93,6 +96,7 @@ public:
     bool isPhoneConnected() const { return m_phoneConnected; }
     QString phoneSessionUrl() const;
     QString phoneStatusText() const { return m_phoneStatus; }
+    Scanner::PhoneCameraServer *phoneCameraServer() const { return m_phoneCamera; }
     bool phoneStatusIsError() const { return m_phoneStatusError; }
 #endif
 
@@ -174,6 +178,7 @@ private:
 #if defined(BS_HAS_PHONE_CAMERA)
     Scanner::PhoneCameraServer *m_phoneCamera = nullptr;
     QPointer<PhoneCameraDialog> m_phoneCameraDialog;
+    bool m_interactiveDrawerVerify = true;
     QSet<uint> m_phoneScanIds;
     QToolButton *m_phoneButton = nullptr;
     bool m_phoneConnected = false;

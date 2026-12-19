@@ -38,6 +38,10 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QComboBox>
 #include <QPixmap>
 #include <QFrame>
@@ -447,6 +451,8 @@ View::View(Document *document, QWidget *parent)
 
     m_table->setModel(m_model);
     m_table->setSelectionModel(document->selectionModel());
+    connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged,
+            this, [this]() { emit lotSelectionChanged(); });
 
     connect(m_header, &HeaderView::isSortedChanged,
             this, [this](bool b) {
@@ -863,6 +869,8 @@ void View::resizeEvent(QResizeEvent *e)
 void View::setActiveDrawer(const QString &drawer)
 {
     const QString trimmed = drawer.trimmed();
+    if (!trimmed.isEmpty())
+        m_allowEmptyDrawer = false;
     if (m_activeDrawer == trimmed)
         return;
     m_activeDrawer = trimmed;
@@ -931,6 +939,11 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
 {
     if (!lot || !m_model)
         return false;
+
+    if (m_cockpitMode && m_activeDrawer.isEmpty() && lot->remarks().isEmpty() && !confirmDrawerBeforeAdd()) {
+        delete lot;
+        return false;
+    }
 
     if (lot->remarks().isEmpty() && !m_activeDrawer.isEmpty())
         lot->setRemarks(m_activeDrawer);
@@ -1272,6 +1285,7 @@ void View::setLotScanCandidates(const BrickLink::Lot *lot,
     meta.candidates = candidates;
     meta.capturedPhoto = capturedPhoto;
     m_lotScanMeta.insert(lot, meta);
+    emit lotScanMetaChanged(lot);
 }
 
 bool View::hasLotScanCandidates(const BrickLink::Lot *lot) const
@@ -1977,3 +1991,94 @@ bool View::printPages(QPrinter *prt, const LotList &lots, const QList<uint> &pag
 
 #include "moc_view.cpp"
 #include "moc_view_p.cpp"
+
+bool View::confirmDrawerBeforeAdd()
+{
+    if (!m_cockpitMode || !m_activeDrawer.isEmpty() || m_allowEmptyDrawer)
+        return true;
+    if (!m_interactiveEmptyDrawerPrompt)
+        return false;
+
+    QDialog dlg(window());
+    dlg.setWindowTitle(tr("No Drawer Assigned"));
+    auto *lay = new QVBoxLayout(&dlg);
+    auto *msg = new QLabel(tr("No Drawer Assigned — Are you sure you want to leave the drawer (Remarks) empty?"), &dlg);
+    msg->setWordWrap(true);
+    lay->addWidget(msg);
+    auto *edit = new QLineEdit(&dlg);
+    edit->setPlaceholderText(tr("Drawer code, e.g. a0001-1a"));
+    edit->setAccessibleName(tr("Drawer code"));
+    lay->addWidget(edit);
+
+    auto *buttons = new QDialogButtonBox(&dlg);
+    auto *setBtn = buttons->addButton(tr("Set Drawer && Add"), QDialogButtonBox::AcceptRole);
+    auto *leaveBtn = buttons->addButton(tr("Leave Empty"), QDialogButtonBox::DestructiveRole);
+    buttons->addButton(QDialogButtonBox::Cancel);
+    setBtn->setDefault(true);
+    setBtn->setEnabled(false);
+    lay->addWidget(buttons);
+
+    int choice = 0; // 0 cancel, 1 set, 2 leave
+    connect(edit, &QLineEdit::textChanged, setBtn, [setBtn](const QString &txt) {
+        setBtn->setEnabled(!txt.trimmed().isEmpty());
+    });
+    connect(setBtn, &QPushButton::clicked, &dlg, [&]() { choice = 1; dlg.accept(); });
+    connect(leaveBtn, &QPushButton::clicked, &dlg, [&]() { choice = 2; dlg.accept(); });
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    connect(edit, &QLineEdit::returnPressed, &dlg, [&]() {
+        if (!edit->text().trimmed().isEmpty()) {
+            choice = 1;
+            dlg.accept();
+        }
+    });
+    edit->setFocus();
+    dlg.exec();
+
+    if (choice == 1) {
+        setActiveDrawer(edit->text());
+        return !m_activeDrawer.isEmpty();
+    }
+    if (choice == 2) {
+        m_allowEmptyDrawer = true;
+        return true;
+    }
+    return false;
+}
+
+void View::selectLot(BrickLink::Lot *lot)
+{
+    if (!lot || !m_model || !m_table || !m_table->selectionModel())
+        return;
+    const QModelIndex idx = m_model->index(lot);
+    if (!idx.isValid())
+        return;
+    m_table->setCurrentIndex(idx);
+    m_table->selectionModel()->select(idx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    m_table->scrollTo(idx);
+}
+
+bool View::deleteLotUndoable(BrickLink::Lot *lot)
+{
+    if (!lot || !m_model || !m_model->index(lot).isValid())
+        return false;
+    if (m_lastAddedLot == lot)
+        m_lastAddedLot = nullptr;
+    m_model->removeLots({ lot });
+    return true;
+}
+
+bool View::deleteSelectedLotsUndoable()
+{
+    if (!m_model)
+        return false;
+    LotList lots;
+    for (auto *lot : selectedLots()) {
+        if (lot && m_model->index(lot).isValid())
+            lots.append(lot);
+    }
+    if (lots.isEmpty())
+        return false;
+    m_lastAddedLot = nullptr;
+    m_model->removeLots(lots);
+    return true;
+}

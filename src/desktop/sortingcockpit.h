@@ -29,6 +29,8 @@ QT_FORWARD_DECLARE_CLASS(QPushButton)
 QT_FORWARD_DECLARE_CLASS(QScrollArea)
 QT_FORWARD_DECLARE_CLASS(QSpinBox)
 QT_FORWARD_DECLARE_CLASS(QStackedWidget)
+QT_FORWARD_DECLARE_CLASS(QVideoSink)
+QT_FORWARD_DECLARE_CLASS(QVideoFrame)
 QT_FORWARD_DECLARE_CLASS(QTimer)
 QT_FORWARD_DECLARE_CLASS(QToolButton)
 QT_FORWARD_DECLARE_CLASS(QVBoxLayout)
@@ -155,12 +157,14 @@ private:
 
     QFrame *m_headerBar = nullptr;
     QLabel *m_brandBadge = nullptr;
-    QLabel *m_docTitleLabel = nullptr;
+    QLineEdit *m_docTitleEdit = nullptr;
     QLabel *m_summaryPill = nullptr;
     QToolButton *m_autoAddBtn = nullptr;
     QPushButton *m_phoneScanBtn = nullptr;
     QToolButton *m_inspectorBtn = nullptr;
     QToolButton *m_classicViewBtn = nullptr;
+    QToolButton *m_columnLayoutBtn = nullptr;
+    QToolButton *m_deleteRowBtn = nullptr;
 
 
 };
@@ -170,8 +174,8 @@ class CockpitInspectorWidget : public QFrame
     Q_OBJECT
 public:
     enum Tab {
-        TabAnalytics = 0,
-        TabScan = 1,
+        TabScan = 0,
+        TabAnalytics = 1,
         TabCatalog = 2,
     };
 
@@ -289,6 +293,15 @@ private:
     QPushButton *m_webcamToggleBtn = nullptr;
     QPushButton *m_webcamSnapSingleBtn = nullptr;
     QPushButton *m_webcamSnapMatBtn = nullptr;
+    QToolButton *m_autoSnapBtn = nullptr;
+    QVideoSink *m_videoSink = nullptr;
+    QVector<quint8> m_autoSnapPrevFrame;
+    QVector<quint8> m_autoSnapStillFrame;
+    bool m_autoSnapEnabled = false;
+    bool m_autoSnapMotionSeen = false;
+    bool m_autoSnapArmed = true;
+    qint64 m_autoSnapStillSince = 0;
+    void handleAutoSnapFrame(const QVideoFrame &frame);
     QLabel *m_webcamStatusLabel = nullptr;
 #if defined(BS_HAS_QT_MULTIMEDIA)
     QVideoWidget *m_videoWidget = nullptr;
@@ -324,6 +337,13 @@ private:
     QLabel *m_variantSubLabel = nullptr;
     QVBoxLayout *m_candidatesLayout = nullptr;
     QWidget *m_candidatesHost = nullptr;
+
+    // Row-sticky scan panel
+    QLabel *m_compareHeading = nullptr;
+    QToolButton *m_rowDeleteBtn = nullptr;
+    QLabel *m_candidatesHeading = nullptr;
+    QWidget *m_colorSwatchHost = nullptr;
+    BrickLink::Lot *m_stickyLot = nullptr;
 
     // Catalog tab widgets
     QLineEdit *m_catSearchEdit = nullptr;

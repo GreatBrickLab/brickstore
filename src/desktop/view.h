@@ -69,6 +69,17 @@ public:
     bool addLotWithDrawer(BrickLink::Lot *lot, bool merge);
     BrickLink::Lot *lastAddedLot() const { return m_lastAddedLot; }
 
+    // Cockpit "Empty Drawer" guardrail: asks once per document before adding with no drawer.
+    bool allowEmptyDrawer() const { return m_allowEmptyDrawer; }
+    void setAllowEmptyDrawer(bool allow) { m_allowEmptyDrawer = allow; }
+    void setInteractiveEmptyDrawerPrompt(bool on) { m_interactiveEmptyDrawerPrompt = on; }
+    bool confirmDrawerBeforeAdd();
+
+    TableView *tableView() const { return m_table; }
+    void selectLot(BrickLink::Lot *lot);
+    bool deleteLotUndoable(BrickLink::Lot *lot);
+    bool deleteSelectedLotsUndoable();
+
     // Drawer filter (used by Sorting Cockpit Left Drawer Rail)
     void setDrawerFilter(const QString &drawer);
     void clearDrawerFilter();
@@ -89,6 +100,8 @@ public:
         QVector<LotScanCandidate> candidates;
         QImage capturedPhoto;
     };
+
+    LotScanMeta lotScanMeta(const BrickLink::Lot *lot) const { return lot ? m_lotScanMeta.value(lot) : LotScanMeta(); }
 
     void setCockpitMode(bool enabled);
     bool isCockpitMode() const { return m_cockpitMode; }
@@ -127,6 +140,8 @@ signals:
     void groupByChanged(View::GroupBy mode);
     void drawerFilterChanged(const QString &drawer, bool active);
     void lotAdded(BrickLink::Lot *lot);
+    void lotScanMetaChanged(const BrickLink::Lot *lot);
+    void lotSelectionChanged();
 
 protected:
     void resizeEvent(QResizeEvent *e) override;
@@ -190,6 +205,8 @@ private:
     QVector<bool>        m_savedClassicHiddenCols;
     QHash<const BrickLink::Lot *, LotScanMeta> m_lotScanMeta;
     BrickLink::Lot *     m_lastAddedLot = nullptr;
+    bool                 m_allowEmptyDrawer = false;
+    bool                 m_interactiveEmptyDrawerPrompt = true;
     GroupBy              m_groupBy = GroupBy::None;
     QSet<QString>        m_collapsedGroups;
     QStringList          m_groupOrder;
