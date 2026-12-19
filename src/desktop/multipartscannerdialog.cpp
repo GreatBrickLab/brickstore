@@ -1162,11 +1162,7 @@ bool MultiPartScannerDialog::addLotToDocument(const BrickLink::Item *item,
     lot->setCondition(BrickLink::Condition::Used);
     lot->setStatus(BrickLink::Status::Include);
 
-    m_view->model()->addLots({ lot }, DocumentModel::AddLotMode::ConsolidateWithExisting)
-        .then([view = m_view](int lastAddedRow) {
-        if (view && lastAddedRow >= 0)
-            view->setLatestRow(lastAddedRow);
-    });
+    m_view->addLotWithDrawer(lot, true);
     return true;
 }
 

@@ -11,6 +11,7 @@
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -74,10 +75,24 @@ QuickAddBar::QuickAddBar(QWidget *parent)
     layout->setContentsMargins(8, 4, 8, 4);
     layout->setSpacing(6);
 
+    m_drawerEdit = new QLineEdit(this);
+    m_drawerEdit->setObjectName(u"quickAddDrawer"_qs);
+    m_drawerEdit->setClearButtonEnabled(true);
+    m_drawerEdit->setMinimumWidth(84);
+    m_drawerEdit->setMaximumWidth(112);
+
+    m_newDrawerButton = new QToolButton(this);
+    m_newDrawerButton->setObjectName(u"quickAddNewDrawer"_qs);
+    m_newDrawerButton->setAutoRaise(true);
+
+    auto *drawerDivider = new QFrame(this);
+    drawerDivider->setFrameShape(QFrame::VLine);
+    drawerDivider->setFrameShadow(QFrame::Sunken);
+
     m_searchEdit = new QLineEdit(this);
     m_searchEdit->setObjectName(u"quickAddSearch"_qs);
     m_searchEdit->setClearButtonEnabled(true);
-    m_searchEdit->setMinimumWidth(180);
+    m_searchEdit->setMinimumWidth(160);
     m_searchEdit->installEventFilter(this);
 
     m_completerModel = new QStandardItemModel(this);
@@ -165,6 +180,9 @@ QuickAddBar::QuickAddBar(QWidget *parent)
     m_scanButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_scanButton->setIcon(QIcon::fromTheme(u"camera-photo"_qs));
 
+    layout->addWidget(m_drawerEdit, 0);
+    layout->addWidget(m_newDrawerButton, 0);
+    layout->addWidget(drawerDivider, 0);
     layout->addWidget(m_searchEdit, 4);
     layout->addWidget(m_colorCombo, 1);
     layout->addWidget(m_qtySpin, 0);
@@ -215,6 +233,11 @@ QuickAddBar::QuickAddBar(QWidget *parent)
         Config::inst()->setValue(u"MainWindow/QuickAddBar/Merge"_qs, checked);
     });
 
+    connect(m_drawerEdit, &QLineEdit::textEdited, this, [this](const QString &text) {
+        if (m_view)
+            m_view->setActiveDrawer(text);
+    });
+    connect(m_newDrawerButton, &QToolButton::clicked, this, &QuickAddBar::promptNewDrawer);
     connect(m_addDockButton, &QToolButton::clicked, this, &QuickAddBar::toggleAddItemsRequested);
     connect(m_scanButton, &QToolButton::clicked, this, &QuickAddBar::multiPartScanRequested);
 
@@ -230,10 +253,61 @@ QuickAddBar::~QuickAddBar()
 
 void QuickAddBar::attach(View *view)
 {
+    if (m_view)
+        disconnect(m_view, &View::activeDrawerChanged, this, nullptr);
+
     m_view = view;
+    if (m_view) {
+        m_drawerEdit->setText(m_view->activeDrawer());
+        connect(m_view, &View::activeDrawerChanged, this, [this](const QString &drawer) {
+            if (m_drawerEdit->text().trimmed() != drawer)
+                m_drawerEdit->setText(drawer);
+        });
+    } else {
+        m_drawerEdit->clear();
+    }
+
     if (m_colorCombo->count() == 0)
         populateColorsForItem(m_currentItem);
     updateAddEnabled();
+}
+
+QString QuickAddBar::activeDrawer() const
+{
+    return m_view ? m_view->activeDrawer() : m_drawerEdit->text().trimmed();
+}
+
+void QuickAddBar::setActiveDrawer(const QString &drawer)
+{
+    const QString trimmed = drawer.trimmed();
+    m_drawerEdit->setText(trimmed);
+    if (m_view)
+        m_view->setActiveDrawer(trimmed);
+}
+
+void QuickAddBar::promptNewDrawer()
+{
+    const QString current = activeDrawer();
+    const QString suggested = View::suggestNextDrawer(current);
+    bool ok = false;
+    const QString next = QInputDialog::getText(
+        window(),
+        tr("Start New Drawer"),
+        tr("Which drawer are you filling? (auto-fills Remarks)"),
+        QLineEdit::Normal,
+        suggested,
+        &ok);
+    if (!ok)
+        return;
+
+    const QString trimmed = next.trimmed();
+    setActiveDrawer(trimmed);
+    m_statusIsError = false;
+    if (!trimmed.isEmpty())
+        showStatus(tr("Drawer: %1").arg(trimmed), 4000);
+    else
+        showStatus(tr("Drawer cleared"), 3000);
+    focusSearch();
 }
 
 void QuickAddBar::focusSearch()
@@ -397,6 +471,10 @@ bool QuickAddBar::eventFilter(QObject *watched, QEvent *event)
 
 void QuickAddBar::languageChange()
 {
+    m_drawerEdit->setPlaceholderText(tr("Drawer..."));
+    m_drawerEdit->setToolTip(tr("Active drawer for this file (auto-fills Remarks on every added part)"));
+    m_newDrawerButton->setText(tr("New Drawer"));
+    m_newDrawerButton->setToolTip(tr("Start a new drawer (auto-fills Remarks)"));
     m_searchEdit->setPlaceholderText(tr("Quick add: type part # or name (e.g. 3001)..."));
     m_searchEdit->setToolTip(tr("Type a part ID or name and press Enter to add directly to the list"));
     m_colorCombo->setToolTip(tr("Color (known colors for the selected item are listed first)"));
@@ -575,15 +653,10 @@ bool QuickAddBar::addCurrentItem()
     const QString itemId = QString::fromLatin1(item->id());
     const QString colorName = color ? color->name() : QString();
 
-    const auto mode = m_mergeCheck->isChecked()
-            ? DocumentModel::AddLotMode::ConsolidateWithExisting
-            : DocumentModel::AddLotMode::AddAsNew;
+    if (!m_drawerEdit->text().trimmed().isEmpty())
+        lot->setRemarks(m_drawerEdit->text().trimmed());
 
-    m_view->model()->addLots({ lot }, mode)
-            .then([view = m_view](int lastAddedRow) {
-        if (view && lastAddedRow >= 0)
-            view->setLatestRow(lastAddedRow);
-    });
+    m_view->addLotWithDrawer(lot, m_mergeCheck->isChecked());
 
     const QString fullMsg = (!colorName.isEmpty() && color && color->id() != 0)
             ? tr("Added %1× %2 (%3)").arg(qty).arg(itemId, colorName)

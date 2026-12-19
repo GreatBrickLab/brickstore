@@ -36,6 +36,10 @@
 #include <QMessageBox>
 #include <QMenu>
 #include <QGridLayout>
+#include <QHBoxLayout>
+#include <QVBoxLayout>
+#include <QComboBox>
+#include <QPixmap>
 #include <QFrame>
 #include <QPointer>
 
@@ -419,6 +423,8 @@ View::View(Document *document, QWidget *parent)
         { "document_print_pdf", [this](bool) { print(true); } },
     };
 
+    setupGroupingUi();
+
     m_table = new TableView(this);
     m_header = new HeaderView(Qt::Horizontal, m_table);
     m_header->setConfigurable(true);
@@ -553,6 +559,16 @@ View::View(Document *document, QWidget *parent)
     new EventFilter(m_table->viewport(), { QEvent::Wheel, QEvent::NativeGesture },
                     std::bind(&View::zoomFilter, this, _1, _2));
 
+    auto scheduleRebuildGroups = [this]() {
+        if (m_groupBy != GroupBy::None)
+            rebuildGroups();
+    };
+    connect(m_model, &QAbstractItemModel::rowsInserted, this, scheduleRebuildGroups);
+    connect(m_model, &QAbstractItemModel::rowsRemoved, this, scheduleRebuildGroups);
+    connect(m_model, &QAbstractItemModel::dataChanged, this, scheduleRebuildGroups);
+    connect(m_model, &QAbstractItemModel::layoutChanged, this, scheduleRebuildGroups);
+    connect(m_model, &QAbstractItemModel::modelReset, this, scheduleRebuildGroups);
+
     updateCaption();
 
     languageChange();
@@ -580,6 +596,22 @@ void View::changeEvent(QEvent *e)
 void View::languageChange()
 {
     m_blockCancel->setToolTip(tr("Cancel the currently running blocking operation"));
+    if (m_groupByLabel)
+        m_groupByLabel->setText(tr("Group by:"));
+    if (m_groupCombo) {
+        m_groupCombo->setItemText(0, tr("None"));
+        m_groupCombo->setItemText(1, tr("Drawer (Remarks)"));
+        m_groupCombo->setItemText(2, tr("Color"));
+        m_groupCombo->setItemText(3, tr("Category"));
+        m_groupCombo->setItemText(4, tr("Condition"));
+        m_groupCombo->setItemText(5, tr("Item Type"));
+    }
+    if (m_expandAllBtn)
+        m_expandAllBtn->setText(tr("Expand All"));
+    if (m_collapseAllBtn)
+        m_collapseAllBtn->setText(tr("Collapse All"));
+    if (m_groupBy != GroupBy::None)
+        rebuildGroups();
     updateCaption();
 }
 
@@ -799,7 +831,7 @@ void View::contextMenu(const QPoint &pos)
 void View::resizeEvent(QResizeEvent *e)
 {
     QWidget::resizeEvent(e);
-    m_table->setGeometry(rect());
+    updateLayoutGeometry();
     repositionBlockOverlay();
 
     // check if the view borders the windows' bottom right corner
@@ -808,6 +840,460 @@ void View::resizeEvent(QResizeEvent *e)
         m_table->setCornerWidget(m_sizeGrip);
     else
         m_table->setCornerWidget(nullptr);
+}
+
+void View::setActiveDrawer(const QString &drawer)
+{
+    const QString trimmed = drawer.trimmed();
+    if (m_activeDrawer == trimmed)
+        return;
+    m_activeDrawer = trimmed;
+    emit activeDrawerChanged(m_activeDrawer);
+    if (m_groupBy == GroupBy::Remarks)
+        rebuildGroups();
+}
+
+QString View::suggestNextDrawer(const QString &previous)
+{
+    const QString trimmed = previous.trimmed();
+    if (trimmed.isEmpty())
+        return { };
+
+    static const QRegularExpression trailingDigits(uR"(^(.*?)([0-9]+)$)"_qs);
+    const auto m = trailingDigits.match(trimmed);
+    if (!m.hasMatch())
+        return { };
+
+    const QString prefix = m.captured(1);
+    const QString digits = m.captured(2);
+    bool ok = false;
+    const qint64 num = digits.toLongLong(&ok);
+    if (!ok)
+        return { };
+
+    return prefix + QStringLiteral("%1").arg(num + 1, static_cast<int>(digits.length()), 10, QLatin1Char('0'));
+}
+
+bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
+{
+    if (!lot || !m_model)
+        return false;
+
+    if (lot->remarks().isEmpty() && !m_activeDrawer.isEmpty())
+        lot->setRemarks(m_activeDrawer);
+
+    const QString targetGroupKey = (m_groupBy != GroupBy::None) ? groupKeyForLot(lot) : QString();
+    if (!targetGroupKey.isEmpty())
+        m_collapsedGroups.remove(targetGroupKey);
+
+    // When a drawer (Remarks) is set and Merge is enabled, only merge into an existing lot
+    // in the SAME drawer so parts never silently merge across different drawers.
+    if (merge && !lot->remarks().isEmpty()) {
+        const auto &existingLots = m_model->lots();
+        for (int i = static_cast<int>(existingLots.size()) - 1; i >= 0; --i) {
+            BrickLink::Lot *existing = existingLots.at(i);
+            if (DocumentModel::canLotsBeMerged(*lot, *existing)
+                && existing->remarks() == lot->remarks()) {
+                BrickLink::Lot updated(*existing);
+                updated.setQuantity(existing->quantity() + lot->quantity());
+                m_model->changeLot(existing, updated);
+                delete lot;
+                const QModelIndex idx = m_model->index(existing);
+                if (idx.isValid())
+                    setLatestRow(idx.row());
+                if (m_groupBy != GroupBy::None)
+                    rebuildGroups();
+                return true;
+            }
+        }
+        // No matching lot in the same drawer: add as a new row rather than merging into another drawer
+        m_model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew)
+            .then([view = QPointer<View>(this)](int lastAddedRow) {
+                if (view && lastAddedRow >= 0)
+                    view->setLatestRow(lastAddedRow);
+            });
+        return true;
+    }
+
+    const auto mode = merge ? DocumentModel::AddLotMode::ConsolidateWithExisting
+                            : DocumentModel::AddLotMode::AddAsNew;
+    m_model->addLots({ lot }, mode)
+        .then([view = QPointer<View>(this)](int lastAddedRow) {
+            if (view && lastAddedRow >= 0)
+                view->setLatestRow(lastAddedRow);
+        });
+    return true;
+}
+
+void View::setupGroupingUi()
+{
+    m_groupControlBar = new QFrame(this);
+    m_groupControlBar->setObjectName(u"ViewGroupControlBar"_qs);
+    m_groupControlBar->setFrameShape(QFrame::NoFrame);
+    m_groupControlBar->setStyleSheet(u"QFrame#ViewGroupControlBar { border-bottom: 1px solid palette(midlight); }"_qs);
+
+    auto *barLayout = new QHBoxLayout(m_groupControlBar);
+    barLayout->setContentsMargins(6, 2, 6, 2);
+    barLayout->setSpacing(6);
+
+    m_groupByLabel = new QLabel(m_groupControlBar);
+    m_groupCombo = new QComboBox(m_groupControlBar);
+    m_groupCombo->setObjectName(u"viewGroupByCombo"_qs);
+    m_groupCombo->addItem(QString(), int(GroupBy::None));
+    m_groupCombo->addItem(QString(), int(GroupBy::Remarks));
+    m_groupCombo->addItem(QString(), int(GroupBy::Color));
+    m_groupCombo->addItem(QString(), int(GroupBy::Category));
+    m_groupCombo->addItem(QString(), int(GroupBy::Condition));
+    m_groupCombo->addItem(QString(), int(GroupBy::ItemType));
+    m_groupCombo->setMinimumWidth(135);
+
+    m_expandAllBtn = new QToolButton(m_groupControlBar);
+    m_expandAllBtn->setAutoRaise(true);
+    m_expandAllBtn->setVisible(false);
+
+    m_collapseAllBtn = new QToolButton(m_groupControlBar);
+    m_collapseAllBtn->setAutoRaise(true);
+    m_collapseAllBtn->setVisible(false);
+
+    m_groupSummaryLabel = new QLabel(m_groupControlBar);
+    m_groupSummaryLabel->setVisible(false);
+
+    barLayout->addWidget(m_groupByLabel);
+    barLayout->addWidget(m_groupCombo);
+    barLayout->addWidget(m_expandAllBtn);
+    barLayout->addWidget(m_collapseAllBtn);
+    barLayout->addStretch(1);
+    barLayout->addWidget(m_groupSummaryLabel);
+
+    m_groupListScroll = new QScrollArea(this);
+    m_groupListScroll->setObjectName(u"ViewGroupListScroll"_qs);
+    m_groupListScroll->setWidgetResizable(true);
+    m_groupListScroll->setFrameShape(QFrame::NoFrame);
+    m_groupListScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_groupListScroll->setStyleSheet(u"QScrollArea#ViewGroupListScroll { border-bottom: 1px solid palette(mid); }"_qs);
+    m_groupListScroll->setVisible(false);
+
+    m_groupListContainer = new QWidget(m_groupListScroll);
+    m_groupListLayout = new QVBoxLayout(m_groupListContainer);
+    m_groupListLayout->setContentsMargins(6, 3, 6, 3);
+    m_groupListLayout->setSpacing(2);
+    m_groupListScroll->setWidget(m_groupListContainer);
+
+    connect(m_groupCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (idx >= 0)
+            setGroupBy(static_cast<GroupBy>(m_groupCombo->itemData(idx).toInt()));
+    });
+    connect(m_expandAllBtn, &QToolButton::clicked, this, &View::expandAllGroups);
+    connect(m_collapseAllBtn, &QToolButton::clicked, this, &View::collapseAllGroups);
+}
+
+void View::updateLayoutGeometry()
+{
+    const QRect r = rect();
+    int top = r.top();
+
+    if (m_groupControlBar) {
+        const int barH = std::max(26, m_groupControlBar->sizeHint().height());
+        m_groupControlBar->setGeometry(r.left(), top, r.width(), barH);
+        top += barH;
+    }
+
+    if (m_groupListScroll && m_groupListScroll->isVisible()) {
+        if (m_groupListContainer)
+            m_groupListContainer->adjustSize();
+        const int rowsH = std::max(1, static_cast<int>(m_groupOrder.size())) * 26 + 10;
+        const int scrollH = std::clamp(rowsH, 30, 140);
+        m_groupListScroll->setGeometry(r.left(), top, r.width(), scrollH);
+        top += scrollH;
+    }
+
+    if (m_table)
+        m_table->setGeometry(r.left(), top, r.width(), std::max(0, r.bottom() - top + 1));
+}
+
+QString View::groupKeyForLot(const BrickLink::Lot *lot) const
+{
+    if (!lot)
+        return { };
+
+    switch (m_groupBy) {
+    case GroupBy::None:
+        return { };
+    case GroupBy::Remarks: {
+        const QString r = lot->remarks().trimmed();
+        return r.isEmpty() ? u"__EMPTY__"_qs : r;
+    }
+    case GroupBy::Color:
+        return lot->color() ? lot->color()->name() : tr("Not Applicable");
+    case GroupBy::Category:
+        return (lot->item() && lot->item()->category()) ? lot->item()->category()->name() : tr("(No Category)");
+    case GroupBy::Condition:
+        return (lot->condition() == BrickLink::Condition::New) ? tr("New") : tr("Used");
+    case GroupBy::ItemType:
+        return (lot->item() && lot->item()->itemType()) ? lot->item()->itemType()->name() : tr("(Unknown)");
+    }
+    return { };
+}
+
+QString View::groupDisplayTitle(const QString &groupKey) const
+{
+    if (m_groupBy == GroupBy::Remarks) {
+        if (groupKey == u"__EMPTY__"_qs)
+            return tr("(No Drawer)");
+        return tr("Drawer: %1").arg(groupKey);
+    }
+    return groupKey;
+}
+
+void View::setGroupBy(GroupBy mode)
+{
+    if (m_groupBy == mode)
+        return;
+
+    m_groupBy = mode;
+    m_collapsedGroups.clear();
+
+    if (m_groupCombo) {
+        const int idx = m_groupCombo->findData(int(mode));
+        if (idx >= 0 && m_groupCombo->currentIndex() != idx) {
+            m_groupCombo->blockSignals(true);
+            m_groupCombo->setCurrentIndex(idx);
+            m_groupCombo->blockSignals(false);
+        }
+    }
+
+    const bool grouped = (mode != GroupBy::None);
+    if (m_expandAllBtn)
+        m_expandAllBtn->setVisible(grouped);
+    if (m_collapseAllBtn)
+        m_collapseAllBtn->setVisible(grouped);
+    if (m_groupSummaryLabel)
+        m_groupSummaryLabel->setVisible(grouped);
+
+    if (grouped) {
+        DocumentModel::Field sortField = DocumentModel::Remarks;
+        switch (mode) {
+        case GroupBy::Remarks:   sortField = DocumentModel::Remarks; break;
+        case GroupBy::Color:     sortField = DocumentModel::Color; break;
+        case GroupBy::Category:  sortField = DocumentModel::Category; break;
+        case GroupBy::Condition: sortField = DocumentModel::Condition; break;
+        case GroupBy::ItemType:  sortField = DocumentModel::ItemType; break;
+        case GroupBy::None:      break;
+        }
+        m_model->multiSort({ { int(sortField), Qt::AscendingOrder } });
+        rebuildGroups();
+    } else {
+        m_groupOrder.clear();
+        if (m_groupListScroll)
+            m_groupListScroll->setVisible(false);
+        if (m_table && m_model) {
+            for (int r = 0; r < m_model->rowCount(); ++r)
+                m_table->setRowHidden(r, false);
+        }
+        updateLayoutGeometry();
+    }
+
+    emit groupByChanged(mode);
+}
+
+void View::setGroupCollapsed(const QString &groupKey, bool collapsed)
+{
+    if (collapsed)
+        m_collapsedGroups.insert(groupKey);
+    else
+        m_collapsedGroups.remove(groupKey);
+    if (m_groupBy != GroupBy::None)
+        rebuildGroups();
+}
+
+void View::toggleGroupCollapsed(const QString &groupKey)
+{
+    setGroupCollapsed(groupKey, !m_collapsedGroups.contains(groupKey));
+}
+
+bool View::isGroupCollapsed(const QString &groupKey) const
+{
+    return m_collapsedGroups.contains(groupKey);
+}
+
+void View::soloGroup(const QString &groupKey)
+{
+    m_collapsedGroups.clear();
+    for (const QString &k : std::as_const(m_groupOrder)) {
+        if (k != groupKey)
+            m_collapsedGroups.insert(k);
+    }
+    if (m_groupBy != GroupBy::None)
+        rebuildGroups();
+}
+
+void View::expandAllGroups()
+{
+    m_collapsedGroups.clear();
+    if (m_groupBy != GroupBy::None)
+        rebuildGroups();
+}
+
+void View::collapseAllGroups()
+{
+    m_collapsedGroups = QSet<QString>(m_groupOrder.cbegin(), m_groupOrder.cend());
+    if (m_groupBy != GroupBy::None)
+        rebuildGroups();
+}
+
+bool View::isTableRowHidden(int row) const
+{
+    return m_table ? m_table->isRowHidden(row) : false;
+}
+
+void View::rebuildGroups()
+{
+    if (!m_model || !m_groupListLayout || !m_groupListScroll)
+        return;
+
+    struct GroupStats {
+        int lotCount = 0;
+        int pieceCount = 0;
+        const BrickLink::Color *color = nullptr;
+    };
+
+    QStringList order;
+    QHash<QString, GroupStats> stats;
+
+    const int rows = m_model->rowCount();
+    for (int r = 0; r < rows; ++r) {
+        const auto *lot = m_model->lot(m_model->index(r, 0));
+        if (!lot)
+            continue;
+        const QString key = groupKeyForLot(lot);
+        if (!stats.contains(key))
+            order.append(key);
+        auto &st = stats[key];
+        st.lotCount += 1;
+        st.pieceCount += lot->quantity();
+        if (!st.color && m_groupBy == GroupBy::Color)
+            st.color = lot->color();
+    }
+    m_groupOrder = order;
+
+    // Clear existing group header rows
+    while (QLayoutItem *item = m_groupListLayout->takeAt(0)) {
+        if (QWidget *w = item->widget())
+            delete w;
+        delete item;
+    }
+
+    int expandedCount = 0;
+    const bool isDark = palette().color(QPalette::Window).lightness() < 128;
+
+    for (const QString &key : std::as_const(order)) {
+        const bool collapsed = m_collapsedGroups.contains(key);
+        if (!collapsed)
+            ++expandedCount;
+
+        const auto &st = stats[key];
+        const bool isActiveDrawer = (m_groupBy == GroupBy::Remarks)
+                && !m_activeDrawer.isEmpty()
+                && (key == m_activeDrawer);
+
+        auto *rowFrame = new QFrame(m_groupListContainer);
+        rowFrame->setFrameShape(QFrame::NoFrame);
+        rowFrame->setFixedHeight(24);
+        if (isActiveDrawer) {
+            rowFrame->setStyleSheet(isDark
+                    ? u"QFrame { background: rgba(74, 222, 128, 0.12); border-radius: 3px; }"_qs
+                    : u"QFrame { background: rgba(26, 127, 55, 0.10); border-radius: 3px; }"_qs);
+        }
+
+        auto *rowLayout = new QHBoxLayout(rowFrame);
+        rowLayout->setContentsMargins(4, 1, 4, 1);
+        rowLayout->setSpacing(6);
+
+        auto *toggleBtn = new QToolButton(rowFrame);
+        toggleBtn->setText(collapsed ? u"+"_qs : u"−"_qs);
+        toggleBtn->setFixedSize(20, 20);
+        toggleBtn->setToolTip(collapsed ? tr("Expand group") : tr("Collapse group"));
+        QFont bf = toggleBtn->font();
+        bf.setBold(true);
+        toggleBtn->setFont(bf);
+        connect(toggleBtn, &QToolButton::clicked, this, [this, key]() {
+            toggleGroupCollapsed(key);
+        });
+        rowLayout->addWidget(toggleBtn);
+
+        if (st.color) {
+            auto *swatch = new QLabel(rowFrame);
+            swatch->setPixmap(QPixmap::fromImage(st.color->sampleImage(12, 12)));
+            rowLayout->addWidget(swatch);
+        }
+
+        auto *titleBtn = new QToolButton(rowFrame);
+        titleBtn->setAutoRaise(true);
+        titleBtn->setText(groupDisplayTitle(key));
+        QFont tf = titleBtn->font();
+        tf.setBold(true);
+        titleBtn->setFont(tf);
+        connect(titleBtn, &QToolButton::clicked, this, [this, key]() {
+            toggleGroupCollapsed(key);
+        });
+        rowLayout->addWidget(titleBtn);
+
+        if (isActiveDrawer) {
+            auto *badge = new QLabel(tr("Active"), rowFrame);
+            badge->setStyleSheet(isDark
+                    ? u"QLabel { color: #4ade80; font-weight: bold; padding: 0 4px; }"_qs
+                    : u"QLabel { color: #1a7f37; font-weight: bold; padding: 0 4px; }"_qs);
+            rowLayout->addWidget(badge);
+        }
+
+        auto *counts = new QLabel(tr("%1 lots · %2 pcs").arg(st.lotCount).arg(st.pieceCount), rowFrame);
+        rowLayout->addWidget(counts);
+        rowLayout->addStretch(1);
+
+        auto *onlyBtn = new QToolButton(rowFrame);
+        onlyBtn->setAutoRaise(true);
+        onlyBtn->setText(tr("Only"));
+        onlyBtn->setToolTip(tr("Collapse all other groups and show only this one"));
+        connect(onlyBtn, &QToolButton::clicked, this, [this, key]() {
+            soloGroup(key);
+        });
+        rowLayout->addWidget(onlyBtn);
+
+        m_groupListLayout->addWidget(rowFrame);
+    }
+
+    if (order.isEmpty()) {
+        auto *emptyLbl = new QLabel(tr("No items in this document yet."), m_groupListContainer);
+        emptyLbl->setAlignment(Qt::AlignCenter);
+        m_groupListLayout->addWidget(emptyLbl);
+    }
+
+    m_groupListScroll->setVisible(m_groupBy != GroupBy::None);
+    if (m_groupSummaryLabel) {
+        m_groupSummaryLabel->setText(tr("%1 groups · %2 expanded").arg(order.size()).arg(expandedCount));
+    }
+
+    applyGroupRowVisibility();
+    updateLayoutGeometry();
+}
+
+void View::applyGroupRowVisibility()
+{
+    if (!m_table || !m_model)
+        return;
+
+    const int rows = m_model->rowCount();
+    if (m_groupBy == GroupBy::None) {
+        for (int r = 0; r < rows; ++r)
+            m_table->setRowHidden(r, false);
+        return;
+    }
+
+    for (int r = 0; r < rows; ++r) {
+        const auto *lot = m_model->lot(m_model->index(r, 0));
+        const QString key = groupKeyForLot(lot);
+        m_table->setRowHidden(r, m_collapsedGroups.contains(key));
+    }
 }
 
 void View::repositionBlockOverlay()

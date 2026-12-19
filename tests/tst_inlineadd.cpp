@@ -334,6 +334,160 @@ private slots:
         waitMs(30);
     }
 
+    void testActiveDrawerAutoFillAndIncrement()
+    {
+        // Smart drawer increment
+        QCOMPARE(View::suggestNextDrawer(u"A1-04"_qs), u"A1-05"_qs);
+        QCOMPARE(View::suggestNextDrawer(u"B12"_qs), u"B13"_qs);
+        QCOMPARE(View::suggestNextDrawer(u"009"_qs), u"010"_qs);
+        QCOMPARE(View::suggestNextDrawer(u"ShelfX"_qs), QString());
+        QCOMPARE(View::suggestNextDrawer(QString()), QString());
+
+        auto *mw = MainWindow::inst();
+        auto *qab = mw->quickAddBar();
+        auto *view1 = mw->activeView();
+        auto *model1 = view1->model();
+        const auto *part3004 = findPart("3004");
+        const auto *blue = BrickLink::core()->color(7);
+        QVERIFY(part3004 && blue);
+
+        const int startRows = model1->rowCount();
+
+        // Add into drawer A1-04
+        qab->setActiveDrawer(u"A1-04"_qs);
+        QCOMPARE(view1->activeDrawer(), u"A1-04"_qs);
+        qab->selectItem(part3004);
+        qab->selectColor(blue);
+        qab->setQuantity(2);
+        qab->setMergeEnabled(true);
+        QVERIFY(qab->addCurrentItem());
+        waitMs(40);
+        QCOMPARE(model1->rowCount(), startRows + 1);
+        QCOMPARE(model1->lots().last()->remarks(), u"A1-04"_qs);
+        QCOMPARE(model1->lots().last()->quantity(), 2);
+
+        // Switch to drawer A1-05: same part+color must NOT merge into A1-04
+        qab->setActiveDrawer(u"A1-05"_qs);
+        qab->setQuantity(3);
+        QVERIFY(qab->addCurrentItem());
+        waitMs(40);
+        QCOMPARE(model1->rowCount(), startRows + 2);
+
+        const BrickLink::Lot *lotA4 = nullptr;
+        const BrickLink::Lot *lotA5 = nullptr;
+        for (const auto *l : model1->lots()) {
+            if (l->item() == part3004 && l->color() == blue) {
+                if (l->remarks() == u"A1-04"_qs) lotA4 = l;
+                if (l->remarks() == u"A1-05"_qs) lotA5 = l;
+            }
+        }
+        QVERIFY(lotA4 && lotA5);
+        QCOMPARE(lotA4->quantity(), 2);
+        QCOMPARE(lotA5->quantity(), 3);
+
+        // Adding again to A1-05 with Merge enabled merges into A1-05 only
+        qab->setQuantity(4);
+        QVERIFY(qab->addCurrentItem());
+        waitMs(40);
+        QCOMPARE(model1->rowCount(), startRows + 2);
+        QCOMPARE(lotA4->quantity(), 2);
+        QCOMPARE(lotA5->quantity(), 7);
+
+        // Per-document active drawer isolation
+        Document *doc2 = Document::create();
+        QVERIFY(doc2 != nullptr);
+        waitMs(120);
+        View *view2 = mw->activeView();
+        QVERIFY(view2 && view2 != view1);
+        QCOMPARE(view2->activeDrawer(), QString());
+        QCOMPARE(qab->activeDrawer(), QString());
+
+        qab->setActiveDrawer(u"B2-01"_qs);
+        QCOMPARE(view2->activeDrawer(), u"B2-01"_qs);
+        QCOMPARE(view1->activeDrawer(), u"A1-05"_qs);
+
+        doc2->close();
+        waitMs(120);
+        QCOMPARE(mw->activeView(), view1);
+        QCOMPARE(qab->activeDrawer(), u"A1-05"_qs);
+    }
+
+    void testPerFileCollapsibleGrouping()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view1 = mw->activeView();
+        auto *model1 = view1->model();
+        QVERIFY(view1 && model1);
+
+        // Group by Drawer (Remarks)
+        view1->setGroupBy(View::GroupBy::Remarks);
+        waitMs(40);
+        QCOMPARE(view1->groupBy(), View::GroupBy::Remarks);
+        QVERIFY(view1->groupKeys().contains(u"A1-04"_qs));
+        QVERIFY(view1->groupKeys().contains(u"A1-05"_qs));
+
+        // Collapse A1-04: only A1-04 rows hidden
+        view1->setGroupCollapsed(u"A1-04"_qs, true);
+        waitMs(30);
+        QVERIFY(view1->isGroupCollapsed(u"A1-04"_qs));
+        QVERIFY(!view1->isGroupCollapsed(u"A1-05"_qs));
+
+        int hiddenA4 = 0;
+        int visibleA5 = 0;
+        for (int r = 0; r < model1->rowCount(); ++r) {
+            const auto *lot = model1->lot(model1->index(r, 0));
+            if (lot->remarks() == u"A1-04"_qs) {
+                QVERIFY(view1->isTableRowHidden(r));
+                ++hiddenA4;
+            } else if (lot->remarks() == u"A1-05"_qs) {
+                QVERIFY(!view1->isTableRowHidden(r));
+                ++visibleA5;
+            }
+        }
+        QVERIFY(hiddenA4 > 0);
+        QVERIFY(visibleA5 > 0);
+
+        // Expand A1-04: all rows visible
+        view1->setGroupCollapsed(u"A1-04"_qs, false);
+        waitMs(30);
+        for (int r = 0; r < model1->rowCount(); ++r)
+            QVERIFY(!view1->isTableRowHidden(r));
+
+        // Solo A1-05: A1-04 collapsed, A1-05 expanded
+        view1->soloGroup(u"A1-05"_qs);
+        waitMs(30);
+        QVERIFY(view1->isGroupCollapsed(u"A1-04"_qs));
+        QVERIFY(!view1->isGroupCollapsed(u"A1-05"_qs));
+
+        // Group by Color
+        view1->setGroupBy(View::GroupBy::Color);
+        waitMs(30);
+        QVERIFY(view1->groupKeys().contains(u"Blue"_qs));
+        view1->setGroupCollapsed(u"Blue"_qs, true);
+        waitMs(30);
+        for (int r = 0; r < model1->rowCount(); ++r) {
+            const auto *lot = model1->lot(model1->index(r, 0));
+            if (lot->color() && lot->color()->name() == u"Blue"_qs)
+                QVERIFY(view1->isTableRowHidden(r));
+        }
+
+        // Per-file isolation: a second document stays ungrouped
+        Document *doc2 = Document::create();
+        waitMs(120);
+        View *view2 = mw->activeView();
+        QVERIFY(view2 && view2 != view1);
+        QCOMPARE(view2->groupBy(), View::GroupBy::None);
+        QCOMPARE(view1->groupBy(), View::GroupBy::Color);
+        doc2->close();
+        waitMs(120);
+
+        // Reset grouping to None
+        view1->setGroupBy(View::GroupBy::None);
+        waitMs(30);
+        for (int r = 0; r < model1->rowCount(); ++r)
+            QVERIFY(!view1->isTableRowHidden(r));
+    }
+
     void captureScreenshots()
     {
         if (!qEnvironmentVariableIsSet("BS_CAPTURE_SCREENSHOTS"))
@@ -444,6 +598,48 @@ private slots:
         mw->resizeDocks({ mpDock }, { 360 }, Qt::Vertical);
         waitMs(400);
         mw->grab().save(u"/home/box/inline_add_multipart_bottom.png"_qs);
+        mpDock->hide();
+
+        // 3. Active Drawer + Per-File Collapsible Grouping (1440x900)
+        auto *view = mw->activeView();
+        mw->move(0, 0);
+        mw->resize(1440, 900);
+        mw->addDockWidget(Qt::RightDockWidgetArea, addDock);
+        mw->addDockWidget(Qt::RightDockWidgetArea, mpDock);
+        mw->tabifyDockWidget(addDock, mpDock);
+        addDock->show();
+        mpDock->show();
+        addDock->raise();
+        mw->resizeDocks({ addDock }, { 490 }, Qt::Horizontal);
+
+        // Add realistic parts across 3 drawers
+        qab->setActiveDrawer(u"A1-03"_qs);
+        qab->selectItem(findPart("3020"));
+        qab->selectColor(BrickLink::core()->color(3));
+        qab->setQuantity(14);
+        qab->addCurrentItem();
+
+        qab->setActiveDrawer(u"A1-04"_qs);
+        qab->selectItem(findPart("3023"));
+        qab->selectColor(BrickLink::core()->color(11));
+        qab->setQuantity(18);
+        qab->addCurrentItem();
+
+        qab->setActiveDrawer(u"A1-05"_qs);
+        qab->selectItem(findPart("3001"));
+        qab->selectColor(BrickLink::core()->color(5));
+        qab->setQuantity(6);
+        qab->addCurrentItem();
+        waitMs(100);
+
+        view->setGroupBy(View::GroupBy::Remarks);
+        view->setGroupCollapsed(u"A1-03"_qs, true);
+        view->setGroupCollapsed(u"__EMPTY__"_qs, true);
+        waitMs(400);
+        mw->grab().save(u"/home/box/inline_add_drawers_grouped.png"_qs);
+
+        view->setGroupBy(View::GroupBy::None);
+        addDock->hide();
         mpDock->hide();
     }
 

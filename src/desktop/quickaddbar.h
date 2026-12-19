@@ -50,6 +50,10 @@ public:
     void setCondition(BrickLink::Condition cond);
     void setMergeEnabled(bool merge);
 
+    QString activeDrawer() const;
+    void setActiveDrawer(const QString &drawer);
+    void promptNewDrawer();
+
     bool addCurrentItem();
 
     // Selects a phone-scanned item (and the predicted color when it is valid) and readies the
@@ -61,6 +65,8 @@ public:
     bool isPhoneCameraRunning() const;
 #endif
 
+    QLineEdit *drawerEdit() const { return m_drawerEdit; }
+    QToolButton *newDrawerButton() const { return m_newDrawerButton; }
     QLineEdit *searchEdit() const { return m_searchEdit; }
     QComboBox *colorCombo() const { return m_colorCombo; }
     QSpinBox *qtySpin() const { return m_qtySpin; }
@@ -100,6 +106,8 @@ private:
     const BrickLink::Item *m_currentItem = nullptr;
     uint m_lastColorId = 11; // Black default
 
+    QLineEdit *m_drawerEdit = nullptr;
+    QToolButton *m_newDrawerButton = nullptr;
     QLineEdit *m_searchEdit = nullptr;
     QStandardItemModel *m_completerModel = nullptr;
     QCompleter *m_completer = nullptr;

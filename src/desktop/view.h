@@ -7,6 +7,8 @@
 
 #include <QWidget>
 #include <QHash>
+#include <QSet>
+#include <QStringList>
 #include <QTimer>
 
 #include "common/actionmanager.h"
@@ -22,6 +24,8 @@ QT_FORWARD_DECLARE_CLASS(QMenu)
 QT_FORWARD_DECLARE_CLASS(QFrame)
 QT_FORWARD_DECLARE_CLASS(QSizeGrip)
 QT_FORWARD_DECLARE_CLASS(QHeaderView)
+QT_FORWARD_DECLARE_CLASS(QScrollArea)
+QT_FORWARD_DECLARE_CLASS(QVBoxLayout)
 
 class MainWindow;
 class Document;
@@ -56,8 +60,37 @@ public:
     double rowHeightFactor() const;
     void setRowHeightFactor(double factor);
 
+    // Per-file active drawer (auto-fills Remarks on add)
+    QString activeDrawer() const { return m_activeDrawer; }
+    void setActiveDrawer(const QString &drawer);
+    static QString suggestNextDrawer(const QString &previous);
+    bool addLotWithDrawer(BrickLink::Lot *lot, bool merge);
+
+    // Per-file collapsible column grouping
+    enum class GroupBy {
+        None = 0,
+        Remarks,
+        Color,
+        Category,
+        Condition,
+        ItemType,
+    };
+
+    GroupBy groupBy() const { return m_groupBy; }
+    void setGroupBy(GroupBy mode);
+    void setGroupCollapsed(const QString &groupKey, bool collapsed);
+    void toggleGroupCollapsed(const QString &groupKey);
+    bool isGroupCollapsed(const QString &groupKey) const;
+    void soloGroup(const QString &groupKey);
+    void expandAllGroups();
+    void collapseAllGroups();
+    bool isTableRowHidden(int row) const;
+    QStringList groupKeys() const { return m_groupOrder; }
+
 signals:
     void currentColumnOrderChanged(const QVector<int> &newOrder);
+    void activeDrawerChanged(const QString &drawer);
+    void groupByChanged(View::GroupBy mode);
 
 protected:
     void resizeEvent(QResizeEvent *e) override;
@@ -75,6 +108,12 @@ private slots:
 private:
     void languageChange();
     void repositionBlockOverlay();
+    void setupGroupingUi();
+    void updateLayoutGeometry();
+    void rebuildGroups();
+    void applyGroupRowVisibility();
+    QString groupKeyForLot(const BrickLink::Lot *lot) const;
+    QString groupDisplayTitle(const QString &groupKey) const;
     QCoro::Task<> partOutItems();
 
     friend class ColumnCmd;
@@ -103,4 +142,19 @@ private:
     double               m_rowHeightFactor = 1.;
 
     ActionManager::ActionTable m_actionTable;
+
+    QString              m_activeDrawer;
+    GroupBy              m_groupBy = GroupBy::None;
+    QSet<QString>        m_collapsedGroups;
+    QStringList          m_groupOrder;
+
+    QFrame *             m_groupControlBar = nullptr;
+    QLabel *             m_groupByLabel = nullptr;
+    QComboBox *          m_groupCombo = nullptr;
+    QToolButton *        m_expandAllBtn = nullptr;
+    QToolButton *        m_collapseAllBtn = nullptr;
+    QLabel *             m_groupSummaryLabel = nullptr;
+    QScrollArea *        m_groupListScroll = nullptr;
+    QWidget *            m_groupListContainer = nullptr;
+    QVBoxLayout *        m_groupListLayout = nullptr;
 };
