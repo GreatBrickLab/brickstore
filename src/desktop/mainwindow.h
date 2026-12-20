@@ -38,6 +38,7 @@ class MultiPartScannerDialog;
 class DrawerRailWidget;
 class CockpitTopBar;
 class CockpitInspectorWidget;
+class CockpitTableActionStrip;
 class ScriptManager;
 class ImportInventoryDialog;
 class ImportOrderDialog;
@@ -86,9 +87,25 @@ public:
     void setSortingCockpitMode(bool enabled);
     bool isSortingCockpitMode() const { return m_sortingCockpitMode; }
     void clampToAvailableScreenGeometry();
+    enum class CockpitLayoutPreset {
+        FastSort = 0,
+        CompactSplit = 1,
+        Full = 2,
+    };
+
     DrawerRailWidget *drawerRail() const { return m_drawerRail; }
     CockpitTopBar *cockpitTopBar() const { return m_cockpitTopBar; }
+    CockpitTableActionStrip *cockpitTableActionStrip() const { return m_tableActionStrip; }
     CockpitInspectorWidget *cockpitInspector() const { return m_cockpitInspector; }
+    QMainWindow *cockpitMainWindow() const { return m_cockpitMainWindow; }
+    QVector<QDockWidget *> cockpitDocks() const { return m_cockpitDocks; }
+    QDockWidget *cockpitDock(const QString &objectName) const;
+
+    void applyCockpitLayoutPreset(CockpitLayoutPreset preset);
+    void saveCustomCockpitLayout();
+    bool restoreCustomCockpitLayout();
+    void setCockpitQuickAddExpanded(bool expanded);
+    bool isCockpitQuickAddExpanded() const { return m_cockpitQuickAddExpanded; }
 
 public slots:
     void blockUpdate(bool blocked);
@@ -157,10 +174,20 @@ private:
     bool m_savedClassicToolbarVisible = true;
     bool m_savedClassicQuickAddVisible = true;
     QByteArray m_savedClassicState;
-    QSplitter *m_cockpitSplitter = nullptr;
+    QMainWindow *m_cockpitMainWindow = nullptr;
     CockpitTopBar *m_cockpitTopBar = nullptr;
+    CockpitTableActionStrip *m_tableActionStrip = nullptr;
     DrawerRailWidget *m_drawerRail = nullptr;
     CockpitInspectorWidget *m_cockpitInspector = nullptr;
+    QDockWidget *m_dockDrawers = nullptr;
+    QDockWidget *m_dockScanner = nullptr;
+    QDockWidget *m_dockViewer3D = nullptr;
+    QDockWidget *m_dockVariants = nullptr;
+    QDockWidget *m_dockAnalytics = nullptr;
+    QDockWidget *m_dockCatalog = nullptr;
+    QVector<QDockWidget *> m_cockpitDocks;
+    QMenu *m_cockpitPanelsMenu = nullptr;
+    bool m_cockpitQuickAddExpanded = false;
     QPointer<MultiPartScannerDialog> m_multipart_dialog;
     QDockWidget *m_multipart_dock = nullptr;
     QPointer<ImportInventoryDialog> m_importinventory_dialog;

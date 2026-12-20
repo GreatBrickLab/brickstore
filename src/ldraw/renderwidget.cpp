@@ -168,6 +168,15 @@ void RenderWidget::languageChange()
 
 bool RenderWidget::eventFilter(QObject *o, QEvent *e)
 {
+    if ((o == m_widget.get()) && ((e->type() == QEvent::Leave) || (e->type() == QEvent::Hide))) {
+        // PartRenderer.qml's HoverHandler sets Qt::SizeAllCursor on the QQuickWidget;
+        // on Windows Qt 6, leaving QQuickWidget onto a sibling widget with no explicit cursor
+        // can leave the native HWND stuck on SizeAllCursor. Clear it explicitly.
+        m_widget->unsetCursor();
+        unsetCursor();
+        if (auto *qw = m_widget->quickWindow())
+            qw->unsetCursor();
+    }
 #if QT_CONFIG(gestures)
     // QQuickWidget::event() doesn't forward NativeGesture to its offscreen window, so
     // trackpad pinches never reach the QML PinchHandler.

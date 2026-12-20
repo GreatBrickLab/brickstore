@@ -18,6 +18,15 @@
 #include <QSizeGrip>
 #include <QSlider>
 #include <QWheelEvent>
+#include <QHideEvent>
+#include <QShowEvent>
+#include <QBuffer>
+#if defined(BS_HAS_QT_MULTIMEDIA)
+#include <QAudioFormat>
+#include <QAudioSink>
+#include <QMediaDevices>
+#include <QAudioDevice>
+#endif
 #include <functional>
 #include <QHeaderView>
 #include <QCloseEvent>
@@ -213,6 +222,7 @@ void ColumnChangeWatcher::disable()
 
 TableView::TableView(QWidget *parent)
     : QTableView(parent)
+    , m_view(qobject_cast<View *>(parent))
 {
     updateMinimumSectionSize();
 }
@@ -248,6 +258,35 @@ void TableView::keyPressEvent(QKeyEvent *e)
     if (e == QKeySequence::Copy) {
         e->ignore();
         return;
+    }
+
+    // Fast Sorting Cockpit keyboard stepping when no cell editor is open
+    if (m_view && m_view->isCockpitMode() && (state() != EditingState)
+        && (e->modifiers() == Qt::NoModifier || e->modifiers() == Qt::ShiftModifier || e->modifiers() == Qt::KeypadModifier)) {
+        const int key = e->key();
+        if (key == Qt::Key_Plus || key == Qt::Key_Equal) {
+            if (m_view->stepSelectedLotQuantity(+1)) {
+                e->accept();
+                return;
+            }
+        } else if (key == Qt::Key_Minus || key == Qt::Key_Underscore) {
+            if (m_view->stepSelectedLotQuantity(-1)) {
+                e->accept();
+                return;
+            }
+        } else if (key == Qt::Key_Delete) {
+            if (m_view->deleteSelectedLotsUndoable()) {
+                e->accept();
+                return;
+            }
+        } else if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+            bool handled = false;
+            emit m_view->confirmPreviewSwapRequested(&handled);
+            if (handled) {
+                e->accept();
+                return;
+            }
+        }
     }
 
     QTableView::keyPressEvent(e);
@@ -445,6 +484,8 @@ View::View(Document *document, QWidget *parent)
     m_header->setHighlightSections(false);
     m_header->setSortIndicatorShown(false);
     m_table->setHorizontalHeader(m_header);
+    m_table->setCursor(Qt::ArrowCursor);
+    m_table->viewport()->setCursor(Qt::ArrowCursor);
     m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setAlternatingRowColors(true);
@@ -882,8 +923,11 @@ void View::setActiveDrawer(const QString &drawer)
         m_allowEmptyDrawer = false;
     if (m_activeDrawer == trimmed)
         return;
+    const bool hadDrawer = !m_activeDrawer.isEmpty();
     m_activeDrawer = trimmed;
     emit activeDrawerChanged(m_activeDrawer);
+    if (m_cockpitMode && hadDrawer && !trimmed.isEmpty())
+        playFeedbackTone(FeedbackTone::DrawerSwitched);
     if (m_groupBy == GroupBy::Remarks)
         rebuildGroups();
 }
@@ -969,8 +1013,9 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
             BrickLink::Lot *existing = existingLots.at(i);
             if (DocumentModel::canLotsBeMerged(*lot, *existing)
                 && existing->remarks() == lot->remarks()) {
+                const int addedQty = lot->quantity();
                 BrickLink::Lot updated(*existing);
-                updated.setQuantity(existing->quantity() + lot->quantity());
+                updated.setQuantity(existing->quantity() + addedQty);
                 m_model->changeLot(existing, updated);
                 delete lot;
                 m_lastAddedLot = existing;
@@ -982,6 +1027,10 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
                     rebuildGroups();
                 else if (m_drawerFilter.has_value())
                     applyGroupRowVisibility();
+                if (m_cockpitMode) {
+                    flashLotRow(existing, tr("+%1 (now %2)").arg(addedQty).arg(existing->quantity()));
+                    playFeedbackTone(FeedbackTone::MergedPart);
+                }
                 return true;
             }
         }
@@ -994,6 +1043,11 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
                     if (auto *added = view->model()->lot(view->model()->index(lastAddedRow, 0))) {
                         view->m_lastAddedLot = added;
                         emit view->lotAdded(added);
+                        if (view->m_cockpitMode) {
+                            view->flashLotRow(added, tr("Added %1× %2").arg(added->quantity())
+                                .arg(added->item() ? QString::fromLatin1(added->item()->id()) : QString()));
+                            playFeedbackTone(FeedbackTone::NewPart);
+                        }
                     }
                     if (view->m_drawerFilter.has_value())
                         view->applyGroupRowVisibility();
@@ -1135,32 +1189,48 @@ void View::setCockpitMode(bool enabled)
         return;
     m_cockpitMode = enabled;
 
-    if (m_header) {
-        const int colCount = std::min(m_header->count(), int(DocumentModel::FieldCount));
+    if (m_header && m_document) {
         if (enabled) {
-            m_savedClassicHiddenCols.resize(colCount);
-            for (int c = 0; c < colCount; ++c)
-                m_savedClassicHiddenCols[c] = m_header->isSectionHidden(c);
-
-            static const QSet<int> cockpitCols = {
-                DocumentModel::Index,
-                DocumentModel::Picture,
-                DocumentModel::PartNo,
-                DocumentModel::Description,
-                DocumentModel::Condition,
-                DocumentModel::Color,
-                DocumentModel::Quantity,
-                DocumentModel::Remarks,
-                DocumentModel::Price,
-                DocumentModel::Total,
-            };
-            for (int c = 0; c < colCount; ++c)
-                m_header->setSectionHidden(c, !cockpitCols.contains(c));
-        } else if (!m_savedClassicHiddenCols.isEmpty()) {
-            const int restoreCount = std::min(colCount, static_cast<int>(m_savedClassicHiddenCols.size()));
-            for (int c = 0; c < restoreCount; ++c)
-                m_header->setSectionHidden(c, m_savedClassicHiddenCols.at(c));
-            m_savedClassicHiddenCols.clear();
+            m_savedClassicColumnState = m_document->saveColumnsState();
+            const QString customLayoutId = Config::inst()->value(u"MainWindow/SortingCockpit/ColumnLayoutId"_qs).toString();
+            if (!customLayoutId.isEmpty() && (customLayoutId != u"@@sorting-cockpit"_qs)) {
+                m_document->setColumnLayoutFromId(customLayoutId);
+            } else {
+                applySortingCockpitColumnLayout();
+            }
+            const bool savedLarge = Config::inst()->value(u"MainWindow/SortingCockpit/LargeThumbs"_qs, false).toBool();
+            setLargeThumbs(savedLarge);
+        } else {
+            setLargeThumbs(false);
+            if (!m_savedClassicColumnState.isEmpty()) {
+                try {
+                    auto [columnData, sortColumns] = Document::parseColumnsState(m_savedClassicColumnState);
+                    if (m_ccw)
+                        m_ccw->disable();
+                    const int colCount = std::min(m_header->count(), static_cast<int>(columnData.size()));
+                    QVector<QPair<int, int>> order;
+                    order.reserve(colCount);
+                    for (int li = 0; li < colCount; ++li)
+                        order.append({ columnData.at(li).m_visualIndex, li });
+                    std::sort(order.begin(), order.end());
+                    for (int vi = 0; vi < order.size(); ++vi) {
+                        const int li = order.at(vi).second;
+                        const int curVi = m_header->visualIndex(li);
+                        if (curVi != vi && curVi >= 0)
+                            m_header->moveSection(curVi, vi);
+                    }
+                    for (int li = 0; li < colCount; ++li) {
+                        m_header->setSectionHidden(li, columnData.at(li).m_hidden);
+                        if (columnData.at(li).m_size > 0)
+                            m_header->resizeSection(li, columnData.at(li).m_size);
+                    }
+                    if (m_ccw)
+                        m_ccw->enable();
+                    Q_UNUSED(sortColumns)
+                } catch (const Exception &) {
+                }
+                m_savedClassicColumnState.clear();
+            }
         }
     }
 
@@ -1168,15 +1238,229 @@ void View::setCockpitMode(bool enabled)
     autoRestoreActiveDrawerFromModel();
 }
 
+void View::applySortingCockpitColumnLayout()
+{
+    if (!m_header || !m_document)
+        return;
+    const auto cd = m_document->sortingCockpitColumnLayout();
+    const int colCount = std::min(m_header->count(), static_cast<int>(cd.size()));
+    if (m_ccw)
+        m_ccw->disable();
+    QVector<QPair<int, int>> order;
+    order.reserve(colCount);
+    for (int li = 0; li < colCount; ++li)
+        order.append({ cd.at(li).m_visualIndex, li });
+    std::sort(order.begin(), order.end());
+    for (int vi = 0; vi < order.size(); ++vi) {
+        const int li = order.at(vi).second;
+        const int curVi = m_header->visualIndex(li);
+        if (curVi != vi && curVi >= 0)
+            m_header->moveSection(curVi, vi);
+    }
+    for (int li = 0; li < colCount; ++li) {
+        m_header->setSectionHidden(li, cd.at(li).m_hidden);
+        if (!cd.at(li).m_hidden && cd.at(li).m_size > 0)
+            m_header->resizeSection(li, cd.at(li).m_size);
+    }
+    if (m_ccw)
+        m_ccw->enable();
+}
+
+void View::setLargeThumbs(bool large)
+{
+    m_largeThumbs = large;
+    if (m_cockpitMode)
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/LargeThumbs"_qs, large);
+    if (m_table) {
+        if (auto *dd = qobject_cast<DocumentDelegate *>(m_table->itemDelegate())) {
+            const int baseH = dd->defaultItemHeight(m_table);
+            m_table->verticalHeader()->setDefaultSectionSize(large ? std::max(68, baseH * 2) : baseH);
+        }
+        if (m_header && !m_header->isSectionHidden(DocumentModel::Picture))
+            m_header->resizeSection(DocumentModel::Picture, large ? 82 : 58);
+    }
+    emit largeThumbsChanged(large);
+}
+
+bool View::assignActiveDrawerToSelectedLots()
+{
+    if (!m_model || m_activeDrawer.isEmpty())
+        return false;
+    const auto lots = selectedLots();
+    if (lots.isEmpty())
+        return false;
+    m_model->undoStack()->beginMacro(tr("Assign drawer %1").arg(m_activeDrawer));
+    for (BrickLink::Lot *lot : lots) {
+        if (!lot || lot->remarks() == m_activeDrawer)
+            continue;
+        BrickLink::Lot updated(*lot);
+        updated.setRemarks(m_activeDrawer);
+        m_model->changeLot(lot, updated);
+    }
+    m_model->undoStack()->endMacro();
+    return true;
+}
+
+bool View::stepSelectedLotQuantity(int delta)
+{
+    if (!m_model || delta == 0)
+        return false;
+    BrickLink::Lot *lot = selectedRowLot();
+    if (!lot)
+        return false;
+    const int nextQty = std::max(1, lot->quantity() + delta);
+    if (nextQty == lot->quantity())
+        return false;
+    BrickLink::Lot updated(*lot);
+    updated.setQuantity(nextQty);
+    m_model->changeLot(lot, updated);
+    flashLotRow(lot, tr("Qty %1").arg(nextQty));
+    return true;
+}
+
+void View::flashLotRow(BrickLink::Lot *lot, const QString &badgeText)
+{
+    emit rowFlashed(lot, badgeText);
+    if (!m_table || !m_model || !lot)
+        return;
+    const QModelIndex idx = m_model->index(lot);
+    if (!idx.isValid())
+        return;
+    m_flashLot = lot;
+    m_flashStep = 0;
+    if (!m_flashOverlay) {
+        m_flashOverlay = new QFrame(m_table->viewport());
+        m_flashOverlay->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_flashOverlay->setFrameShape(QFrame::NoFrame);
+    }
+    if (!m_flashTimer) {
+        m_flashTimer = new QTimer(this);
+        m_flashTimer->setInterval(55);
+        connect(m_flashTimer, &QTimer::timeout, this, [this]() {
+            if (!m_flashOverlay || !m_flashLot || !m_model || !m_table) {
+                if (m_flashOverlay)
+                    m_flashOverlay->hide();
+                m_flashTimer->stop();
+                return;
+            }
+            ++m_flashStep;
+            if (m_flashStep >= 11) {
+                m_flashOverlay->hide();
+                m_flashTimer->stop();
+                m_flashLot = nullptr;
+                return;
+            }
+            const QModelIndex cur = m_model->index(m_flashLot);
+            if (!cur.isValid()) {
+                m_flashOverlay->hide();
+                m_flashTimer->stop();
+                return;
+            }
+            const int alpha = std::max(0, 95 - m_flashStep * 9);
+            const QRect vr = m_table->visualRect(cur);
+            m_flashOverlay->setGeometry(0, vr.top(), m_table->viewport()->width(), vr.height());
+            m_flashOverlay->setStyleSheet(QStringLiteral("background: rgba(238, 172, 40, %1);").arg(alpha));
+            m_flashOverlay->show();
+            m_flashOverlay->raise();
+        });
+    }
+    const QRect vr = m_table->visualRect(idx);
+    m_flashOverlay->setGeometry(0, vr.top(), m_table->viewport()->width(), vr.height());
+    m_flashOverlay->setStyleSheet(u"background: rgba(238, 172, 40, 95);"_qs);
+    m_flashOverlay->show();
+    m_flashOverlay->raise();
+    m_flashTimer->start();
+}
+
+bool View::isAudioMuted()
+{
+    return Config::inst()->value(u"MainWindow/SortingCockpit/AudioMuted"_qs, false).toBool();
+}
+
+void View::setAudioMuted(bool muted)
+{
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/AudioMuted"_qs, muted);
+}
+
+void View::playFeedbackTone(FeedbackTone tone)
+{
+    if (isAudioMuted())
+        return;
+    if (qEnvironmentVariableIsSet("BS_DISABLE_AUDIO")
+        || QCoreApplication::applicationName().contains(u"tst_"_qs)
+        || QGuiApplication::platformName() == u"offscreen"_qs) {
+        return;
+    }
+#if defined(BS_HAS_QT_MULTIMEDIA)
+    const QAudioDevice dev = QMediaDevices::defaultAudioOutput();
+    if (dev.isNull())
+        return;
+
+    QAudioFormat fmt;
+    fmt.setSampleRate(22050);
+    fmt.setChannelCount(1);
+    fmt.setSampleFormat(QAudioFormat::Int16);
+    if (!dev.isFormatSupported(fmt))
+        return;
+
+    auto synth = [&](double freqHz, int ms, double gain) -> QByteArray {
+        const int samples = (fmt.sampleRate() * ms) / 1000;
+        QByteArray out(samples * int(sizeof(qint16)), Qt::Uninitialized);
+        auto *dst = reinterpret_cast<qint16 *>(out.data());
+        constexpr double twoPi = 6.283185307179586;
+        for (int i = 0; i < samples; ++i) {
+            const double env = std::min(1.0, std::min(i / 110.0, (samples - i) / 180.0));
+            const double s = std::sin(twoPi * freqHz * double(i) / double(fmt.sampleRate())) * env * gain;
+            dst[i] = static_cast<qint16>(std::clamp(s * 32767.0, -32767.0, 32767.0));
+        }
+        return out;
+    };
+
+    QByteArray pcm;
+    switch (tone) {
+    case FeedbackTone::NewPart:
+        pcm = synth(880.0, 65, 0.14);
+        break;
+    case FeedbackTone::MergedPart:
+        pcm = synth(660.0, 45, 0.13) + synth(990.0, 55, 0.14);
+        break;
+    case FeedbackTone::DrawerSwitched:
+        pcm = synth(520.0, 55, 0.12);
+        break;
+    }
+
+    auto *sink = new QAudioSink(dev, fmt, qApp);
+    auto *buf = new QBuffer(sink);
+    buf->setData(pcm);
+    buf->open(QIODevice::ReadOnly);
+    QObject::connect(sink, &QAudioSink::stateChanged, sink, [sink](QAudio::State st) {
+        if (st == QAudio::IdleState || st == QAudio::StoppedState)
+            sink->deleteLater();
+    });
+    sink->start(buf);
+#else
+    Q_UNUSED(tone)
+#endif
+}
+
 void View::applyCockpitTableStyle()
 {
     if (!m_table)
         return;
+    // Always keep normal arrow cursor on table cells and header sections (never stuck SizeAllCursor).
+    m_table->setCursor(Qt::ArrowCursor);
+    m_table->viewport()->setCursor(Qt::ArrowCursor);
+
     if (!m_cockpitMode) {
         m_table->setStyleSheet(QString());
+        if (m_header)
+            m_header->setPalette(QApplication::palette("QHeaderView"));
         return;
     }
 
+    // Do NOT apply a QHeaderView::section QSS rule here: QStyleSheetStyle replaces
+    // BrickStoreProxyStyle on HeaderView, hiding multi-column sort arrows and breaking header UX.
+    // Style the table via QSS for QTableView only, and style HeaderView via QPalette.
     const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
     if (isDark) {
         m_table->setStyleSheet(uR"(
@@ -1189,17 +1473,15 @@ void View::applyCockpitTableStyle()
                 selection-background-color: #0b5b75;
                 selection-color: #ffffff;
             }
-            QHeaderView::section {
-                background: #22272e;
-                color: #8b949e;
-                border: none;
-                border-bottom: 1px solid #373e47;
-                border-right: 1px solid #2d333b;
-                padding: 6px 8px;
-                font-size: 11px;
-                font-weight: 600;
-            }
         )"_qs);
+        if (m_header) {
+            QPalette hp = QApplication::palette("QHeaderView");
+            hp.setColor(QPalette::Button, QColor(u"#22272e"_qs));
+            hp.setColor(QPalette::Window, QColor(u"#22272e"_qs));
+            hp.setColor(QPalette::ButtonText, QColor(u"#c9d1d9"_qs));
+            hp.setColor(QPalette::Text, QColor(u"#c9d1d9"_qs));
+            m_header->setPalette(hp);
+        }
     } else {
         m_table->setStyleSheet(uR"(
             QTableView {
@@ -1211,17 +1493,21 @@ void View::applyCockpitTableStyle()
                 selection-background-color: #033d4f;
                 selection-color: #ffffff;
             }
-            QHeaderView::section {
-                background: #f6f8fa;
-                color: #475569;
-                border: none;
-                border-bottom: 1px solid #dce3ea;
-                border-right: 1px solid #e2e8f0;
-                padding: 6px 8px;
-                font-size: 11px;
-                font-weight: 600;
-            }
         )"_qs);
+        if (m_header) {
+            QPalette hp = QApplication::palette("QHeaderView");
+            hp.setColor(QPalette::Button, QColor(u"#f6f8fa"_qs));
+            hp.setColor(QPalette::Window, QColor(u"#f6f8fa"_qs));
+            hp.setColor(QPalette::ButtonText, QColor(u"#334155"_qs));
+            hp.setColor(QPalette::Text, QColor(u"#334155"_qs));
+            m_header->setPalette(hp);
+        }
+    }
+    if (m_header) {
+        m_header->setConfigurable(true);
+        m_header->setSectionsClickable(true);
+        m_header->setSectionsMovable(true);
+        m_header->unsetCursor();
     }
 }
 
@@ -1440,17 +1726,23 @@ constexpr int AltPopupMinTile = 76;
 constexpr int AltPopupMaxTile = 200;
 constexpr int AltPopupSpacing = 6;
 
+// In-process fallback alongside Config so rapid reopen never loses the user's size/zoom.
+int s_lastAltPopupTile = 0;
+QSize s_lastAltPopupSize;
+
 // Picture-only alternate parts / mold variants popout. The user can resize it with the
 // corner grip, the Small <-> Large slider, or Ctrl+Wheel; photos scale with the tile size
-// and the grid reflows to the popup width. The chosen tile size is remembered.
+// and the grid reflows to the popup width. The chosen tile and popup size are remembered.
 class AltPartGridPopup : public QFrame
 {
 public:
-    AltPartGridPopup(View *view, BrickLink::Lot *lot, const QVector<const BrickLink::Item *> &items)
+    AltPartGridPopup(View *view, BrickLink::Lot *lot, const QVector<const BrickLink::Item *> &items,
+                     std::function<void(const BrickLink::Lot *)> onClosed)
         : QFrame(view, Qt::Popup)
         , m_view(view)
         , m_lot(lot)
         , m_items(items)
+        , m_onClosed(std::move(onClosed))
     {
         setAttribute(Qt::WA_DeleteOnClose);
         setObjectName(u"AltPartGridPopup"_qs);
@@ -1507,7 +1799,6 @@ public:
             const BrickLink::Item *cand = items.at(i);
             auto *tile = new QToolButton(m_host);
             tile->setObjectName(u"AltPartTile"_qs);
-            tile->setProperty("altItem", QVariant::fromValue(const_cast<BrickLink::Item *>(const_cast<BrickLink::Item *>(cand))));
             tile->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
             tile->setCursor(Qt::PointingHandCursor);
             tile->setText(QString::fromLatin1(cand->id()));
@@ -1555,20 +1846,40 @@ public:
             m_tiles.append(tile);
         }
 
-        m_tile = std::clamp(Config::inst()->value(u"MainWindow/SortingCockpit/AltPopupTile"_qs, AltPopupMinTile).toInt(),
-                            AltPopupMinTile, AltPopupMaxTile);
-        m_slider->setValue(m_tile);
-        connect(m_slider, &QSlider::valueChanged, this, [this](int v) { setTileSize(v, true); });
+        // Restore tile size from Config (falling back to in-memory cache)
+        int cfgTile = Config::inst()->value(u"MainWindow/SortingCockpit/AltPopupTile"_qs, 0).toInt();
+        if (cfgTile < AltPopupMinTile && s_lastAltPopupTile >= AltPopupMinTile)
+            cfgTile = s_lastAltPopupTile;
+        m_tile = std::clamp(cfgTile > 0 ? cfgTile : AltPopupMinTile, AltPopupMinTile, AltPopupMaxTile);
+        {
+            const QSignalBlocker blocker(m_slider);
+            m_slider->setValue(m_tile);
+        }
+        connect(m_slider, &QSlider::valueChanged, this, [this](int v) {
+            if (!m_restoring)
+                setTileSize(v, true);
+        });
 
         applyTileSize();
+
+        // Restore popup size from explicit W/H keys, QSize key, or in-memory cache
+        const int cfgW = Config::inst()->value(u"MainWindow/SortingCockpit/AltPopupWidth"_qs, 0).toInt();
+        const int cfgH = Config::inst()->value(u"MainWindow/SortingCockpit/AltPopupHeight"_qs, 0).toInt();
+        QSize saved = (cfgW > 0 && cfgH > 0)
+            ? QSize(cfgW, cfgH)
+            : Config::inst()->value(u"MainWindow/SortingCockpit/AltPopupSize"_qs).toSize();
+        if ((!saved.isValid() || saved.width() <= 0 || saved.height() <= 0) && s_lastAltPopupSize.isValid())
+            saved = s_lastAltPopupSize;
+
         const int n = static_cast<int>(m_tiles.size());
         const int cols = std::min(n, 4);
         const int rows = (n + cols - 1) / cols;
-        const QSize saved = Config::inst()->value(u"MainWindow/SortingCockpit/AltPopupSize"_qs).toSize();
         if (saved.isValid() && (saved.width() > 0) && (saved.height() > 0))
-            resize(saved.expandedTo(minimumSize()));
+            m_targetSize = saved.expandedTo(minimumSize());
         else
-            resize(cols * (m_tile + AltPopupSpacing) + 34, std::min(rows, 4) * (m_tile + AltPopupSpacing) + 64);
+            m_targetSize = QSize(cols * (m_tile + AltPopupSpacing) + 34,
+                                 std::min(rows, 4) * (m_tile + AltPopupSpacing) + 64).expandedTo(minimumSize());
+        resize(m_targetSize);
         reflow();
     }
 
@@ -1588,19 +1899,63 @@ public:
         applyTileSize();
         if (resizePopup) {
             const double f = double(t) / double(old);
-            resize(QSize(qRound(width() * f), qRound(height() * f)).expandedTo(minimumSize()));
+            const QSize next = QSize(qRound(width() * f), qRound(height() * f)).expandedTo(minimumSize());
+            resize(next);
+            m_targetSize = next;
         }
         reflow();
         savePrefs();
     }
 
 protected:
+    void showEvent(QShowEvent *e) override
+    {
+        QFrame::showEvent(e);
+        if (m_restoring) {
+            if (m_targetSize.isValid() && size() != m_targetSize)
+                resize(m_targetSize);
+            reflow();
+            QTimer::singleShot(0, this, [this]() {
+                if (m_targetSize.isValid() && size() != m_targetSize)
+                    resize(m_targetSize);
+                reflow();
+                m_restoring = false;
+            });
+        }
+    }
+
     void resizeEvent(QResizeEvent *e) override
     {
         QFrame::resizeEvent(e);
         reflow();
-        if (isVisible())
+        if (!m_restoring && isVisible()) {
+            m_targetSize = size();
             savePrefs();
+        }
+    }
+
+    void hideEvent(QHideEvent *e) override
+    {
+        if (!m_restoring)
+            savePrefs();
+        if (!m_closedNotified) {
+            m_closedNotified = true;
+            if (m_onClosed)
+                m_onClosed(m_lot);
+        }
+        QFrame::hideEvent(e);
+    }
+
+    void closeEvent(QCloseEvent *e) override
+    {
+        if (!m_restoring)
+            savePrefs();
+        if (!m_closedNotified) {
+            m_closedNotified = true;
+            if (m_onClosed)
+                m_onClosed(m_lot);
+        }
+        QFrame::closeEvent(e);
     }
 
     void wheelEvent(QWheelEvent *e) override
@@ -1649,13 +2004,18 @@ private:
 
     void savePrefs() const
     {
+        s_lastAltPopupTile = m_tile;
+        s_lastAltPopupSize = size();
         Config::inst()->setValue(u"MainWindow/SortingCockpit/AltPopupTile"_qs, m_tile);
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/AltPopupWidth"_qs, width());
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/AltPopupHeight"_qs, height());
         Config::inst()->setValue(u"MainWindow/SortingCockpit/AltPopupSize"_qs, size());
     }
 
     View *m_view;
     BrickLink::Lot *m_lot;
     QVector<const BrickLink::Item *> m_items;
+    std::function<void(const BrickLink::Lot *)> m_onClosed;
     QVector<QToolButton *> m_tiles;
     QVector<std::function<void()>> m_refreshers;
     QSlider *m_slider = nullptr;
@@ -1664,6 +2024,9 @@ private:
     QGridLayout *m_grid = nullptr;
     int m_tile = AltPopupMinTile;
     int m_cols = 0;
+    QSize m_targetSize;
+    bool m_restoring = true;
+    bool m_closedNotified = false;
 };
 
 } // namespace
@@ -1676,11 +2039,21 @@ void View::showAlternatePartPopup(const QModelIndex &index)
     if (!lot || !lot->item())
         return;
 
+    // Clicking the exact same image cell right after its popout closed toggles it closed
+    // instead of immediately reopening it.
+    if ((lot == m_lastAltPopupLot) && m_lastAltPopupClosed.isValid() && (m_lastAltPopupClosed.elapsed() < 350)) {
+        m_lastAltPopupLot = nullptr;
+        return;
+    }
+
     const auto items = alternateItemsForLot(lot);
     if (items.size() <= 1)
         return; // nothing else this row could have been
 
-    auto *popup = new AltPartGridPopup(this, lot, items);
+    auto *popup = new AltPartGridPopup(this, lot, items, [this](const BrickLink::Lot *closedLot) {
+        m_lastAltPopupLot = closedLot;
+        m_lastAltPopupClosed.restart();
+    });
     const QPoint pos = m_table->viewport()->mapToGlobal(m_table->visualRect(index).bottomLeft());
     popup->move(pos);
     popup->show();

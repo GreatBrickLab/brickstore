@@ -9,6 +9,7 @@
 #include <QWidget>
 #include <QHash>
 #include <QImage>
+#include <QElapsedTimer>
 #include <QSet>
 #include <QStringList>
 #include <QTimer>
@@ -125,6 +126,19 @@ public:
     bool isCockpitMode() const { return m_cockpitMode; }
     void autoRestoreActiveDrawerFromModel();
 
+    void setLargeThumbs(bool large);
+    bool isLargeThumbs() const { return m_largeThumbs; }
+
+    void applySortingCockpitColumnLayout();
+    bool assignActiveDrawerToSelectedLots();
+    bool stepSelectedLotQuantity(int delta);
+    void flashLotRow(BrickLink::Lot *lot, const QString &badgeText = QString());
+
+    enum class FeedbackTone { NewPart, MergedPart, DrawerSwitched };
+    static void playFeedbackTone(FeedbackTone tone);
+    static bool isAudioMuted();
+    static void setAudioMuted(bool muted);
+
     void setLotScanCandidates(const BrickLink::Lot *lot,
                               const QVector<LotScanCandidate> &candidates,
                               const QImage &capturedPhoto = QImage());
@@ -160,6 +174,9 @@ signals:
     void lotAdded(BrickLink::Lot *lot);
     void lotScanMetaChanged(const BrickLink::Lot *lot);
     void lotSelectionChanged();
+    void rowFlashed(BrickLink::Lot *lot, const QString &badgeText);
+    void confirmPreviewSwapRequested(bool *handled);
+    void largeThumbsChanged(bool large);
     void lotScanMetaRestored(const BrickLink::Lot *lot);
 
 protected:
@@ -222,7 +239,14 @@ private:
     std::optional<QString> m_drawerFilter;
     bool                 m_groupControlBarHidden = false;
     bool                 m_cockpitMode = false;
-    QVector<bool>        m_savedClassicHiddenCols;
+    QByteArray           m_savedClassicColumnState;
+    bool                 m_largeThumbs = false;
+    const BrickLink::Lot *m_lastAltPopupLot = nullptr;
+    QElapsedTimer        m_lastAltPopupClosed;
+    QFrame *             m_flashOverlay = nullptr;
+    QTimer *             m_flashTimer = nullptr;
+    BrickLink::Lot *     m_flashLot = nullptr;
+    int                  m_flashStep = 0;
     QHash<const BrickLink::Lot *, LotScanMeta> m_lotScanMeta;
     QVector<DeletedRowScan> m_deletedRowScans; // per-session archive so Ctrl+Z restores scan data
     int m_pendingDeleteRow = -1;

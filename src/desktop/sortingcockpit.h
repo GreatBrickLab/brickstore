@@ -132,16 +132,13 @@ public:
     void applyTheme();
     void setInspectorOpen(bool open);
 
-    QToolButton *autoAddButton() const { return m_autoAddBtn; }
-    QPushButton *phoneScanButton() const { return m_phoneScanBtn; }
+    QToolButton *panelsButton() const { return m_panelsBtn; }
     QToolButton *inspectorButton() const { return m_inspectorBtn; }
     QToolButton *classicViewButton() const { return m_classicViewBtn; }
 
 signals:
-    void phoneScanRequested();
     void inspectorToggled(bool open);
     void classicViewRequested();
-    void undoRequested();
 
 protected:
     void changeEvent(QEvent *e) override;
@@ -161,14 +158,70 @@ private:
     QLabel *m_brandBadge = nullptr;
     QLineEdit *m_docTitleEdit = nullptr;
     QLabel *m_summaryPill = nullptr;
-    QToolButton *m_autoAddBtn = nullptr;
-    QPushButton *m_phoneScanBtn = nullptr;
+    QToolButton *m_panelsBtn = nullptr;
     QToolButton *m_inspectorBtn = nullptr;
     QToolButton *m_classicViewBtn = nullptr;
-    QToolButton *m_columnLayoutBtn = nullptr;
+};
+
+class CockpitTableActionStrip : public QFrame
+{
+    Q_OBJECT
+public:
+    explicit CockpitTableActionStrip(QWidget *parent = nullptr);
+
+    void attach(View *view, QuickAddBar *quickAddBar);
+    void applyTheme();
+    void refreshState();
+    void refreshQuickColors();
+    void setQuickAddExpanded(bool expanded);
+    bool isQuickAddExpanded() const;
+    BrickLink::Condition stickyCondition() const { return m_stickyCondition; }
+    void setStickyCondition(BrickLink::Condition cond);
+    void showFlashBadge(const QString &text);
+
+    QToolButton *deleteRowButton() const { return m_deleteRowBtn; }
+    QToolButton *undoButton() const { return m_undoBtn; }
+    QToolButton *columnsButton() const { return m_columnsBtn; }
+    QToolButton *assignDrawerButton() const { return m_assignDrawerBtn; }
+    QToolButton *conditionButton() const { return m_condBtn; }
+    QToolButton *largeThumbsButton() const { return m_thumbSizeBtn; }
+    QToolButton *muteButton() const { return m_muteBtn; }
+    QToolButton *quickAddToggleButton() const { return m_quickAddToggleBtn; }
+    QLabel *flashBadgeLabel() const { return m_flashBadge; }
+    QVector<QToolButton *> quickColorButtons() const { return m_colorChips; }
+
+signals:
+    void quickAddToggled(bool expanded);
+
+protected:
+    void changeEvent(QEvent *e) override;
+
+private:
+    void disconnectModel();
+
+    QPointer<View> m_view;
+    QPointer<DocumentModel> m_model;
+    QPointer<QuickAddBar> m_quickAddBar;
+    QVector<QMetaObject::Connection> m_modelConns;
+    bool m_applyingTheme = false;
+    int m_lastThemeDark = -1;
+    BrickLink::Condition m_stickyCondition = BrickLink::Condition::Used;
+
     QToolButton *m_deleteRowBtn = nullptr;
+    QToolButton *m_undoBtn = nullptr;
+    QToolButton *m_columnsBtn = nullptr;
+    QToolButton *m_assignDrawerBtn = nullptr;
+    QLabel *m_drawerChip = nullptr;
+    QToolButton *m_condBtn = nullptr;
+    QToolButton *m_thumbSizeBtn = nullptr;
+    QToolButton *m_muteBtn = nullptr;
+    QToolButton *m_quickAddToggleBtn = nullptr;
 
-
+    QWidget *m_colorStripHost = nullptr;
+    QHBoxLayout *m_colorStripLayout = nullptr;
+    QVector<QToolButton *> m_colorChips;
+    QLabel *m_flashBadge = nullptr;
+    QTimer *m_flashBadgeTimer = nullptr;
 };
 
 class CockpitInspectorWidget : public QFrame
@@ -211,9 +264,23 @@ public:
     int processMultiPartImage(const QImage &image);
     int multiPartDetectedCount() const { return static_cast<int>(m_mpParts.size()); }
 
+    // Standalone dockable panel widgets (hosted in QDockWidgets inside Cockpit QMainWindow)
+    QWidget *scannerPanel() const { return m_scannerPanel; }
+    QWidget *viewer3DPanel() const { return m_viewer3DPanel; }
+    QWidget *variantsPanel() const { return m_variantsPanel; }
+    QWidget *analyticsPanel() const { return m_analyticsPanel; }
+    QWidget *catalogPanel() const { return m_catalogPanel; }
+
+    QToolButton *autoAddButton() const { return m_autoAddBtn; }
+    QPushButton *phoneStatusButton() const { return m_phoneStatusBtn; }
+    PictureWidget *pictureWidget() const { return m_pictureWidget; }
+    bool isPreviewingVariant() const { return m_previewVariant != nullptr; }
+    bool confirmPreviewSwap();
+
 signals:
     void connectPhoneRequested();
     void openClassicCatalogRequested();
+    void panelActivationRequested(Tab tab);
 
 protected:
     void changeEvent(QEvent *e) override;
@@ -319,6 +386,14 @@ private:
 #endif
 
     // Scan -> Phone
+    QWidget *m_scannerPanel = nullptr;
+    QWidget *m_viewer3DPanel = nullptr;
+    QWidget *m_variantsPanel = nullptr;
+    QWidget *m_analyticsPanel = nullptr;
+    QWidget *m_catalogPanel = nullptr;
+    Tab m_activeTab = TabScan;
+    QToolButton *m_autoAddBtn = nullptr;
+    QPushButton *m_phoneStatusBtn = nullptr;
     QLabel *m_phoneStatusBadge = nullptr;
     QLabel *m_phoneStatusDetail = nullptr;
     QLabel *m_phoneQrLabel = nullptr;

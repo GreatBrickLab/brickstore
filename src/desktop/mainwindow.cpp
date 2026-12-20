@@ -13,6 +13,7 @@
 #include <QLabel>
 #include <QToolButton>
 #include <QDockWidget>
+#include <QShortcut>
 #include <QFont>
 #include <QStyle>
 #include <QWidgetAction>
@@ -145,6 +146,8 @@ QCoro::Task<> MainWindow::shutdown()
 #endif
 
         Config::inst()->setValue(u"MainWindow/Layout/Geometry"_qs, saveGeometry());
+        if (m_sortingCockpitMode && m_cockpitMainWindow)
+            Config::inst()->setValue(u"MainWindow/SortingCockpit/DockState"_qs, m_cockpitMainWindow->saveState(1));
         Config::inst()->setValue(u"MainWindow/Layout/State"_qs,
                                  (m_sortingCockpitMode && !m_savedClassicState.isEmpty())
                                      ? m_savedClassicState
@@ -462,19 +465,24 @@ void MainWindow::createCentralWidget()
     m_cockpitTopBar = new CockpitTopBar(centralContainer);
     m_cockpitTopBar->setVisible(false);
 
-    m_cockpitSplitter = new QSplitter(Qt::Horizontal, centralContainer);
-    m_cockpitSplitter->setObjectName(u"CockpitSplitter"_qs);
-    m_cockpitSplitter->setHandleWidth(1);
-    m_cockpitSplitter->setChildrenCollapsible(false);
+    // Embedded QMainWindow hosting all 6 independent dockable Sorting Cockpit panels
+    // around the center Parts Table. In Classic mode all 6 docks stay hidden.
+    m_cockpitMainWindow = new QMainWindow(centralContainer);
+    m_cockpitMainWindow->setObjectName(u"CockpitMainWindow"_qs);
+    m_cockpitMainWindow->setWindowFlags(Qt::Widget);
+    m_cockpitMainWindow->setDockNestingEnabled(true);
+    m_cockpitMainWindow->setDockOptions(QMainWindow::AllowNestedDocks
+                                        | QMainWindow::AllowTabbedDocks
+                                        | QMainWindow::AnimatedDocks);
 
-    m_drawerRail = new DrawerRailWidget(m_cockpitSplitter);
-    m_drawerRail->setVisible(false);
-
-    auto *centerColumn = new QWidget(m_cockpitSplitter);
-    centerColumn->setMinimumWidth(260);
+    auto *centerColumn = new QWidget(m_cockpitMainWindow);
+    centerColumn->setMinimumWidth(180);
     auto *centerLayout = new QVBoxLayout(centerColumn);
     centerLayout->setContentsMargins(0, 0, 0, 0);
     centerLayout->setSpacing(0);
+
+    m_tableActionStrip = new CockpitTableActionStrip(centerColumn);
+    m_tableActionStrip->setVisible(false);
 
     m_quickAddBar = new QuickAddBar(centerColumn);
     m_quickAddBarUserVisible = Config::inst()->value(u"MainWindow/QuickAddBar/Visible"_qs, true).toBool();
@@ -503,60 +511,113 @@ void MainWindow::createCentralWidget()
     auto *vp = createViewPane(nullptr, this);
     rootSplitter->addWidget(vp);
 
+    centerLayout->addWidget(m_tableActionStrip, 0);
     centerLayout->addWidget(m_quickAddBar, 0);
     centerLayout->addWidget(rootSplitter, 1);
 
-    m_cockpitInspector = new CockpitInspectorWidget(m_cockpitSplitter);
+    m_cockpitMainWindow->setCentralWidget(centerColumn);
+
+    m_drawerRail = new DrawerRailWidget(nullptr);
+    m_cockpitInspector = new CockpitInspectorWidget(this);
     m_cockpitInspector->setVisible(false);
 
-    m_cockpitSplitter->addWidget(m_drawerRail);
-    m_cockpitSplitter->addWidget(centerColumn);
-    m_cockpitSplitter->addWidget(m_cockpitInspector);
-    m_cockpitSplitter->setStretchFactor(0, 0);
-    m_cockpitSplitter->setStretchFactor(1, 1);
-    m_cockpitSplitter->setStretchFactor(2, 0);
+    auto makeCockpitDock = [this](const QString &title, const QString &objName, QWidget *content) -> QDockWidget * {
+        auto *dock = new QDockWidget(title, m_cockpitMainWindow);
+        dock->setObjectName(objName);
+        dock->setFeatures(QDockWidget::DockWidgetMovable
+                          | QDockWidget::DockWidgetFloatable
+                          | QDockWidget::DockWidgetClosable);
+        dock->setAllowedAreas(Qt::AllDockWidgetAreas);
+        dock->setWidget(content);
+        dock->setVisible(false);
+        m_cockpitDocks.append(dock);
+        return dock;
+    };
+
+    m_dockDrawers   = makeCockpitDock(tr("Drawers"),   u"CockpitDockDrawers"_qs,   m_drawerRail);
+    m_dockScanner   = makeCockpitDock(tr("Scanner"),   u"CockpitDockScanner"_qs,   m_cockpitInspector->scannerPanel());
+    m_dockViewer3D  = makeCockpitDock(tr("3D Viewer"), u"CockpitDock3DViewer"_qs,  m_cockpitInspector->viewer3DPanel());
+    m_dockVariants  = makeCockpitDock(tr("Variants"),  u"CockpitDockVariants"_qs,  m_cockpitInspector->variantsPanel());
+    m_dockAnalytics = makeCockpitDock(tr("Analytics"), u"CockpitDockAnalytics"_qs, m_cockpitInspector->analyticsPanel());
+    m_dockCatalog   = makeCockpitDock(tr("Catalog"),   u"CockpitDockCatalog"_qs,   m_cockpitInspector->catalogPanel());
+
+    m_cockpitMainWindow->addDockWidget(Qt::LeftDockWidgetArea, m_dockDrawers);
+    m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockScanner);
+    m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockViewer3D);
+    m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockVariants);
+    m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockAnalytics);
+    m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockCatalog);
+
+    // Build Panels menu on the Slim Top Bar
+    m_cockpitPanelsMenu = new QMenu(m_cockpitTopBar);
+    m_cockpitPanelsMenu->setObjectName(u"CockpitPanelsMenu"_qs);
+    for (QDockWidget *dock : std::as_const(m_cockpitDocks))
+        m_cockpitPanelsMenu->addAction(dock->toggleViewAction());
+    m_cockpitPanelsMenu->addSeparator();
+    auto *presetFast = m_cockpitPanelsMenu->addAction(tr("Preset: Fast Sort"));
+    auto *presetCompact = m_cockpitPanelsMenu->addAction(tr("Preset: Compact / Split-Screen"));
+    auto *presetFull = m_cockpitPanelsMenu->addAction(tr("Preset: Full"));
+    connect(presetFast, &QAction::triggered, this, [this]() { applyCockpitLayoutPreset(CockpitLayoutPreset::FastSort); });
+    connect(presetCompact, &QAction::triggered, this, [this]() { applyCockpitLayoutPreset(CockpitLayoutPreset::CompactSplit); });
+    connect(presetFull, &QAction::triggered, this, [this]() { applyCockpitLayoutPreset(CockpitLayoutPreset::Full); });
+    m_cockpitPanelsMenu->addSeparator();
+    auto *saveLayoutAct = m_cockpitPanelsMenu->addAction(tr("Save My Layout"));
+    auto *restoreLayoutAct = m_cockpitPanelsMenu->addAction(tr("Restore My Layout"));
+    connect(saveLayoutAct, &QAction::triggered, this, &MainWindow::saveCustomCockpitLayout);
+    connect(restoreLayoutAct, &QAction::triggered, this, &MainWindow::restoreCustomCockpitLayout);
+    if (auto *pb = m_cockpitTopBar->panelsButton())
+        pb->setMenu(m_cockpitPanelsMenu);
 
     centralLayout->addWidget(m_cockpitTopBar, 0);
-    centralLayout->addWidget(m_cockpitSplitter, 1);
+    centralLayout->addWidget(m_cockpitMainWindow, 1);
 
     connect(m_drawerRail, &DrawerRailWidget::newDrawerRequested, this, [this]() {
         if (m_quickAddBar)
             m_quickAddBar->promptNewDrawer();
     });
-    connect(m_cockpitTopBar, &CockpitTopBar::phoneScanRequested, this, [this]() {
-        if (m_cockpitInspector) {
-            m_cockpitInspectorVisible = true;
-            m_cockpitInspector->setVisible(true);
-            m_cockpitInspector->setCurrentTab(CockpitInspectorWidget::TabScan);
-            m_cockpitInspector->setScanSource(CockpitInspectorWidget::SourcePhone);
-            if (m_cockpitTopBar)
-                m_cockpitTopBar->setInspectorOpen(true);
-        }
-#if defined(BS_HAS_PHONE_CAMERA)
-        if (m_quickAddBar && !m_quickAddBar->isPhoneCameraRunning())
-            m_quickAddBar->startPhoneCameraServer();
-#endif
-        clampToAvailableScreenGeometry();
+    connect(m_tableActionStrip, &CockpitTableActionStrip::quickAddToggled, this, [this](bool expanded) {
+        setCockpitQuickAddExpanded(expanded);
+    });
+    auto *quickAddShortcut = new QShortcut(QKeySequence(u"Ctrl+K"_qs), centralContainer);
+    connect(quickAddShortcut, &QShortcut::activated, this, [this]() {
+        if (m_sortingCockpitMode)
+            setCockpitQuickAddExpanded(!m_cockpitQuickAddExpanded);
     });
     connect(m_cockpitTopBar, &CockpitTopBar::inspectorToggled, this, [this](bool open) {
         m_cockpitInspectorVisible = open;
-        if (m_cockpitInspector && m_sortingCockpitMode) {
-            m_cockpitInspector->setVisible(open);
+        if (m_sortingCockpitMode) {
+            if (m_dockScanner)
+                m_dockScanner->setVisible(open);
+            if (m_dockViewer3D)
+                m_dockViewer3D->setVisible(open);
+            if (m_dockVariants)
+                m_dockVariants->setVisible(open);
             clampToAvailableScreenGeometry();
         }
     });
     connect(m_cockpitTopBar, &CockpitTopBar::classicViewRequested, this, [this]() {
         setSortingCockpitMode(false);
     });
-    connect(m_cockpitTopBar, &CockpitTopBar::undoRequested, this, []() {
-        if (auto *a = ActionManager::inst()->qAction("edit_undo"))
-            a->trigger();
-    });
     connect(m_cockpitInspector, &CockpitInspectorWidget::connectPhoneRequested, this, [this]() {
 #if defined(BS_HAS_PHONE_CAMERA)
         if (m_quickAddBar)
             m_quickAddBar->startPhoneCameraServer();
 #endif
+    });
+    connect(m_cockpitInspector, &CockpitInspectorWidget::panelActivationRequested, this, [this](CockpitInspectorWidget::Tab tab) {
+        if (!m_sortingCockpitMode)
+            return;
+        if (tab == CockpitInspectorWidget::TabAnalytics && m_dockAnalytics) {
+            m_dockAnalytics->setVisible(true);
+            m_dockAnalytics->raise();
+        } else if (tab == CockpitInspectorWidget::TabCatalog && m_dockCatalog) {
+            m_dockCatalog->setVisible(true);
+            m_dockCatalog->raise();
+        } else if (tab == CockpitInspectorWidget::TabScan) {
+            if (m_dockScanner) { m_dockScanner->setVisible(true); m_dockScanner->raise(); }
+            if (m_dockViewer3D) { m_dockViewer3D->setVisible(true); m_dockViewer3D->raise(); }
+            if (m_dockVariants) { m_dockVariants->setVisible(true); m_dockVariants->raise(); }
+        }
     });
     connect(m_cockpitInspector, &CockpitInspectorWidget::openClassicCatalogRequested, this, [this]() {
         if (!m_add_dock || !m_add_dialog)
@@ -1186,7 +1247,10 @@ void MainWindow::createActions()
               Config::inst()->setValue(u"MainWindow/QuickAddBar/Visible"_qs, show);
               if (m_quickAddBar) {
                   const bool hasDoc = (m_activeView != nullptr);
-                  m_quickAddBar->setVisible((show || m_sortingCockpitMode) && hasDoc);
+                  if (m_sortingCockpitMode)
+                      setCockpitQuickAddExpanded(show);
+                  else
+                      m_quickAddBar->setVisible(show && hasDoc);
                   if (show && hasDoc)
                       m_quickAddBar->focusSearch();
               }
@@ -1360,6 +1424,116 @@ QStringList MainWindow::defaultToolBarActionNames() const
     return actionNames;
 }
 
+QDockWidget *MainWindow::cockpitDock(const QString &objectName) const
+{
+    for (QDockWidget *d : m_cockpitDocks) {
+        if (d && d->objectName() == objectName)
+            return d;
+    }
+    return nullptr;
+}
+
+void MainWindow::setCockpitQuickAddExpanded(bool expanded)
+{
+    m_cockpitQuickAddExpanded = expanded;
+    if (m_tableActionStrip)
+        m_tableActionStrip->setQuickAddExpanded(expanded);
+    if (m_quickAddBar && m_sortingCockpitMode) {
+        const bool hasDoc = (m_activeView != nullptr);
+        m_quickAddBar->setVisible(hasDoc && expanded);
+        if (expanded && hasDoc)
+            m_quickAddBar->focusSearch();
+    }
+}
+
+void MainWindow::applyCockpitLayoutPreset(CockpitLayoutPreset preset)
+{
+    if (!m_cockpitMainWindow)
+        return;
+
+    for (QDockWidget *d : std::as_const(m_cockpitDocks)) {
+        if (d)
+            d->setFloating(false);
+    }
+
+    switch (preset) {
+    case CockpitLayoutPreset::FastSort:
+        m_cockpitMainWindow->addDockWidget(Qt::LeftDockWidgetArea, m_dockDrawers);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockScanner);
+        m_cockpitMainWindow->splitDockWidget(m_dockScanner, m_dockViewer3D, Qt::Vertical);
+        m_cockpitMainWindow->splitDockWidget(m_dockViewer3D, m_dockVariants, Qt::Vertical);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockAnalytics);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockCatalog);
+        m_dockDrawers->setVisible(true);
+        m_dockScanner->setVisible(true);
+        m_dockViewer3D->setVisible(true);
+        m_dockVariants->setVisible(true);
+        m_dockAnalytics->setVisible(false);
+        m_dockCatalog->setVisible(false);
+        m_cockpitMainWindow->resizeDocks({ m_dockDrawers }, { 210 }, Qt::Horizontal);
+        m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockViewer3D, m_dockVariants }, { 340, 340, 340 }, Qt::Horizontal);
+        m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockViewer3D, m_dockVariants }, { 125, 255, 270 }, Qt::Vertical);
+        m_cockpitInspectorVisible = true;
+        break;
+
+    case CockpitLayoutPreset::CompactSplit:
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockScanner);
+        m_cockpitMainWindow->splitDockWidget(m_dockScanner, m_dockVariants, Qt::Vertical);
+        m_dockDrawers->setVisible(false);
+        m_dockScanner->setVisible(true);
+        m_dockViewer3D->setVisible(false);
+        m_dockVariants->setVisible(true);
+        m_dockAnalytics->setVisible(false);
+        m_dockCatalog->setVisible(false);
+        m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockVariants }, { 320, 320 }, Qt::Horizontal);
+        m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockVariants }, { 130, 380 }, Qt::Vertical);
+        m_cockpitInspectorVisible = true;
+        break;
+
+    case CockpitLayoutPreset::Full:
+        m_cockpitMainWindow->addDockWidget(Qt::LeftDockWidgetArea, m_dockDrawers);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockScanner);
+        m_cockpitMainWindow->splitDockWidget(m_dockScanner, m_dockViewer3D, Qt::Vertical);
+        m_cockpitMainWindow->splitDockWidget(m_dockViewer3D, m_dockVariants, Qt::Vertical);
+        m_cockpitMainWindow->tabifyDockWidget(m_dockVariants, m_dockAnalytics);
+        m_cockpitMainWindow->tabifyDockWidget(m_dockAnalytics, m_dockCatalog);
+        for (QDockWidget *d : std::as_const(m_cockpitDocks)) {
+            if (d)
+                d->setVisible(true);
+        }
+        m_dockVariants->raise();
+        m_cockpitMainWindow->resizeDocks({ m_dockDrawers }, { 210 }, Qt::Horizontal);
+        m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockViewer3D, m_dockVariants }, { 340, 340, 340 }, Qt::Horizontal);
+        m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockViewer3D, m_dockVariants }, { 125, 255, 270 }, Qt::Vertical);
+        m_cockpitInspectorVisible = true;
+        break;
+    }
+
+    if (m_cockpitTopBar)
+        m_cockpitTopBar->setInspectorOpen(m_cockpitInspectorVisible);
+    if (m_sortingCockpitMode)
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/DockState"_qs, m_cockpitMainWindow->saveState(1));
+}
+
+void MainWindow::saveCustomCockpitLayout()
+{
+    if (m_cockpitMainWindow)
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/UserDockState"_qs, m_cockpitMainWindow->saveState(1));
+}
+
+bool MainWindow::restoreCustomCockpitLayout()
+{
+    if (!m_cockpitMainWindow)
+        return false;
+    const QByteArray st = Config::inst()->value(u"MainWindow/SortingCockpit/UserDockState"_qs).toByteArray();
+    if (st.isEmpty())
+        return false;
+    const bool ok = m_cockpitMainWindow->restoreState(st, 1);
+    if (ok && m_sortingCockpitMode)
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/DockState"_qs, m_cockpitMainWindow->saveState(1));
+    return ok;
+}
+
 void MainWindow::setSortingCockpitMode(bool enabled)
 {
     if (m_sortingCockpitMode == enabled) {
@@ -1398,21 +1572,28 @@ void MainWindow::setSortingCockpitMode(bool enabled)
             m_cockpitTopBar->setInspectorOpen(m_cockpitInspectorVisible);
             m_cockpitTopBar->refreshSummary();
         }
+        if (m_tableActionStrip) {
+            m_tableActionStrip->applyTheme();
+            m_tableActionStrip->setVisible(true);
+            m_tableActionStrip->refreshState();
+            m_tableActionStrip->refreshQuickColors();
+        }
         if (m_drawerRail) {
             m_drawerRail->applyTheme();
-            m_drawerRail->setVisible(true);
             m_drawerRail->refresh();
         }
         if (m_cockpitInspector) {
             m_cockpitInspector->applyTheme();
-            m_cockpitInspector->setVisible(m_cockpitInspectorVisible);
             m_cockpitInspector->refreshAnalytics();
             m_cockpitInspector->refreshScanTab();
         }
         if (m_quickAddBar) {
             m_quickAddBar->setCompactCockpitMode(false);
             m_quickAddBar->setCompactCockpitMode(true);
-            m_quickAddBar->setVisible(m_activeView != nullptr);
+            if (m_tableActionStrip)
+                m_quickAddBar->setCondition(m_tableActionStrip->stickyCondition());
+            // Collapsed by default in Cockpit mode to maximize visible table rows (+ Add / Ctrl+K expands)
+            setCockpitQuickAddExpanded(false);
         }
         for (auto *vp : std::as_const(m_allViewPanes)) {
             if (vp)
@@ -1423,20 +1604,26 @@ void MainWindow::setSortingCockpitMode(bool enabled)
             m_activeView->setCockpitMode(true);
         }
 
-        if (m_cockpitSplitter) {
-            const int totalW = std::max(900, width());
-            const int railW = 210;
-            const int inspW = m_cockpitInspectorVisible ? 340 : 0;
-            m_cockpitSplitter->setSizes({ railW, std::max(340, totalW - railW - inspW), inspW });
+        // Restore saved Cockpit dock layout or apply Fast Sort preset
+        const QByteArray savedDockState = Config::inst()->value(u"MainWindow/SortingCockpit/DockState"_qs).toByteArray();
+        if (!savedDockState.isEmpty() && m_cockpitMainWindow && m_cockpitMainWindow->restoreState(savedDockState, 1)) {
+            // Ensure at least one dock is visible if saved state was valid
+        } else {
+            applyCockpitLayoutPreset(CockpitLayoutPreset::FastSort);
         }
         clampToAvailableScreenGeometry();
     } else {
+        if (m_cockpitMainWindow)
+            Config::inst()->setValue(u"MainWindow/SortingCockpit/DockState"_qs, m_cockpitMainWindow->saveState(1));
+
         if (m_cockpitTopBar)
             m_cockpitTopBar->setVisible(false);
-        if (m_drawerRail)
-            m_drawerRail->setVisible(false);
-        if (m_cockpitInspector)
-            m_cockpitInspector->setVisible(false);
+        if (m_tableActionStrip)
+            m_tableActionStrip->setVisible(false);
+        for (QDockWidget *dock : std::as_const(m_cockpitDocks)) {
+            if (dock)
+                dock->setVisible(false);
+        }
 
         for (auto *vp : std::as_const(m_allViewPanes)) {
             if (vp)
@@ -1544,6 +1731,7 @@ void MainWindow::connectView(View *view)
                    this, &MainWindow::blockUpdate);
         disconnect(m_loadColumnLayoutMenu, &LoadColumnLayoutMenuAdapter::load,
                    document, &Document::setColumnLayoutFromId);
+        disconnect(m_activeView.data(), &View::confirmPreviewSwapRequested, this, nullptr);
 
         m_activeView = nullptr;
     }
@@ -1561,6 +1749,15 @@ void MainWindow::connectView(View *view)
                 this, &MainWindow::blockUpdate);
         connect(m_loadColumnLayoutMenu, &LoadColumnLayoutMenuAdapter::load,
                 document, &Document::setColumnLayoutFromId);
+        connect(m_loadColumnLayoutMenu, &LoadColumnLayoutMenuAdapter::load,
+                view, [this](const QString &id) {
+                    if (m_sortingCockpitMode)
+                        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColumnLayoutId"_qs, id);
+                });
+        connect(view, &View::confirmPreviewSwapRequested, this, [this](bool *handled) {
+            if (handled && m_cockpitInspector)
+                *handled = m_cockpitInspector->confirmPreviewSwap();
+        });
 
         m_activeView = view;
     }
@@ -1575,12 +1772,14 @@ void MainWindow::connectView(View *view)
         m_quickAddBar->attach(m_activeView);
         const bool hasDoc = (m_activeView != nullptr);
         m_quickAddBar->setEnabled(hasDoc);
-        m_quickAddBar->setVisible(hasDoc && (m_quickAddBarUserVisible || m_sortingCockpitMode));
+        m_quickAddBar->setVisible(hasDoc && (m_sortingCockpitMode ? m_cockpitQuickAddExpanded : m_quickAddBarUserVisible));
     }
     if (m_drawerRail)
         m_drawerRail->attach(m_activeView);
     if (m_cockpitTopBar)
         m_cockpitTopBar->attach(m_activeView, m_quickAddBar);
+    if (m_tableActionStrip)
+        m_tableActionStrip->attach(m_activeView, m_quickAddBar);
     if (m_cockpitInspector)
         m_cockpitInspector->attach(m_activeView, m_quickAddBar);
     if (m_add_dialog) {

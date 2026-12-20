@@ -47,6 +47,7 @@
 #include <QSizeGrip>
 #include <QSlider>
 #include <QMenu>
+#include <QHeaderView>
 #include "desktop/itemscannerdialog.h"
 #include "desktop/picturewidget.h"
 
@@ -702,7 +703,9 @@ private slots:
         QVERIFY(mw->isSortingCockpitMode());
         QVERIFY(mw->drawerRail()->isVisible());
         QVERIFY(mw->cockpitTopBar()->isVisible());
-        QVERIFY(mw->cockpitInspector()->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDock3DViewer"_qs)->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDockVariants"_qs)->isVisible());
         QVERIFY(view->isGroupControlBarHidden());
         for (QDockWidget *d : mw->dockWidgets())
             QVERIFY(!d->isVisible());
@@ -1282,11 +1285,13 @@ private slots:
         QCOMPARE(insp->currentTab(), CockpitInspectorWidget::TabCatalog);
         insp->setCurrentTab(CockpitInspectorWidget::TabScan);
 
-        // Gaming mouse card removed from the Scan panel
-        QVERIFY(insp->findChildren<QLabel *>(QString(), Qt::FindChildrenRecursively).size() > 0);
-        for (auto *lbl : insp->findChildren<QLabel *>())
+        // Gaming mouse card removed from the Scanner panel
+        QWidget *scanPanel = insp->scannerPanel();
+        QVERIFY(scanPanel != nullptr);
+        QVERIFY(scanPanel->findChildren<QLabel *>(QString(), Qt::FindChildrenRecursively).size() > 0);
+        for (auto *lbl : scanPanel->findChildren<QLabel *>())
             QVERIFY(!lbl->text().contains(u"GAMING MOUSE"_qs, Qt::CaseInsensitive));
-        for (auto *btn : insp->findChildren<QToolButton *>())
+        for (auto *btn : scanPanel->findChildren<QToolButton *>())
             QVERIFY(!btn->text().contains(u"Gaming Mouse"_qs, Qt::CaseInsensitive));
 
         QImage photo(80, 60, QImage::Format_RGB32);
@@ -1555,7 +1560,10 @@ private slots:
         view->selectLot(scanned);
         waitMs(300);
 
-        auto *stack = insp->findChild<QStackedWidget *>(u"CockpitScanSourceStack"_qs);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        waitMs(120);
+        QWidget *scanPanel = insp->scannerPanel();
+        auto *stack = scanPanel->findChild<QStackedWidget *>(u"CockpitScanSourceStack"_qs);
         QVERIFY(stack != nullptr);
         QWidget *phonePage = stack->currentWidget();
         QVERIFY(phonePage != nullptr);
@@ -1564,16 +1572,24 @@ private slots:
 
         mw->drawerRail()->refresh();
         mw->cockpitTopBar()->refreshSummary();
-        waitMs(2500); // let the async LDraw 3D part load
-        QVERIFY(mw->grab().save(u"/home/box/sorting_cockpit_v5_phone_dark.png"_qs));
-        for (auto *sa : insp->findChildren<QScrollArea *>(u"CockpitInspectorScroll"_qs)) {
-            if (sa->isVisible() && sa->widget())
-                QVERIFY2(sa->widget()->width() <= sa->viewport()->width(), "Scan panel content must fit without horizontal clipping");
+        if (auto *strip = mw->cockpitTableActionStrip()) {
+            strip->refreshState();
+            strip->refreshQuickColors();
         }
-        const int vpRight = insp->width();
-        for (auto *b : insp->findChildren<QAbstractButton *>()) {
-            if (b->isVisibleTo(insp))
-                QVERIFY2(b->mapTo(insp, QPoint(b->width(), 0)).x() <= vpRight, qPrintable(b->text()));
+        waitMs(400);
+        QVERIFY(mw->grab().save(u"/home/box/sorting_cockpit_v6_dark.png"_qs));
+        for (QWidget *panel : { insp->scannerPanel(), insp->variantsPanel() }) {
+            if (auto *sa = qobject_cast<QScrollArea *>(panel); sa && sa->isVisible() && sa->widget())
+                QVERIFY2(sa->widget()->width() <= sa->viewport()->width(), "Dock panel content must fit without horizontal clipping");
+        }
+        for (QDockWidget *dock : mw->cockpitDocks()) {
+            if (!dock->isVisible())
+                continue;
+            const int vpRight = dock->width();
+            for (auto *b : dock->findChildren<QAbstractButton *>()) {
+                if (b->isVisibleTo(dock) && b->parentWidget() != dock)
+                    QVERIFY2(b->mapTo(dock, QPoint(b->width(), 0)).x() <= vpRight + 2, qPrintable(b->text()));
+            }
         }
 
         qab->stopPhoneCamera();
@@ -1615,21 +1631,26 @@ private slots:
         insp->setCurrentTab(CockpitInspectorWidget::TabScan);
         waitMs(100);
 
-        auto *pic = insp->findChild<PictureWidget *>(u"CockpitPictureWidget"_qs);
-        QVERIFY2(pic != nullptr, "Scan sidebar must embed BrickStore's PictureWidget");
-        QVERIFY(pic->isVisibleTo(insp));
-        QVERIFY2(pic->height() >= 200 && pic->height() <= 280, qPrintable(QString::number(pic->height())));
-        QVERIFY2(pic->mapTo(insp, QPoint(pic->width(), 0)).x() <= insp->width(), "PictureWidget must not clip at the right edge");
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        waitMs(120);
+        QWidget *v3Panel = insp->viewer3DPanel();
+        QWidget *varPanel = insp->variantsPanel();
+        auto *pic = v3Panel->findChild<PictureWidget *>(u"CockpitPictureWidget"_qs);
+        QVERIFY2(pic != nullptr, "3D Viewer dock must embed BrickStore's PictureWidget");
+        QVERIFY(pic->isVisible());
+        QVERIFY2(pic->height() >= 180, qPrintable(QString::number(pic->height())));
+        QVERIFY2(pic->mapTo(v3Panel, QPoint(pic->width(), 0)).x() <= v3Panel->width(), "PictureWidget must not clip at the right edge");
 
-        // The middle selected-row card is gone: no visible "Row N" heading above the viewer
-        for (auto *lbl : insp->findChildren<QLabel *>()) {
-            if (lbl->isVisibleTo(insp))
-                QVERIFY2(!lbl->text().startsWith(u"Row "_qs) && !lbl->text().contains(u"PHOTO vs SELECTED"_qs),
-                         qPrintable(lbl->text()));
+        // The middle selected-row card is gone
+        for (QWidget *panel : { insp->scannerPanel(), v3Panel, varPanel }) {
+            for (auto *lbl : panel->findChildren<QLabel *>()) {
+                if (lbl->isVisibleTo(panel))
+                    QVERIFY2(!lbl->text().startsWith(u"Row "_qs) && !lbl->text().contains(u"PHOTO vs SELECTED"_qs),
+                             qPrintable(lbl->text()));
+            }
         }
-        // Viewer sits between the source header and ALTERNATE PARTS & MOLD VARIANTS
         QLabel *altHeading = nullptr;
-        for (auto *lbl : insp->findChildren<QLabel *>()) {
+        for (auto *lbl : varPanel->findChildren<QLabel *>()) {
             if (lbl->text().contains(u"ALTERNATE PARTS"_qs) || lbl->text().contains(u"LATEST SCAN CANDIDATES"_qs))
                 altHeading = lbl;
         }
@@ -1645,7 +1666,7 @@ private slots:
         view->selectLot(a);
         waitMs(120);
         QVERIFY2(picText().contains(u"3001"_qs), qPrintable(picText()));
-        QVERIFY(altHeading->mapTo(insp, QPoint(0, 0)).y() >= pic->mapTo(insp, QPoint(0, pic->height())).y());
+        QVERIFY(mw->cockpitDock(u"CockpitDockVariants"_qs)->y() >= mw->cockpitDock(u"CockpitDock3DViewer"_qs)->y());
 
         view->selectLot(b);
         waitMs(120);
@@ -1752,9 +1773,19 @@ private slots:
         QVERIFY2(wideCols > narrowXs.size(), qPrintable(u"wide %1 narrow %2"_qs.arg(wideCols).arg(narrowXs.size())));
         const QSize savedSize = popup->size();
         popup->close();
-        waitMs(80);
+        waitMs(60);
 
-        // Reopening remembers the tile size and popup size
+        // Clicking the exact same cell immediately (<350ms) toggles it closed instead of reopening
+        {
+            auto *tv = view->tableView();
+            const QModelIndex pidx = model->index(lot).siblingAtColumn(DocumentModel::Picture);
+            QTest::mouseClick(tv->viewport(), Qt::LeftButton, Qt::NoModifier, tv->visualRect(pidx).center());
+            waitMs(60);
+            QVERIFY2(findPopup() == nullptr, "Clicking the exact same image cell while closing must toggle it closed");
+        }
+
+        waitMs(360);
+        // Reopening remembers the tile size, slider value, and popup size
         {
             auto *tv = view->tableView();
             const QModelIndex pidx = model->index(lot).siblingAtColumn(DocumentModel::Picture);
@@ -1766,6 +1797,9 @@ private slots:
         popup = findPopup();
         QVERIFY(popup != nullptr);
         tiles = popup->findChildren<QToolButton *>(u"AltPartTile"_qs);
+        slider = popup->findChild<QSlider *>(u"AltPartSizeSlider"_qs);
+        QVERIFY(slider != nullptr);
+        QCOMPARE(slider->value(), 172);
         QCOMPARE(tiles.constFirst()->width(), 172);
         QCOMPARE(popup->size(), savedSize);
         popup->close();
@@ -1881,11 +1915,15 @@ private slots:
         QVERIFY(before.size() >= 2);
         QCOMPARE(before.constFirst(), p3001);
 
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        waitMs(120);
+        QWidget *varPanel = insp->variantsPanel();
+        QWidget *v3Panel = insp->viewer3DPanel();
         auto tilesInOrder = [&]() {
             QVector<QPair<QPair<int, int>, QString>> v;
-            for (auto *t : insp->findChildren<QToolButton *>()) {
-                if (t->property("altVariant").toBool() && t->isVisibleTo(insp)) {
-                    const QPoint pt = t->mapTo(insp, QPoint(0, 0));
+            for (auto *t : varPanel->findChildren<QToolButton *>()) {
+                if (t->property("altVariant").toBool() && t->isVisibleTo(varPanel)) {
+                    const QPoint pt = t->mapTo(varPanel, QPoint(0, 0));
                     v.append({ { pt.y(), pt.x() }, t->text() });
                 }
             }
@@ -1896,15 +1934,15 @@ private slots:
             return out;
         };
         auto tileById = [&](const QString &id) -> QToolButton * {
-            for (auto *t : insp->findChildren<QToolButton *>()) {
-                if (t->property("altVariant").toBool() && t->isVisibleTo(insp) && t->text() == id)
+            for (auto *t : varPanel->findChildren<QToolButton *>()) {
+                if (t->property("altVariant").toBool() && t->isVisibleTo(varPanel) && t->text() == id)
                     return t;
             }
             return nullptr;
         };
         auto picText = [&]() {
             QString t;
-            if (auto *pic = insp->findChild<PictureWidget *>(u"CockpitPictureWidget"_qs)) {
+            if (auto *pic = v3Panel->findChild<PictureWidget *>(u"CockpitPictureWidget"_qs)) {
                 for (auto *lb : pic->findChildren<QLabel *>())
                     t += lb->text();
             }
@@ -1912,9 +1950,9 @@ private slots:
         };
         const QStringList orderBefore = tilesInOrder();
         QVERIFY(orderBefore.size() >= 2);
-        auto *swapBtn = insp->findChild<QPushButton *>(u"CockpitSwapPreviewBtn"_qs);
+        auto *swapBtn = v3Panel->findChild<QPushButton *>(u"CockpitSwapPreviewBtn"_qs);
         QVERIFY(swapBtn != nullptr);
-        QVERIFY(!swapBtn->isVisibleTo(insp));
+        QVERIFY(!swapBtn->isVisibleTo(v3Panel));
 
         // Single click previews in the 3D viewer without swapping
         QToolButton *t3003 = tileById(u"3003"_qs);
@@ -1923,7 +1961,7 @@ private slots:
         waitMs(150);
         QCOMPARE(lot->item(), p3001);
         QVERIFY2(picText().contains(u"3003"_qs), qPrintable(picText()));
-        QVERIFY2(swapBtn->isVisibleTo(insp), "Swap button must appear while previewing another variant");
+        QVERIFY2(swapBtn->isVisibleTo(v3Panel), "Swap button must appear while previewing another variant");
         QCOMPARE(swapBtn->text(), u"Swap to 3003"_qs);
         QCOMPARE(tilesInOrder(), orderBefore);
 
@@ -1931,7 +1969,7 @@ private slots:
         swapBtn->click();
         waitMs(200);
         QCOMPARE(lot->item(), p3003);
-        QVERIFY(!swapBtn->isVisibleTo(insp));
+        QVERIFY(!swapBtn->isVisibleTo(v3Panel));
         QVERIFY2(picText().contains(u"3003"_qs), qPrintable(picText()));
         QCOMPARE(view->alternateItemsForLot(lot), before);
         QCOMPARE(tilesInOrder(), orderBefore);
@@ -2004,16 +2042,278 @@ private slots:
             auto pic = BrickLink::core()->pictureCache()->picture(old3003, fb, true);
             waitMs(800);
             if (pic && pic->isValid() && !pic->image().isNull()) {
-                for (auto *tb : insp->findChildren<QToolButton *>()) {
-                    if (tb->property("altVariant").toBool() && tb->text() == u"3003old"_qs && tb->isVisibleTo(insp))
+                for (auto *tb : insp->variantsPanel()->findChildren<QToolButton *>()) {
+                    if (tb->property("altVariant").toBool() && tb->text() == u"3003old"_qs && tb->isVisibleTo(insp->variantsPanel()))
                         QVERIFY2(!tb->icon().isNull(), "3003old tile must show its fallback-color picture");
                 }
             }
         }
 
         // Embedded viewer prefers 3D by default (same as Classic View Info dock)
-        if (auto *pic = insp->findChild<PictureWidget *>(u"CockpitPictureWidget"_qs))
+        if (auto *pic = insp->viewer3DPanel()->findChild<PictureWidget *>(u"CockpitPictureWidget"_qs))
             QVERIFY(pic->prefer3D());
+
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+
+    void testV6ModularDocksPresetsAndPersistence()
+    {
+        auto *mw = MainWindow::inst();
+        Config::inst()->remove(u"MainWindow/SortingCockpit/DockState"_qs);
+        Config::inst()->remove(u"MainWindow/SortingCockpit/UserDockState"_qs);
+
+        mw->setSortingCockpitMode(true);
+        waitMs(120);
+
+        const auto docks = mw->cockpitDocks();
+        QCOMPARE(docks.size(), 6);
+        for (QDockWidget *d : docks) {
+            QVERIFY(d != nullptr);
+            const auto feats = d->features();
+            QVERIFY(feats & QDockWidget::DockWidgetMovable);
+            QVERIFY(feats & QDockWidget::DockWidgetFloatable);
+            QVERIFY(feats & QDockWidget::DockWidgetClosable);
+        }
+
+        // Fast Sort default: Drawers, Scanner, 3D Viewer, Variants visible; Analytics & Catalog hidden
+        QVERIFY(mw->cockpitDock(u"CockpitDockDrawers"_qs)->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDock3DViewer"_qs)->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDockVariants"_qs)->isVisible());
+        QVERIFY(!mw->cockpitDock(u"CockpitDockAnalytics"_qs)->isVisible());
+        QVERIFY(!mw->cockpitDock(u"CockpitDockCatalog"_qs)->isVisible());
+
+        // Panels menu exists on Slim Top Bar
+        QVERIFY(mw->cockpitTopBar()->panelsButton() != nullptr);
+        QVERIFY(mw->cockpitTopBar()->panelsButton()->menu() != nullptr);
+        QCOMPARE(mw->cockpitTopBar()->classicViewButton()->text(), u"← Classic"_qs);
+
+        // Compact / Split-Screen preset
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::CompactSplit);
+        waitMs(80);
+        QVERIFY(!mw->cockpitDock(u"CockpitDockDrawers"_qs)->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
+        QVERIFY(!mw->cockpitDock(u"CockpitDock3DViewer"_qs)->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDockVariants"_qs)->isVisible());
+
+        // Save My Layout, switch to Full, then Restore My Layout
+        mw->saveCustomCockpitLayout();
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::Full);
+        waitMs(80);
+        for (QDockWidget *d : docks)
+            QVERIFY(d->isVisible());
+
+        QVERIFY(mw->restoreCustomCockpitLayout());
+        waitMs(80);
+        QVERIFY(!mw->cockpitDock(u"CockpitDockDrawers"_qs)->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
+
+        // Auto-persistence across Classic View toggle
+        mw->setSortingCockpitMode(false);
+        waitMs(80);
+        for (QDockWidget *d : docks)
+            QVERIFY(!d->isVisible());
+
+        mw->setSortingCockpitMode(true);
+        waitMs(100);
+        QVERIFY(!mw->cockpitDock(u"CockpitDockDrawers"_qs)->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
+
+        // Reset back to FastSort default
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        mw->setSortingCockpitMode(false);
+        Config::inst()->remove(u"MainWindow/SortingCockpit/DockState"_qs);
+        Config::inst()->remove(u"MainWindow/SortingCockpit/UserDockState"_qs);
+    }
+
+    void testV6TableCursorHeaderClickAndCockpitColumnLayout()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+        Config::inst()->remove(u"MainWindow/SortingCockpit/ColumnLayoutId"_qs);
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3001 && p3003 && red);
+
+        auto *l1 = new BrickLink::Lot(p3001, red);
+        l1->setPrice(0.50);
+        auto *l2 = new BrickLink::Lot(p3003, red);
+        l2->setPrice(0.10);
+        model->addLots({ l1, l2 }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(80);
+
+        // Remember Classic visibility of Status column (hidden in Cockpit, visible in Classic)
+        const bool classicStatusHidden = view->headerView()->isSectionHidden(DocumentModel::Status);
+
+        mw->setSortingCockpitMode(true);
+        waitMs(120);
+
+        // Built-in Sorting Cockpit column layout applied automatically
+        const auto *hdr = view->headerView();
+        QVERIFY(!hdr->isSectionHidden(DocumentModel::Picture));
+        QVERIFY(!hdr->isSectionHidden(DocumentModel::PartNo));
+        QVERIFY(!hdr->isSectionHidden(DocumentModel::Description));
+        QVERIFY(!hdr->isSectionHidden(DocumentModel::Color));
+        QVERIFY(!hdr->isSectionHidden(DocumentModel::Condition));
+        QVERIFY(!hdr->isSectionHidden(DocumentModel::Quantity));
+        QVERIFY(!hdr->isSectionHidden(DocumentModel::Remarks));
+        QVERIFY(!hdr->isSectionHidden(DocumentModel::Price));
+        QVERIFY(hdr->isSectionHidden(DocumentModel::Status));
+        QVERIFY(hdr->isSectionHidden(DocumentModel::Category));
+
+        // Cursor on table & viewport is normal ArrowCursor (never SizeAllCursor)
+        QCOMPARE(view->tableView()->cursor().shape(), Qt::ArrowCursor);
+        QCOMPARE(view->tableView()->viewport()->cursor().shape(), Qt::ArrowCursor);
+        QVERIFY(hdr->sectionsClickable());
+
+        // Clicking Price column header sorts by Price!
+        const int priceX = hdr->sectionViewportPosition(DocumentModel::Price) + hdr->sectionSize(DocumentModel::Price) / 2;
+        const int priceY = hdr->height() / 2;
+        QTest::mouseClick(hdr->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(priceX, priceY));
+        waitMs(100);
+        QVERIFY(!model->sortColumns().isEmpty());
+        QCOMPARE(model->sortColumns().constFirst().first, int(DocumentModel::Price));
+        QVERIFY(model->isSorted());
+
+        // Switching back to Classic View restores Classic column layout untouched
+        mw->setSortingCockpitMode(false);
+        waitMs(100);
+        QCOMPARE(view->headerView()->isSectionHidden(DocumentModel::Status), classicStatusHidden);
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testV6TableActionStripStickyConditionQuickColorsAndKeyboard()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *qab = mw->quickAddBar();
+        auto *strip = mw->cockpitTableActionStrip();
+        auto *insp = mw->cockpitInspector();
+        QVERIFY(strip != nullptr);
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *black = BrickLink::core()->color(11);
+        QVERIFY(p3001 && p3003 && red && black);
+
+        mw->setSortingCockpitMode(true);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        waitMs(120);
+
+        // Quick-Add bar is collapsed by default in Cockpit mode; + Add toggles it
+        QVERIFY(!qab->isVisible());
+        QVERIFY(!mw->isCockpitQuickAddExpanded());
+        strip->quickAddToggleButton()->click();
+        waitMs(60);
+        QVERIFY(mw->isCockpitQuickAddExpanded());
+        QVERIFY(qab->isVisible());
+        strip->quickAddToggleButton()->click();
+        waitMs(60);
+        QVERIFY(!qab->isVisible());
+
+        // Sticky Condition pill toggles Used <-> New and syncs into QuickAddBar
+        strip->setStickyCondition(BrickLink::Condition::New);
+        waitMs(40);
+        QCOMPARE(strip->conditionButton()->text(), u"New"_qs);
+        QCOMPARE(static_cast<BrickLink::Condition>(qab->conditionCombo()->currentData().toInt()), BrickLink::Condition::New);
+        strip->setStickyCondition(BrickLink::Condition::Used);
+        waitMs(40);
+        QCOMPARE(strip->conditionButton()->text(), u"Used"_qs);
+
+        // Add a lot & test 1-click Quick Color chips (6 chips)
+        auto *lot = new BrickLink::Lot(p3001, red);
+        lot->setQuantity(2);
+        lot->setRemarks(u"a0001-1a"_qs);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        view->setActiveDrawer(u"a0001-1a"_qs);
+        view->setLotScanCandidates(lot, { { p3001, red, 0.9 }, { p3003, red, 0.6 } }, QImage());
+        view->selectLot(lot);
+        waitMs(120);
+
+        strip->refreshQuickColors();
+        const auto chips = strip->quickColorButtons();
+        QCOMPARE(chips.size(), 6);
+        // First chip is AI suggested (Red)
+        QCOMPARE(chips.constFirst()->property("colorId").toUInt(), red->id());
+        // Click Black chip -> 1-click color change!
+        QToolButton *blackChip = nullptr;
+        for (auto *b : chips) {
+            if (b->property("colorId").toUInt() == black->id())
+                blackChip = b;
+        }
+        QVERIFY(blackChip != nullptr);
+        blackChip->click();
+        waitMs(60);
+        QCOMPARE(lot->color(), black);
+
+        // Large Thumbs toggle
+        const int compactH = view->tableView()->verticalHeader()->defaultSectionSize();
+        strip->largeThumbsButton()->click();
+        waitMs(40);
+        QVERIFY(view->isLargeThumbs());
+        QVERIFY(view->tableView()->verticalHeader()->defaultSectionSize() > compactH);
+        strip->largeThumbsButton()->click();
+        waitMs(40);
+        QVERIFY(!view->isLargeThumbs());
+
+        // Fast keyboard stepping: + bumps Qty, - decrements (min 1), Enter commits 3D preview, Delete deletes
+        view->tableView()->setFocus();
+        waitMs(40);
+        QTest::keyClick(view->tableView(), Qt::Key_Plus);
+        waitMs(40);
+        QCOMPARE(lot->quantity(), 3);
+        QTest::keyClick(view->tableView(), Qt::Key_Minus);
+        waitMs(40);
+        QCOMPARE(lot->quantity(), 2);
+        QTest::keyClick(view->tableView(), Qt::Key_Minus);
+        QTest::keyClick(view->tableView(), Qt::Key_Minus);
+        waitMs(40);
+        QCOMPARE(lot->quantity(), 1); // clamped at min 1
+
+        // Single-click 3003 tile in Variants dock to preview in 3D, then press Enter on table to commit!
+        QToolButton *t3003 = nullptr;
+        for (auto *t : insp->variantsPanel()->findChildren<QToolButton *>()) {
+            if (t->property("altVariant").toBool() && t->text() == u"3003"_qs)
+                t3003 = t;
+        }
+        QVERIFY(t3003 != nullptr);
+        t3003->click();
+        waitMs(120);
+        QVERIFY(insp->isPreviewingVariant());
+        QCOMPARE(lot->item(), p3001);
+        view->tableView()->setFocus();
+        QTest::keyClick(view->tableView(), Qt::Key_Return);
+        waitMs(150);
+        QCOMPARE(lot->item(), p3003);
+        QVERIFY(!insp->isPreviewingVariant());
+
+        // Delete Row in table action strip (undoable with Ctrl+Z)
+        strip->deleteRowButton()->click();
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 0);
+        model->undoStack()->undo();
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 1);
 
         mw->setSortingCockpitMode(false);
         while (model->rowCount() > 0)

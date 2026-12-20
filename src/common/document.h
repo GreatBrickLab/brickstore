@@ -209,12 +209,15 @@ public:
     void resizeColumnsToDefault(bool simpleMode = false);
 
     QByteArray saveColumnsState() const;
+    static std::tuple<QVector<ColumnData>, QVector<QPair<int, Qt::SortOrder>>> parseColumnsState(const QByteArray &cl);
+    QVector<ColumnData> sortingCockpitColumnLayout();
 
     QVector<ColumnData> columnLayout() const;
 
     enum class ColumnLayoutCommand {
         BrickStoreDefault,
         BrickStoreSimpleDefault,
+        SortingCockpit,
         AutoResize,
         UserDefault,
         User,
@@ -289,7 +292,6 @@ private:
     QCoro::Task<BrickLink::LotList> exportCheck(int exportCheckMode) const;
     void updateItemFlagsMask();
     void documentDataChanged(const QModelIndex &topLeft, const QModelIndex &bottomRight);
-    static std::tuple<QVector<ColumnData>, QVector<QPair<int, Qt::SortOrder>>> parseColumnsState(const QByteArray &cl);
     QVector<ColumnData> defaultColumnLayout(bool simpleMode = false);
 
     void moveColumnDirect(int logical, int newVisual);

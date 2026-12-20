@@ -61,4 +61,5 @@ protected:
 
 private:
     void updateMinimumSectionSize();
+    View *m_view = nullptr;
 };

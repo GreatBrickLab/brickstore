@@ -2091,6 +2091,8 @@ static const struct {
     QT_TRANSLATE_NOOP("Document", "BrickStore default"), "@@brickstore-default" },
 { Document::ColumnLayoutCommand::BrickStoreSimpleDefault,
     QT_TRANSLATE_NOOP("Document", "BrickStore buyer/collector default"), "@@brickstore-simple-default" },
+{ Document::ColumnLayoutCommand::SortingCockpit,
+    QT_TRANSLATE_NOOP("Document", "Sorting Cockpit"), "@@sorting-cockpit" },
 { Document::ColumnLayoutCommand::AutoResize,
     QT_TRANSLATE_NOOP("Document", "Auto-resize once"), "@@auto-resize" },
 { Document::ColumnLayoutCommand::UserDefault,
@@ -2100,7 +2102,8 @@ static const struct {
 std::vector<Document::ColumnLayoutCommand> Document::columnLayoutCommands()
 {
     return { ColumnLayoutCommand::BrickStoreDefault, ColumnLayoutCommand::BrickStoreSimpleDefault,
-                ColumnLayoutCommand::AutoResize, ColumnLayoutCommand::UserDefault };
+                ColumnLayoutCommand::SortingCockpit, ColumnLayoutCommand::AutoResize,
+                ColumnLayoutCommand::UserDefault };
 }
 
 QString Document::columnLayoutCommandName(ColumnLayoutCommand clc)
@@ -2228,6 +2231,42 @@ QVector<ColumnData> Document::defaultColumnLayout(bool simpleMode)
     return defaultData;
 }
 
+QVector<ColumnData> Document::sortingCockpitColumnLayout()
+{
+    QVector<ColumnData> cd = defaultColumnLayout(false);
+    const int count = static_cast<int>(cd.size());
+    // Visible columns in Sorting Cockpit order, sized to avoid horizontal scrolling on Surface/desktop
+    struct CockpitCol { int field; int width; };
+    static const CockpitCol visibleCols[] = {
+        { DocumentModel::Picture,     58 },
+        { DocumentModel::PartNo,      76 },
+        { DocumentModel::Description, 190 },
+        { DocumentModel::Color,       110 },
+        { DocumentModel::Condition,   64 },
+        { DocumentModel::Quantity,    64 },
+        { DocumentModel::Remarks,     96 },
+        { DocumentModel::Price,       72 },
+    };
+    QSet<int> shown;
+    for (int i = 0; i < count; ++i)
+        cd[i].m_hidden = true;
+
+    int vi = 0;
+    for (const auto &vc : visibleCols) {
+        if (vc.field >= 0 && vc.field < count) {
+            cd[vc.field].m_hidden = false;
+            cd[vc.field].m_size = vc.width;
+            cd[vc.field].m_visualIndex = vi++;
+            shown.insert(vc.field);
+        }
+    }
+    for (int i = 0; i < count; ++i) {
+        if (!shown.contains(i))
+            cd[i].m_visualIndex = vi++;
+    }
+    return cd;
+}
+
 QCoro::Task<> Document::saveCurrentColumnLayout()
 {
     if (auto name = co_await UIHelpers::getString(tr("Enter an unique name for this column layout. Leave empty to change the user default layout."))) {
@@ -2269,6 +2308,9 @@ void Document::setColumnLayoutFromId(const QString &layoutId)
     case ColumnLayoutCommand::BrickStoreSimpleDefault:
         resizeColumnsToDefault(clc == ColumnLayoutCommand::BrickStoreSimpleDefault);
         model()->multiSort({ { 0, Qt::AscendingOrder } });
+        break;
+    case ColumnLayoutCommand::SortingCockpit:
+        model()->undoStack()->push(new ColumnLayoutCmd(this, sortingCockpitColumnLayout()));
         break;
     case ColumnLayoutCommand::AutoResize:
         emit resizeColumnsToContents();
