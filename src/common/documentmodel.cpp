@@ -1190,6 +1190,16 @@ void DocumentModel::changeLots(const std::vector<std::pair<Lot *, Lot>> &changes
         m_undo->push(new ChangeCmd(this, changes, hint));
 }
 
+void DocumentModel::setLotPriceDirect(Lot *lot, double price)
+{
+    if (!lot || !index(lot).isValid())
+        return;
+    Lot updated(*lot);
+    updated.setPrice(price);
+    std::vector<std::pair<Lot *, Lot>> changes { { lot, updated } };
+    changeLotsDirect(changes);
+}
+
 void DocumentModel::setLotsDirect(const LotList &lots)
 {
     if (lots.empty())

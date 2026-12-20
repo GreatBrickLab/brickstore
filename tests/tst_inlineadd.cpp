@@ -2846,6 +2846,7 @@ private slots:
         // Verify non-scanned lot (m_suggested == nullptr) shows secondary "Most common:" fallback chip
         auto *unscanned = new BrickLink::Lot(p3001, blue);
         unscanned->setQuantity(1);
+        unscanned->setRemarks(u"unscanned-lot"_qs);
         model->addLots({ unscanned }, DocumentModel::AddLotMode::AddAsNew);
         waitMs(40);
         view->showQuickColorPopup(model->index(unscanned, DocumentModel::Color));
@@ -3017,11 +3018,12 @@ private slots:
             QVERIFY(lw->item(i)->data(Qt::UserRole + 1).toInt() > 0);
         QCOMPARE(lw->verticalScrollBar()->value(), 0);
 
-        // Click Pin button -> closes popup and opens/raises live Colors dock!
-        auto *pinBtn = popup->findChild<QToolButton *>(u"CockpitColorPinBtn"_qs);
-        QVERIFY(pinBtn && pinBtn->isVisible());
-        pinBtn->click();
-        waitMs(80);
+        // v2.4: Unused Pin button removed from Color-cell popup; Colors dock still opens via Panels menu
+        QVERIFY(popup->findChild<QToolButton *>(u"CockpitColorPinBtn"_qs) == nullptr);
+        popup->close();
+        waitMs(40);
+        mw->cockpitColorsDock()->setVisible(true);
+        waitMs(60);
         QVERIFY(mw->cockpitColorsDock()->isVisible());
 
         // Clicking a Quick Color swatch in the Colors dock updates selected lot WITHOUT closing the dock!
@@ -3169,6 +3171,306 @@ private slots:
         }
         waitMs(80);
         mw->cockpitColorsDock()->setVisible(false);
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testV24AutoPriceMinifigBreakdownVariantWheelAndNoPinButton()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *strip = mw->cockpitTableActionStrip();
+        QVERIFY(mw && view && model && strip);
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *p3004 = findPart("3004");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *blue = BrickLink::core()->color(7);
+        QVERIFY(p3001 && p3003 && p3004 && red && blue);
+
+        // Find a real minifig with an inventory (itemTypeId == 'M' && hasInventory())
+        const BrickLink::Item *minifig = nullptr;
+        for (const auto &item : BrickLink::core()->items()) {
+            if (item.itemTypeId() == 'M' && item.hasInventory() && !item.consistsOf().empty()) {
+                minifig = &item;
+                break;
+            }
+        }
+        QVERIFY(minifig != nullptr);
+
+        mw->setSortingCockpitMode(true);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        view->setActiveDrawer(u"d0001-1a"_qs);
+        view->setAutoPriceEnabled(true);
+        QVERIFY(strip->autoPriceButton() != nullptr);
+        QVERIFY(strip->autoPriceButton()->isChecked());
+
+        // 1. Auto-Price on add + auto-update on color, condition, and variant change + manual override preservation
+        view->setAutoPriceResolverForTesting([red, blue, p3001, p3003](const BrickLink::Item *it,
+                                                                       const BrickLink::Color *col,
+                                                                       BrickLink::Condition cond) -> double {
+            double base = (it == p3001) ? 0.12 : (it == p3003 ? 0.25 : 0.40);
+            if (col == blue)
+                base += 0.05;
+            else if (col == red)
+                base += 0.02;
+            if (cond == BrickLink::Condition::New)
+                base *= 2.0;
+            return base;
+        });
+
+        auto *lot = new BrickLink::Lot(p3001, red);
+        lot->setCondition(BrickLink::Condition::Used);
+        lot->setQuantity(2);
+        lot->setRemarks(u"d0001-1a"_qs);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(60);
+        QVERIFY(qAbs(lot->price() - 0.14) < 0.001);
+
+        // Color change -> Auto-Price updates automatically (0.12 + 0.05 = 0.17)
+        {
+            BrickLink::Lot upd(*lot);
+            upd.setColor(blue);
+            model->changeLot(lot, upd);
+            waitMs(40);
+        }
+        QVERIFY(qAbs(lot->price() - 0.17) < 0.001);
+
+        // Condition change (Used -> New) -> Auto-Price updates automatically (0.17 * 2 = 0.34)
+        {
+            BrickLink::Lot upd(*lot);
+            upd.setCondition(BrickLink::Condition::New);
+            model->changeLot(lot, upd);
+            waitMs(40);
+        }
+        QVERIFY(qAbs(lot->price() - 0.34) < 0.001);
+
+        // Variant/item change (3001 -> 3003) -> Auto-Price updates automatically ((0.25 + 0.05) * 2 = 0.60)
+        {
+            BrickLink::Lot upd(*lot);
+            upd.setItem(p3003);
+            model->changeLot(lot, upd);
+            waitMs(40);
+        }
+        QVERIFY(qAbs(lot->price() - 0.60) < 0.001);
+
+        // Manual price override -> preserved across subsequent color changes!
+        {
+            BrickLink::Lot upd(*lot);
+            upd.setPrice(1.99);
+            model->changeLot(lot, upd);
+            waitMs(40);
+        }
+        QVERIFY(view->isLotManuallyPriced(lot));
+        {
+            BrickLink::Lot upd(*lot);
+            upd.setColor(red);
+            model->changeLot(lot, upd);
+            waitMs(40);
+        }
+        QVERIFY(qAbs(lot->price() - 1.99) < 0.001);
+
+        // Toggling Auto-Price OFF prevents auto-pricing newly added lots
+        strip->autoPriceButton()->click();
+        waitMs(30);
+        QVERIFY(!view->isAutoPriceEnabled());
+        auto *unpriced = new BrickLink::Lot(p3001, red);
+        unpriced->setCondition(BrickLink::Condition::Used);
+        unpriced->setQuantity(1);
+        model->addLots({ unpriced }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(40);
+        QVERIFY(qFuzzyIsNull(unpriced->price()));
+
+        // Re-enable Auto-Price & clear test resolver
+        strip->autoPriceButton()->click();
+        waitMs(30);
+        QVERIFY(view->isAutoPriceEnabled());
+        view->setAutoPriceResolverForTesting(nullptr);
+
+        // 2. Minifig '+' expand-and-review (non-destructive!)
+        auto *mfLot = new BrickLink::Lot(minifig, BrickLink::core()->color(0));
+        mfLot->setCondition(BrickLink::Condition::Used);
+        mfLot->setQuantity(1);
+        mfLot->setRemarks(u"d0001-1a"_qs);
+        model->addLots({ mfLot }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(60);
+        const int rowsBefore = model->rowCount();
+
+        view->toggleMinifigBreakdown(mfLot);
+        waitMs(60);
+        QCOMPARE(view->expandedMinifigLot(), mfLot);
+        QWidget *mfPanel = view->minifigBreakdownPanel();
+        QVERIFY(mfPanel && mfPanel->isVisible());
+        const auto partRows = mfPanel->findChildren<QFrame *>(u"CockpitMinifigPartRow"_qs);
+        int expectedParts = 0;
+        for (const auto &c : minifig->consistsOf()) {
+            if (!c.isAlternate() && c.item())
+                ++expectedParts;
+        }
+        QCOMPARE(partRows.size(), expectedParts);
+        // Must be 100% non-destructive (never parts out or mutates DocumentModel lots)
+        QCOMPARE(model->rowCount(), rowsBefore);
+
+        // Collapse via '-' button
+        auto *collapseBtn = mfPanel->findChild<QToolButton *>(u"CockpitMinifigCollapseBtn"_qs);
+        QVERIFY(collapseBtn != nullptr);
+        collapseBtn->click();
+        waitMs(40);
+        QVERIFY(view->expandedMinifigLot() == nullptr);
+        QVERIFY(view->minifigBreakdownPanel() == nullptr);
+        QCOMPARE(model->rowCount(), rowsBefore);
+
+        // 3. Variant popout scroll-wheel stepping (grid steps variants; zoom slider scrolls slider only!)
+        view->setLotScanCandidates(unpriced, { { p3001, red, 0.90 }, { p3003, red, 0.70 }, { p3004, red, 0.50 } }, QImage());
+        const QModelIndex picIdx = model->index(unpriced, DocumentModel::Picture);
+        QVERIFY(picIdx.isValid());
+        emit view->tableView()->clicked(picIdx);
+        waitMs(80);
+        auto *altPopup = view->findChild<QFrame *>(u"AltPartGridPopup"_qs);
+        QVERIFY(altPopup && altPopup->isVisible());
+
+        const BrickLink::Item *beforeWheel = unpriced->item();
+        auto *altScroll = altPopup->findChild<QScrollArea *>();
+        QVERIFY(altScroll && altScroll->viewport());
+        {
+            const QPointF center(altScroll->viewport()->width() / 2.0, altScroll->viewport()->height() / 2.0);
+            QWheelEvent wheelDown(center, altScroll->viewport()->mapToGlobal(center.toPoint()),
+                                  QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+                                  Qt::NoScrollPhase, false);
+            QApplication::sendEvent(altScroll->viewport(), &wheelDown);
+            waitMs(40);
+        }
+        const BrickLink::Item *afterDown = unpriced->item();
+        QVERIFY(afterDown != beforeWheel);
+
+        // Wheel up steps back to previous variant
+        {
+            const QPointF center(altScroll->viewport()->width() / 2.0, altScroll->viewport()->height() / 2.0);
+            QWheelEvent wheelUp(center, altScroll->viewport()->mapToGlobal(center.toPoint()),
+                                QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
+                                Qt::NoScrollPhase, false);
+            QApplication::sendEvent(altScroll->viewport(), &wheelUp);
+            waitMs(40);
+        }
+        QCOMPARE(unpriced->item(), beforeWheel);
+
+        // Wheel over the Small/Large zoom slider adjusts slider, NOT the variant!
+        auto *sizeSlider = altPopup->findChild<QSlider *>(u"AltPartSizeSlider"_qs);
+        QVERIFY(sizeSlider != nullptr);
+        const int sliderBefore = sizeSlider->value();
+        const BrickLink::Item *itemBeforeSliderWheel = unpriced->item();
+        {
+            const QPointF sCenter(sizeSlider->width() / 2.0, sizeSlider->height() / 2.0);
+            QWheelEvent sWheel(sCenter, sizeSlider->mapToGlobal(sCenter.toPoint()),
+                               QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
+                               Qt::NoScrollPhase, false);
+            QApplication::sendEvent(sizeSlider, &sWheel);
+            waitMs(40);
+        }
+        QCOMPARE(unpriced->item(), itemBeforeSliderWheel);
+        QVERIFY(sizeSlider->value() != sliderBefore || sliderBefore == sizeSlider->maximum());
+        altPopup->close();
+        waitMs(40);
+
+        // 4. Color-cell popup has NO Pin button
+        view->showQuickColorPopup(model->index(unpriced, DocumentModel::Color));
+        waitMs(60);
+        auto *colorPop = view->findChild<QFrame *>(u"CockpitColorWheelPopup"_qs);
+        QVERIFY(colorPop != nullptr);
+        QVERIFY(colorPop->findChild<QToolButton *>(u"CockpitColorPinBtn"_qs) == nullptr);
+        colorPop->close();
+        waitMs(40);
+
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testCaptureV24DarkModeScreenshots()
+    {
+        if (!qEnvironmentVariableIsSet("BS_CAPTURE_V24_SCREENSHOTS"))
+            return;
+
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+
+        QPalette dark;
+        dark.setColor(QPalette::Window, QColor(u"#161b22"_qs));
+        dark.setColor(QPalette::WindowText, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::Base, QColor(u"#0d1117"_qs));
+        dark.setColor(QPalette::AlternateBase, QColor(u"#161b22"_qs));
+        dark.setColor(QPalette::ToolTipBase, QColor(u"#22272e"_qs));
+        dark.setColor(QPalette::ToolTipText, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::Text, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::Button, QColor(u"#21262d"_qs));
+        dark.setColor(QPalette::ButtonText, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::BrightText, QColor(u"#ffffff"_qs));
+        dark.setColor(QPalette::Highlight, QColor(u"#0b5b75"_qs));
+        dark.setColor(QPalette::HighlightedText, QColor(u"#ffffff"_qs));
+        QApplication::setPalette(dark);
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const BrickLink::Item *minifig = nullptr;
+        for (const auto &item : BrickLink::core()->items()) {
+            if (item.itemTypeId() == 'M' && item.hasInventory() && item.consistsOf().size() >= 4) {
+                minifig = &item;
+                break;
+            }
+        }
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *blue = BrickLink::core()->color(7);
+        QVERIFY(minifig && p3001 && p3003 && red && blue);
+
+        mw->setSortingCockpitMode(true);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        view->setAutoPriceEnabled(true);
+        view->setAutoPriceResolverForTesting([minifig, p3001](const BrickLink::Item *it,
+                                                              const BrickLink::Color *,
+                                                              BrickLink::Condition) -> double {
+            if (it == minifig)
+                return 4.85;
+            return (it == p3001) ? 0.14 : 0.09;
+        });
+        mw->resize(1540, 920);
+        mw->show();
+        waitMs(150);
+
+        auto addRow = [&](const BrickLink::Item *it, const BrickLink::Color *c, int qty, const QString &dr) {
+            auto *l = new BrickLink::Lot(it, c);
+            l->setQuantity(qty);
+            l->setRemarks(dr);
+            l->setCondition(BrickLink::Condition::Used);
+            model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+            return l;
+        };
+
+        auto *mfLot = addRow(minifig, BrickLink::core()->color(0), 1, u"a0001-1a"_qs);
+        addRow(p3001, red, 4, u"a0001-1a"_qs);
+        addRow(p3003, blue, 2, u"a0001-1a"_qs);
+        view->setActiveDrawer(u"a0001-1a"_qs);
+        view->selectLot(mfLot);
+        view->toggleMinifigBreakdown(mfLot);
+        waitMs(250);
+
+        QVERIFY(mw->grab().save(u"/home/box/sorting_cockpit_v2_4_minifig_autoprice.png"_qs));
+
+        view->closeMinifigBreakdown();
+        view->setAutoPriceResolverForTesting(nullptr);
         mw->setSortingCockpitMode(false);
         while (model->rowCount() > 0)
             model->removeLot(model->lot(model->index(0, 0)));

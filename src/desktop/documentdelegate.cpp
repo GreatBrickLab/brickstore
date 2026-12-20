@@ -361,6 +361,23 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
         break;
     }
     case DocumentModel::Description:
+        if (cockpitMode && !isPrinting && lot->item()
+            && lot->item()->itemTypeId() == 'M' && lot->item()->hasInventory()) {
+            const bool expanded = option.widget
+                && (option.widget->property("cockpitExpandedMinifigLot").value<quintptr>()
+                    == reinterpret_cast<quintptr>(lot));
+            tag.text = expanded ? u"−"_qs : u"+"_qs;
+            tag.bold = true;
+            const bool isDark = option.palette.color(QPalette::Window).lightness() < 128;
+            if (expanded) {
+                tag.foreground = QColor(u"#ffffff"_qs);
+                tag.background = QColor(u"#2563eb"_qs);
+            } else {
+                tag.foreground = isDark ? QColor(u"#79c0ff"_qs) : QColor(u"#1d4ed8"_qs);
+                tag.background = isDark ? QColor(u"#1f334d"_qs) : QColor(u"#dbeafe"_qs);
+            }
+            break;
+        }
         if (lot->item() && lot->item()->hasInventory()) {
             tag.text = tr("Inv");
             tag.foreground = bg;
@@ -746,6 +763,13 @@ bool DocumentDelegate::nonInlineEdit(QEvent *e, const QStyleOptionViewItem &opti
     }
     case DocumentModel::Description: {
         auto item = idx.data(Qt::EditRole).value<const BrickLink::Item *>();
+        const bool cockpitMode = option.widget && option.widget->property("cockpitMode").toBool();
+        if (cockpitMode && item && item->itemTypeId() == 'M' && item->hasInventory()
+            && (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseButtonRelease || dblclick)) {
+            auto me = static_cast<QMouseEvent *>(e);
+            if (me->pos().x() >= (option.rect.right() - 32))
+                return false;
+        }
 
         if (dblclick && item && item->hasInventory()) {
             auto me = static_cast<QMouseEvent *>(e);

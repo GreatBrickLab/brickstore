@@ -134,6 +134,20 @@ public:
     void setCockpitTextSizePt(int pt);
     int cockpitTextSizePt() const { return m_cockpitTextSizePt; }
 
+    void setAutoPriceEnabled(bool enabled);
+    bool isAutoPriceEnabled() const { return m_autoPriceEnabled; }
+    void requestAutoPriceForLot(BrickLink::Lot *lot, bool allowOverwriteAuto = false);
+    bool applyAutoPriceFromGuide(BrickLink::Lot *lot, const BrickLink::PriceGuide *pg,
+                                 bool allowOverwriteAuto = false);
+    bool isLotManuallyPriced(const BrickLink::Lot *lot) const { return lot && m_manualPriceLots.contains(lot); }
+    using AutoPriceResolver = std::function<double(const BrickLink::Item *, const BrickLink::Color *, BrickLink::Condition)>;
+    void setAutoPriceResolverForTesting(AutoPriceResolver resolver) { m_autoPriceResolverForTesting = std::move(resolver); }
+
+    void toggleMinifigBreakdown(BrickLink::Lot *lot);
+    void closeMinifigBreakdown();
+    const BrickLink::Lot *expandedMinifigLot() const { return m_expandedMinifigLot; }
+    QWidget *minifigBreakdownPanel() const { return m_minifigBreakdownPanel; }
+
     bool softDeleteLot(BrickLink::Lot *lot);
     bool restoreSoftDeletedLot(BrickLink::Lot *lot);
     bool toggleSoftDeleteLot(BrickLink::Lot *lot);
@@ -207,7 +221,8 @@ signals:
     void largeThumbsChanged(bool large);
     void cockpitZoomChanged(double factor);
     void cockpitTextSizeChanged(int pt);
-    void pinColorPickerRequested();
+    void autoPriceChanged(bool enabled);
+    void minifigBreakdownChanged(const BrickLink::Lot *lot);
     void lotScanMetaRestored(const BrickLink::Lot *lot);
 
 protected:
@@ -273,6 +288,22 @@ private:
     bool                 m_largeThumbs = false;
     double               m_cockpitZoomFactor = 1.0;
     int                  m_cockpitTextSizePt = 10;
+    bool                 m_autoPriceEnabled = true;
+    bool                 m_applyingAutoPrice = false;
+    QSet<const BrickLink::Lot *> m_manualPriceLots;
+    QHash<const BrickLink::Lot *, double> m_lastAutoPrices;
+    struct PendingAutoPrice {
+        std::shared_ptr<BrickLink::PriceGuide> pg;
+        BrickLink::Lot *lot = nullptr;
+        bool allowOverwriteAuto = false;
+    };
+    QVector<PendingAutoPrice> m_pendingAutoPrice;
+    QMetaObject::Connection m_pgCacheConn;
+    AutoPriceResolver    m_autoPriceResolverForTesting;
+    const BrickLink::Lot *m_expandedMinifigLot = nullptr;
+    QPointer<QFrame>     m_minifigBreakdownPanel;
+    void repositionMinifigBreakdownPanel();
+    void applyResolvedAutoPrice(BrickLink::Lot *lot, double unitPrice, bool allowOverwriteAuto);
     QFont                m_savedClassicTableFont;
     bool                 m_hasSavedClassicFont = false;
     const BrickLink::Lot *m_lastAltPopupLot = nullptr;
@@ -314,12 +345,10 @@ public:
     ~CockpitColorPickerWidget() override;
 
     void setTarget(View *view, BrickLink::Lot *lot);
-    void setPinButtonVisible(bool visible);
     void setCloseOnPick(bool closeOnPick);
     void handleTypeToFilter(const QString &text);
 
 signals:
-    void pinRequested();
     void colorPicked(const BrickLink::Color *color);
 
 private:

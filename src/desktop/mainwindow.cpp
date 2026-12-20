@@ -535,7 +535,6 @@ void MainWindow::createCentralWidget()
     };
 
     m_colorPickerWidget = new CockpitColorPickerWidget(m_cockpitMainWindow);
-    m_colorPickerWidget->setPinButtonVisible(false);
     m_colorPickerWidget->setCloseOnPick(false);
 
     m_dockDrawers   = makeCockpitDock(tr("Drawers"),   u"CockpitDockDrawers"_qs,   m_drawerRail);
@@ -1817,13 +1816,6 @@ void MainWindow::connectView(View *view)
             m_colorPickerWidget->setTarget(m_activeView, target);
         };
         if (m_activeView) {
-            m_colorPickerViewConns.append(connect(m_activeView, &View::pinColorPickerRequested, this, [this, syncColorsDock]() {
-                if (m_dockColors) {
-                    syncColorsDock();
-                    m_dockColors->setVisible(true);
-                    m_dockColors->raise();
-                }
-            }));
             m_colorPickerViewConns.append(connect(m_activeView, &View::lotScanMetaChanged, this, [syncColorsDock](const BrickLink::Lot *) {
                 syncColorsDock();
             }));

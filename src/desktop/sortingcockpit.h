@@ -193,6 +193,7 @@ public:
 
     QLabel *drawerChipLabel() const { return m_drawerChip; }
     QToolButton *conditionButton() const { return m_condBtn; }
+    QToolButton *autoPriceButton() const { return m_autoPriceBtn; }
     QToolButton *muteButton() const { return m_muteBtn; }
     QSlider *zoomSlider() const { return m_zoomSlider; }
     QSlider *textSizeSlider() const { return m_textSizeSlider; }
@@ -214,6 +215,7 @@ private:
 
     QLabel *m_drawerChip = nullptr;
     QToolButton *m_condBtn = nullptr;
+    QToolButton *m_autoPriceBtn = nullptr;
     QToolButton *m_muteBtn = nullptr;
     QSlider *m_zoomSlider = nullptr;
     QLabel *m_zoomValueLabel = nullptr;

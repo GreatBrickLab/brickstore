@@ -262,6 +262,7 @@ public:
     void changeLot(Lot *lot, const Lot &value, DocumentModel::Field hint = DocumentModel::FieldCount);
     void changeLots(const std::vector<std::pair<Lot *, Lot>> &changes,
                      DocumentModel::Field hint = DocumentModel::FieldCount);
+    void setLotPriceDirect(BrickLink::Lot *lot, double price);
 
     DocumentStatistics statistics(const LotList &list, bool ignoreExcluded,
                                   bool ignorePriceAndQuantityErrors = false) const;

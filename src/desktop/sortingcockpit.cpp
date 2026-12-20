@@ -1040,6 +1040,19 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
                            ? BrickLink::Condition::Used : BrickLink::Condition::New);
     });
 
+    const bool savedAutoPrice = Config::inst()->value(u"MainWindow/SortingCockpit/AutoPrice"_qs, true).toBool();
+    m_autoPriceBtn = makeBtn(tr("Auto-Price"),
+                             tr("Automatically fill unit prices from BrickStore's built-in Price Guide when adding or editing lots"),
+                             u"CockpitAutoPriceBtn"_qs);
+    m_autoPriceBtn->setCheckable(true);
+    m_autoPriceBtn->setChecked(savedAutoPrice);
+    connect(m_autoPriceBtn, &QToolButton::toggled, this, [this](bool enabled) {
+        if (m_view)
+            m_view->setAutoPriceEnabled(enabled);
+        else
+            Config::inst()->setValue(u"MainWindow/SortingCockpit/AutoPrice"_qs, enabled);
+    });
+
     m_muteBtn = makeBtn(View::isAudioMuted() ? tr("Muted") : tr("Sound"), tr("Toggle subtle audio feedback tones"));
     m_muteBtn->setCheckable(true);
     m_muteBtn->setChecked(View::isAudioMuted());
@@ -1107,6 +1120,7 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
 
     row->addWidget(m_drawerChip, 0);
     row->addWidget(m_condBtn, 0);
+    row->addWidget(m_autoPriceBtn, 0);
     row->addWidget(m_muteBtn, 0);
     row->addStretch(1);
     row->addWidget(zoomLbl, 0);
@@ -1142,7 +1156,7 @@ void CockpitTableActionStrip::applyTheme()
             background: %1;
             border-bottom: 1px solid %4;
         }
-        QToolButton#CockpitStripBtn {
+        QToolButton#CockpitStripBtn, QToolButton#CockpitAutoPriceBtn {
             background: %2;
             color: %5;
             border: 1px solid %4;
@@ -1151,10 +1165,10 @@ void CockpitTableActionStrip::applyTheme()
             font-size: 11px;
             font-weight: 600;
         }
-        QToolButton#CockpitStripBtn:hover {
+        QToolButton#CockpitStripBtn:hover, QToolButton#CockpitAutoPriceBtn:hover {
             background: %3;
         }
-        QToolButton#CockpitStripBtn:checked {
+        QToolButton#CockpitStripBtn:checked, QToolButton#CockpitAutoPriceBtn:checked {
             background: %7;
             color: #ffffff;
             border-color: %7;
@@ -1220,6 +1234,16 @@ void CockpitTableActionStrip::attach(View *view, QuickAddBar *quickAddBar)
     if (m_view) {
         m_model = m_view->model();
         connect(m_view, &View::activeDrawerChanged, this, [this]() { refreshState(); });
+        connect(m_view, &View::autoPriceChanged, this, [this](bool enabled) {
+            if (m_autoPriceBtn && m_autoPriceBtn->isChecked() != enabled) {
+                const QSignalBlocker b(m_autoPriceBtn);
+                m_autoPriceBtn->setChecked(enabled);
+            }
+        });
+        if (m_autoPriceBtn) {
+            const QSignalBlocker b(m_autoPriceBtn);
+            m_autoPriceBtn->setChecked(m_view->isAutoPriceEnabled());
+        }
         connect(m_view, &View::cockpitZoomChanged, this, [this](double factor) {
             const int pct = std::clamp(int(std::lround(factor * 100.0)), 75, 220);
             if (m_zoomSlider && m_zoomSlider->value() != pct) {

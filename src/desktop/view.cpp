@@ -81,7 +81,9 @@
 #include <QWidgetAction>
 #include "bricklink/core.h"
 #include "bricklink/picture.h"
+#include "bricklink/priceguide.h"
 #include "bricklink/relationship.h"
+#include "common/currency.h"
 #include <QGridLayout>
 #include <QToolButton>
 #include "view.h"
@@ -585,6 +587,7 @@ View::View(Document *document, QWidget *parent)
             m_blockProgress->reset();
         }
         repositionBlockOverlay();
+    repositionMinifigBreakdownPanel();
         m_blockOverlay->setVisible(blocked);
         m_blockOverlay->updateGeometry();
         m_blockOverlay->repaint();
@@ -630,22 +633,101 @@ View::View(Document *document, QWidget *parent)
         else if (m_drawerFilter.has_value())
             applyGroupRowVisibility();
     };
+    m_autoPriceEnabled = Config::inst()->value(u"MainWindow/SortingCockpit/AutoPrice"_qs, true).toBool();
+
     connect(m_table, &QTableView::clicked, this, [this](const QModelIndex &idx) {
         if (!m_cockpitMode || !idx.isValid())
             return;
-        if (idx.column() == DocumentModel::Color)
+        if (idx.column() == DocumentModel::Color) {
             showQuickColorPopup(idx);
-        else if (idx.column() == DocumentModel::Picture)
+        } else if (idx.column() == DocumentModel::Picture) {
             showAlternatePartPopup(idx);
-        else if (idx.column() == DocumentModel::Status) {
+        } else if (idx.column() == DocumentModel::Status) {
             if (auto *lot = m_model->lot(idx))
                 toggleSoftDeleteLot(lot);
+        } else if (idx.column() == DocumentModel::Description) {
+            if (auto *lot = m_model->lot(idx); lot && lot->item()
+                && lot->item()->itemTypeId() == 'M' && lot->item()->hasInventory()) {
+                const QRect cellRect = m_table->visualRect(idx);
+                const QPoint vpPos = m_table->viewport()->mapFromGlobal(QCursor::pos());
+                if (vpPos.x() >= (cellRect.right() - 36) && cellRect.contains(vpPos))
+                    toggleMinifigBreakdown(lot);
+            }
         }
     });
-    connect(m_model, &QAbstractItemModel::rowsInserted, this, scheduleRebuildGroups);
+    connect(m_model, &QAbstractItemModel::rowsInserted, this, [this, scheduleRebuildGroups](const QModelIndex &, int first, int last) {
+        scheduleRebuildGroups();
+        if (m_cockpitMode && m_autoPriceEnabled && m_model) {
+            for (int row = first; row <= last; ++row) {
+                if (auto *lot = m_model->lot(m_model->index(row, 0))) {
+                    if (qFuzzyIsNull(lot->price()) && !m_manualPriceLots.contains(lot)) {
+                        QTimer::singleShot(0, this, [this, lot]() {
+                            if (m_cockpitMode && m_autoPriceEnabled && m_model && m_model->index(lot).isValid()
+                                && qFuzzyIsNull(lot->price()) && !m_manualPriceLots.contains(lot)) {
+                                requestAutoPriceForLot(lot, false);
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    });
     connect(m_model, &QAbstractItemModel::rowsRemoved, this, scheduleRebuildGroups);
-    connect(m_model, &QAbstractItemModel::dataChanged, this, scheduleRebuildGroups);
-    connect(m_model, &QAbstractItemModel::layoutChanged, this, scheduleRebuildGroups);
+    connect(m_model, &QAbstractItemModel::dataChanged, this, [this, scheduleRebuildGroups](const QModelIndex &topLeft, const QModelIndex &bottomRight) {
+        scheduleRebuildGroups();
+        if (m_applyingAutoPrice || !m_model || !topLeft.isValid() || !bottomRight.isValid())
+            return;
+        const int c0 = topLeft.column();
+        const int c1 = bottomRight.column();
+        const bool priceCol = (c0 <= DocumentModel::Price && DocumentModel::Price <= c1);
+        const bool keyCol = (c0 <= DocumentModel::Color && DocumentModel::Color <= c1)
+            || (c0 <= DocumentModel::Condition && DocumentModel::Condition <= c1)
+            || (c0 <= DocumentModel::PartNo && DocumentModel::PartNo <= c1)
+            || (c0 <= DocumentModel::Description && DocumentModel::Description <= c1);
+        for (int row = topLeft.row(); row <= bottomRight.row(); ++row) {
+            auto *lot = m_model->lot(m_model->index(row, 0));
+            if (!lot)
+                continue;
+            if (priceCol) {
+                if (qFuzzyIsNull(lot->price())) {
+                    m_manualPriceLots.remove(lot);
+                    m_lastAutoPrices.remove(lot);
+                } else {
+                    const double lastAuto = m_lastAutoPrices.value(lot, -1.0);
+                    if (lastAuto < 0.0 || qAbs(lot->price() - lastAuto) >= 0.0005)
+                        m_manualPriceLots.insert(lot);
+                }
+            }
+            if (keyCol && m_cockpitMode && m_autoPriceEnabled && !m_manualPriceLots.contains(lot)) {
+                QTimer::singleShot(0, this, [this, lot]() {
+                    if (m_cockpitMode && m_autoPriceEnabled && m_model && m_model->index(lot).isValid()
+                        && !m_manualPriceLots.contains(lot)) {
+                        requestAutoPriceForLot(lot, true);
+                    }
+                });
+            }
+        }
+    });
+    connect(m_model, &QAbstractItemModel::layoutChanged, this, [this, scheduleRebuildGroups]() {
+        QVector<BrickLink::Lot *> newlyAdded;
+        if (m_cockpitMode && m_autoPriceEnabled && m_model) {
+            for (BrickLink::Lot *lot : m_model->lots()) {
+                if (lot && !m_lotsBeforeLayoutChange.contains(lot)
+                    && qFuzzyIsNull(lot->price()) && !m_manualPriceLots.contains(lot)) {
+                    newlyAdded.append(lot);
+                }
+            }
+        }
+        scheduleRebuildGroups();
+        for (BrickLink::Lot *lot : newlyAdded) {
+            QTimer::singleShot(0, this, [this, lot]() {
+                if (m_cockpitMode && m_autoPriceEnabled && m_model && m_model->index(lot).isValid()
+                    && qFuzzyIsNull(lot->price()) && !m_manualPriceLots.contains(lot)) {
+                    requestAutoPriceForLot(lot, false);
+                }
+            });
+        }
+    });
     connect(m_model, &QAbstractItemModel::modelReset, this, scheduleRebuildGroups);
 
     autoRestoreActiveDrawerFromModel();
@@ -1212,6 +1294,8 @@ void View::setCockpitMode(bool enabled)
     m_cockpitMode = enabled;
     if (m_table)
         m_table->setProperty("cockpitMode", enabled);
+    if (!enabled)
+        closeMinifigBreakdown();
 
     if (m_header && m_document) {
         if (enabled) {
@@ -2420,7 +2504,6 @@ struct CockpitColorPickerWidget::Impl {
     QToolButton *wheelModeBtn = nullptr;
     QToolButton *groupsModeBtn = nullptr;
     QToolButton *listModeBtn = nullptr;
-    QToolButton *pinBtn = nullptr;
     QWidget *recHost = nullptr;
     QHBoxLayout *recLayout = nullptr;
     QWidget *quickStripHost = nullptr;
@@ -2739,20 +2822,12 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     d->listModeBtn->setText(tr("List"));
     d->listModeBtn->setCheckable(true);
 
-    d->pinBtn = new QToolButton(this);
-    d->pinBtn->setObjectName(u"CockpitColorPinBtn"_qs);
-    d->pinBtn->setText(tr("Pin"));
-    d->pinBtn->setToolTip(tr("Open as dockable, floatable Colors panel"));
-    d->pinBtn->setVisible(false);
-    connect(d->pinBtn, &QToolButton::clicked, this, &CockpitColorPickerWidget::pinRequested);
-
     connect(d->wheelModeBtn, &QToolButton::clicked, this, [this]() { d->setMode(Impl::ModeWheel); });
     connect(d->groupsModeBtn, &QToolButton::clicked, this, [this]() { d->setMode(Impl::ModeGroups); });
     connect(d->listModeBtn, &QToolButton::clicked, this, [this]() { d->setMode(Impl::ModeList); });
     topBar->addWidget(d->wheelModeBtn);
     topBar->addWidget(d->groupsModeBtn);
     topBar->addWidget(d->listModeBtn);
-    topBar->addWidget(d->pinBtn);
     root->addLayout(topBar);
 
     // Row 2: Recommended / Most common bar
@@ -2885,12 +2960,6 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
 
 CockpitColorPickerWidget::~CockpitColorPickerWidget() = default;
 
-void CockpitColorPickerWidget::setPinButtonVisible(bool visible)
-{
-    if (d->pinBtn)
-        d->pinBtn->setVisible(visible);
-}
-
 void CockpitColorPickerWidget::setCloseOnPick(bool closeOnPick)
 {
     d->closeOnPick = closeOnPick;
@@ -2977,17 +3046,11 @@ public:
         auto *lay = new QVBoxLayout(this);
         lay->setContentsMargins(0, 0, 0, 0);
         m_picker = new CockpitColorPickerWidget(this);
-        m_picker->setPinButtonVisible(true);
         m_picker->setCloseOnPick(true);
         m_picker->setTarget(view, lot);
         lay->addWidget(m_picker);
 
         connect(m_picker, &CockpitColorPickerWidget::colorPicked, this, [this]() { close(); });
-        connect(m_picker, &CockpitColorPickerWidget::pinRequested, this, [this, view]() {
-            close();
-            if (view)
-                emit view->pinColorPickerRequested();
-        });
     }
 
 protected:
@@ -3082,6 +3145,23 @@ void View::pruneLotScanMeta()
         else
             ++it;
     }
+    for (auto it = m_manualPriceLots.begin(); it != m_manualPriceLots.end(); ) {
+        if (!live.contains(*it))
+            it = m_manualPriceLots.erase(it);
+        else
+            ++it;
+    }
+    for (auto it = m_lastAutoPrices.begin(); it != m_lastAutoPrices.end(); ) {
+        if (!live.contains(it.key()))
+            it = m_lastAutoPrices.erase(it);
+        else
+            ++it;
+    }
+    m_pendingAutoPrice.removeIf([&live](const PendingAutoPrice &p) {
+        return !p.lot || !live.contains(p.lot);
+    });
+    if (m_expandedMinifigLot && !live.contains(m_expandedMinifigLot))
+        closeMinifigBreakdown();
 
     // Archive scan data of lots that left the model (delete), so undo can restore it.
     for (auto it = m_lotScanMeta.begin(); it != m_lotScanMeta.end(); ) {
@@ -3229,6 +3309,8 @@ public:
         m_grid->setContentsMargins(0, 0, 0, 0);
         m_grid->setSpacing(AltPopupSpacing);
         m_scroll->setWidget(m_host);
+        m_scroll->viewport()->installEventFilter(this);
+        m_host->installEventFilter(this);
         outer->addWidget(m_scroll, 1);
 
         auto *bottom = new QHBoxLayout();
@@ -3278,16 +3360,9 @@ public:
                 connect(BrickLink::core()->pictureCache(), &BrickLink::PictureCache::pictureUpdated,
                         tile, [refreshIcon]() { refreshIcon(); });
             }
-            connect(tile, &QToolButton::clicked, this, [this, lot, cand]() {
-                close();
-                View *view = m_view;
-                if (!view || !view->model() || !view->model()->index(lot).isValid() || (lot->item() == cand))
-                    return;
-                BrickLink::Lot updated(*lot);
-                updated.setItem(cand);
-                if (cand->itemType() && !cand->itemType()->hasColors())
-                    updated.setColor(BrickLink::core()->color(0));
-                view->model()->changeLot(lot, updated);
+            tile->installEventFilter(this);
+            connect(tile, &QToolButton::clicked, this, [this, cand]() {
+                applyCandidate(cand, true);
             });
             m_tiles.append(tile);
         }
@@ -3404,8 +3479,34 @@ protected:
         QFrame::closeEvent(e);
     }
 
+    bool eventFilter(QObject *watched, QEvent *e) override
+    {
+        if (e->type() == QEvent::Wheel && watched != m_slider) {
+            auto *we = static_cast<QWheelEvent *>(e);
+            if (we->modifiers() & Qt::ControlModifier) {
+                const int dy = we->angleDelta().y();
+                if (dy != 0)
+                    setTileSize(m_tile + ((dy > 0) ? 12 : -12), true);
+                we->accept();
+                return true;
+            }
+            const int dy = we->angleDelta().y();
+            if (dy != 0) {
+                stepVariant(dy < 0 ? 1 : -1);
+                we->accept();
+                return true;
+            }
+        }
+        return QFrame::eventFilter(watched, e);
+    }
+
     void wheelEvent(QWheelEvent *e) override
     {
+        // Keep scroll-wheel working normally over the Small/Large zoom slider
+        if (m_slider && m_slider->geometry().contains(e->position().toPoint())) {
+            QFrame::wheelEvent(e);
+            return;
+        }
         if (e->modifiers() & Qt::ControlModifier) {
             const int dy = e->angleDelta().y();
             if (dy != 0)
@@ -3413,7 +3514,65 @@ protected:
             e->accept();
             return;
         }
+        const int dy = e->angleDelta().y();
+        if (dy != 0) {
+            stepVariant(dy < 0 ? 1 : -1);
+            e->accept();
+            return;
+        }
         QFrame::wheelEvent(e);
+    }
+
+    void applyCandidate(const BrickLink::Item *cand, bool closeAfter)
+    {
+        if (closeAfter)
+            close();
+        View *view = m_view;
+        if (!view || !view->model() || !m_lot || !view->model()->index(m_lot).isValid() || !cand)
+            return;
+        if (m_lot->item() != cand) {
+            BrickLink::Lot updated(*m_lot);
+            updated.setItem(cand);
+            if (cand->itemType() && !cand->itemType()->hasColors())
+                updated.setColor(BrickLink::core()->color(0));
+            view->model()->changeLot(m_lot, updated);
+        }
+        if (!closeAfter)
+            refreshActiveTileHighlight();
+    }
+
+    void stepVariant(int delta)
+    {
+        const int count = std::min(static_cast<int>(m_tiles.size()), static_cast<int>(m_items.size()));
+        if (count <= 1 || !m_lot)
+            return;
+        int cur = 0;
+        for (int i = 0; i < count; ++i) {
+            if (m_items.at(i) == m_lot->item()) {
+                cur = i;
+                break;
+            }
+        }
+        const int next = (cur + delta % count + count) % count;
+        applyCandidate(m_items.at(next), false);
+        if (m_scroll && next < m_tiles.size())
+            m_scroll->ensureWidgetVisible(m_tiles.at(next), 8, 8);
+    }
+
+    void refreshActiveTileHighlight()
+    {
+        const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+        const int count = std::min(static_cast<int>(m_tiles.size()), static_cast<int>(m_items.size()));
+        for (int i = 0; i < count; ++i) {
+            const bool current = m_lot && (m_items.at(i) == m_lot->item());
+            m_tiles.at(i)->setStyleSheet(QStringLiteral(
+                "QToolButton { background: %1; border: %2px solid %3; border-radius: 6px; font-size: 9px; color: %4; padding: 1px; }"
+                "QToolButton:hover { border-color: #EEAC28; }")
+                .arg(isDark ? u"#1b1f24"_qs : u"#f8fafc"_qs)
+                .arg(current ? 2 : 1)
+                .arg(current ? u"#EEAC28"_qs : (isDark ? u"#373e47"_qs : u"#dce3ea"_qs))
+                .arg(isDark ? u"#8b949e"_qs : u"#475569"_qs));
+        }
     }
 
 private:
@@ -4363,4 +4522,330 @@ QVector<const BrickLink::Item *> View::alternateItemsForLot(const BrickLink::Lot
     // Remember everything shown so swapping to a variant never drops earlier tiles.
     m_altSeen.insert(lot, out);
     return out;
+}
+
+// ── Sorting Cockpit v2.4: Auto-Price (BrickStore built-in Price Guide) ──────────
+
+void View::setAutoPriceEnabled(bool enabled)
+{
+    if (m_autoPriceEnabled == enabled)
+        return;
+    m_autoPriceEnabled = enabled;
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/AutoPrice"_qs, enabled);
+    emit autoPriceChanged(enabled);
+}
+
+void View::applyResolvedAutoPrice(BrickLink::Lot *lot, double unitPrice, bool allowOverwriteAuto)
+{
+    if (!lot || !m_model || !m_model->index(lot).isValid())
+        return;
+    if (unitPrice <= 0.0 || std::isnan(unitPrice))
+        return;
+    if (m_manualPriceLots.contains(lot))
+        return;
+    if (!allowOverwriteAuto && !qFuzzyIsNull(lot->price()))
+        return;
+    if (qAbs(lot->price() - unitPrice) < 0.0005)
+        return;
+
+    m_applyingAutoPrice = true;
+    m_lastAutoPrices.insert(lot, unitPrice);
+    m_model->setLotPriceDirect(lot, unitPrice);
+    m_applyingAutoPrice = false;
+}
+
+bool View::applyAutoPriceFromGuide(BrickLink::Lot *lot, const BrickLink::PriceGuide *pg,
+                                   bool allowOverwriteAuto)
+{
+    if (!lot || !pg || !pg->isValid() || !m_model || !m_model->index(lot).isValid())
+        return false;
+    if (m_manualPriceLots.contains(lot))
+        return false;
+
+    const auto cond = lot->condition();
+    double basePrice = pg->price(BrickLink::Time::PastSix, cond, BrickLink::Price::Average);
+    if (qFuzzyIsNull(basePrice))
+        basePrice = pg->price(BrickLink::Time::Current, cond, BrickLink::Price::Average);
+    if (basePrice <= 0.0)
+        return false;
+
+    const double rate = Currency::inst() ? Currency::inst()->rate(m_model->currencyCode()) : 1.0;
+    const double converted = basePrice * (rate > 0.0 ? rate : 1.0);
+    applyResolvedAutoPrice(lot, converted, allowOverwriteAuto);
+    return true;
+}
+
+void View::requestAutoPriceForLot(BrickLink::Lot *lot, bool allowOverwriteAuto)
+{
+    if (!m_autoPriceEnabled || !lot || !lot->item() || !lot->color() || !m_model || !m_model->index(lot).isValid())
+        return;
+    if (m_manualPriceLots.contains(lot))
+        return;
+    if (!allowOverwriteAuto && !qFuzzyIsNull(lot->price()))
+        return;
+
+    if (m_autoPriceResolverForTesting) {
+        const double resolved = m_autoPriceResolverForTesting(lot->item(), lot->color(), lot->condition());
+        if (resolved > 0.0)
+            applyResolvedAutoPrice(lot, resolved, allowOverwriteAuto);
+        return;
+    }
+
+    if (!BrickLink::core() || !BrickLink::core()->priceGuideCache())
+        return;
+
+    auto *pgCache = BrickLink::core()->priceGuideCache();
+    BrickLink::PriceGuideRef pg = pgCache->priceGuide(lot->item(), lot->color());
+    if (!pg)
+        return;
+
+    if (pg->updateStatus() == BrickLink::UpdateStatus::Ok) {
+        applyAutoPriceFromGuide(lot, pg.get(), allowOverwriteAuto);
+        return;
+    }
+
+    if (pg->updateStatus() == BrickLink::UpdateStatus::Loading
+        || pg->updateStatus() == BrickLink::UpdateStatus::Updating) {
+        if (!m_pgCacheConn) {
+            m_pgCacheConn = connect(pgCache, &BrickLink::PriceGuideCache::priceGuideUpdated,
+                                    this, [this](const BrickLink::PriceGuideRef &updatedPg) {
+                if (!updatedPg || m_pendingAutoPrice.isEmpty())
+                    return;
+                QVector<PendingAutoPrice> matched;
+                m_pendingAutoPrice.removeIf([&](const PendingAutoPrice &entry) {
+                    if (entry.pg == updatedPg) {
+                        matched.append(entry);
+                        return true;
+                    }
+                    return false;
+                });
+                if (updatedPg->updateStatus() == BrickLink::UpdateStatus::Ok && updatedPg->isValid()) {
+                    for (const auto &entry : matched) {
+                        if (entry.lot && m_model && m_model->index(entry.lot).isValid()
+                            && entry.lot->item() == updatedPg->item()
+                            && entry.lot->color() == updatedPg->color()) {
+                            applyAutoPriceFromGuide(entry.lot, updatedPg.get(), entry.allowOverwriteAuto);
+                        }
+                    }
+                }
+            });
+        }
+        m_pendingAutoPrice.removeIf([lot](const PendingAutoPrice &p) { return p.lot == lot; });
+        m_pendingAutoPrice.append(PendingAutoPrice { pg, lot, allowOverwriteAuto });
+    }
+}
+
+// ── Sorting Cockpit v2.4: Non-Destructive Minifig '+' Expand-and-Review ─────────
+
+void View::closeMinifigBreakdown()
+{
+    const bool hadOpen = (m_expandedMinifigLot != nullptr) || (m_minifigBreakdownPanel != nullptr);
+    m_expandedMinifigLot = nullptr;
+    if (m_minifigBreakdownPanel) {
+        m_minifigBreakdownPanel->hide();
+        m_minifigBreakdownPanel->deleteLater();
+        m_minifigBreakdownPanel = nullptr;
+    }
+    if (m_table) {
+        m_table->setProperty("cockpitExpandedMinifigLot", QVariant::fromValue<quintptr>(0));
+        m_table->viewport()->update();
+    }
+    if (hadOpen)
+        emit minifigBreakdownChanged(nullptr);
+}
+
+void View::repositionMinifigBreakdownPanel()
+{
+    if (!m_minifigBreakdownPanel || !m_expandedMinifigLot || !m_table || !m_model)
+        return;
+    const QModelIndex idx = m_model->index(m_expandedMinifigLot, DocumentModel::Description);
+    if (!idx.isValid()) {
+        closeMinifigBreakdown();
+        return;
+    }
+    const QRect cellVp = m_table->visualRect(idx);
+    const QPoint topLeftInView = m_table->viewport()->mapTo(this, cellVp.bottomLeft());
+    const int panelW = std::clamp(width() - 36, 360, 560);
+    const int panelH = std::min(340, std::max(180, height() / 2));
+    int x = std::clamp(topLeftInView.x(), 12, std::max(12, width() - panelW - 12));
+    int y = topLeftInView.y() + 2;
+    if (y + panelH > height() - 12) {
+        const QPoint aboveInView = m_table->viewport()->mapTo(this, cellVp.topLeft());
+        y = std::max(12, aboveInView.y() - panelH - 2);
+    }
+    m_minifigBreakdownPanel->setGeometry(x, y, panelW, panelH);
+    m_minifigBreakdownPanel->raise();
+}
+
+void View::toggleMinifigBreakdown(BrickLink::Lot *lot)
+{
+    if (!lot || !lot->item() || lot->item()->itemTypeId() != 'M' || !lot->item()->hasInventory()) {
+        closeMinifigBreakdown();
+        return;
+    }
+    if (m_expandedMinifigLot == lot && m_minifigBreakdownPanel) {
+        closeMinifigBreakdown();
+        return;
+    }
+
+    closeMinifigBreakdown();
+    m_expandedMinifigLot = lot;
+    if (m_table) {
+        m_table->setProperty("cockpitExpandedMinifigLot",
+                             QVariant::fromValue<quintptr>(reinterpret_cast<quintptr>(lot)));
+        m_table->viewport()->update();
+    }
+
+    const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+    auto *panel = new QFrame(this);
+    panel->setObjectName(u"CockpitMinifigBreakdownPanel"_qs);
+    panel->setFrameShape(QFrame::NoFrame);
+    panel->setStyleSheet(isDark
+        ? QStringLiteral(
+            "QFrame#CockpitMinifigBreakdownPanel { background: #1c2128; border: 1px solid #388bfd; border-radius: 10px; }"
+            "QLabel#CockpitMinifigHeaderTitle { color: #e6edf3; font-size: 12px; font-weight: 700; }"
+            "QLabel#CockpitMinifigBadge { background: #1f334d; color: #79c0ff; border-radius: 6px; padding: 2px 7px; font-size: 10px; font-weight: 700; }"
+            "QLabel#CockpitMinifigReadOnly { background: #262c36; color: #8b949e; border-radius: 6px; padding: 2px 7px; font-size: 10px; }"
+            "QToolButton#CockpitMinifigCollapseBtn { background: #262c36; color: #e6edf3; border: 1px solid #3d444d; border-radius: 6px; padding: 2px 9px; font-weight: 700; }"
+            "QToolButton#CockpitMinifigCollapseBtn:hover { background: #30363d; }"
+            "QFrame#CockpitMinifigPartRow { background: #161b22; border: 1px solid #2d333b; border-radius: 7px; }"
+            "QLabel#CockpitMinifigPartId { color: #79c0ff; font-size: 11px; font-weight: 700; }"
+            "QLabel#CockpitMinifigPartName { color: #e6edf3; font-size: 11px; }"
+            "QLabel#CockpitMinifigPartColor { color: #8b949e; font-size: 10px; }"
+            "QLabel#CockpitMinifigPartQty { background: #262c36; color: #EEAC28; border-radius: 5px; padding: 2px 6px; font-size: 11px; font-weight: 700; }")
+        : QStringLiteral(
+            "QFrame#CockpitMinifigBreakdownPanel { background: #ffffff; border: 1px solid #2563eb; border-radius: 10px; }"
+            "QLabel#CockpitMinifigHeaderTitle { color: #0f172a; font-size: 12px; font-weight: 700; }"
+            "QLabel#CockpitMinifigBadge { background: #dbeafe; color: #1d4ed8; border-radius: 6px; padding: 2px 7px; font-size: 10px; font-weight: 700; }"
+            "QLabel#CockpitMinifigReadOnly { background: #f1f5f9; color: #64748b; border-radius: 6px; padding: 2px 7px; font-size: 10px; }"
+            "QToolButton#CockpitMinifigCollapseBtn { background: #f1f5f9; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 6px; padding: 2px 9px; font-weight: 700; }"
+            "QToolButton#CockpitMinifigCollapseBtn:hover { background: #e2e8f0; }"
+            "QFrame#CockpitMinifigPartRow { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 7px; }"
+            "QLabel#CockpitMinifigPartId { color: #1d4ed8; font-size: 11px; font-weight: 700; }"
+            "QLabel#CockpitMinifigPartName { color: #0f172a; font-size: 11px; }"
+            "QLabel#CockpitMinifigPartColor { color: #475569; font-size: 10px; }"
+            "QLabel#CockpitMinifigPartQty { background: #fef3c7; color: #92400e; border-radius: 5px; padding: 2px 6px; font-size: 11px; font-weight: 700; }"));
+
+    auto *root = new QVBoxLayout(panel);
+    root->setContentsMargins(10, 8, 10, 10);
+    root->setSpacing(6);
+
+    const auto consists = lot->item()->consistsOf();
+    int visibleCount = 0;
+    for (const auto &c : consists) {
+        if (!c.isAlternate() && c.item())
+            ++visibleCount;
+    }
+
+    auto *hdr = new QHBoxLayout();
+    hdr->setContentsMargins(0, 0, 0, 0);
+    hdr->setSpacing(8);
+    auto *titleLbl = new QLabel(QString::fromLatin1(lot->item()->id()) + u" — "_qs + lot->item()->name(), panel);
+    titleLbl->setObjectName(u"CockpitMinifigHeaderTitle"_qs);
+    titleLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto *countBadge = new QLabel(visibleCount == 1 ? tr("1 part") : tr("%1 parts").arg(visibleCount), panel);
+    countBadge->setObjectName(u"CockpitMinifigBadge"_qs);
+    auto *roBadge = new QLabel(tr("Read-only"), panel);
+    roBadge->setObjectName(u"CockpitMinifigReadOnly"_qs);
+    auto *collapseBtn = new QToolButton(panel);
+    collapseBtn->setObjectName(u"CockpitMinifigCollapseBtn"_qs);
+    collapseBtn->setText(u"−"_qs);
+    collapseBtn->setToolTip(tr("Collapse minifig breakdown"));
+    collapseBtn->setCursor(Qt::PointingHandCursor);
+    connect(collapseBtn, &QToolButton::clicked, this, [this]() { closeMinifigBreakdown(); });
+
+    hdr->addWidget(titleLbl, 1);
+    hdr->addWidget(countBadge, 0);
+    hdr->addWidget(roBadge, 0);
+    hdr->addWidget(collapseBtn, 0);
+    root->addLayout(hdr);
+
+    auto *scroll = new QScrollArea(panel);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setStyleSheet(u"QScrollArea { background: transparent; }"_qs);
+    auto *listHost = new QWidget(scroll);
+    listHost->setStyleSheet(u"background: transparent;"_qs);
+    auto *listLay = new QVBoxLayout(listHost);
+    listLay->setContentsMargins(0, 0, 2, 0);
+    listLay->setSpacing(5);
+
+    for (const auto &comp : consists) {
+        if (comp.isAlternate() || !comp.item())
+            continue;
+        const BrickLink::Item *cItem = comp.item();
+        const BrickLink::Color *cColor = comp.color() ? comp.color() : BrickLink::core()->color(0);
+
+        auto *rowFrame = new QFrame(listHost);
+        rowFrame->setObjectName(u"CockpitMinifigPartRow"_qs);
+        auto *rLay = new QHBoxLayout(rowFrame);
+        rLay->setContentsMargins(6, 5, 8, 5);
+        rLay->setSpacing(8);
+
+        auto *thumb = new QLabel(rowFrame);
+        thumb->setFixedSize(36, 36);
+        thumb->setAlignment(Qt::AlignCenter);
+        auto updateThumb = [thumb, cItem, cColor]() {
+            if (!BrickLink::core() || !BrickLink::core()->pictureCache())
+                return;
+            if (auto pic = BrickLink::core()->pictureCache()->picture(cItem, cColor, true);
+                pic && pic->isValid() && !pic->image().isNull()) {
+                thumb->setPixmap(QPixmap::fromImage(
+                    pic->image().scaled(34, 34, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+            }
+        };
+        updateThumb();
+        if (BrickLink::core() && BrickLink::core()->pictureCache()) {
+            connect(BrickLink::core()->pictureCache(), &BrickLink::PictureCache::pictureUpdated,
+                    thumb, [updateThumb]() { updateThumb(); });
+        }
+
+        auto *infoCol = new QVBoxLayout();
+        infoCol->setContentsMargins(0, 0, 0, 0);
+        infoCol->setSpacing(2);
+
+        auto *topLine = new QHBoxLayout();
+        topLine->setContentsMargins(0, 0, 0, 0);
+        topLine->setSpacing(6);
+        auto *idLbl = new QLabel(QString::fromLatin1(cItem->id()), rowFrame);
+        idLbl->setObjectName(u"CockpitMinifigPartId"_qs);
+        auto *nameLbl = new QLabel(cItem->name(), rowFrame);
+        nameLbl->setObjectName(u"CockpitMinifigPartName"_qs);
+        nameLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        topLine->addWidget(idLbl, 0);
+        topLine->addWidget(nameLbl, 1);
+
+        auto *colLine = new QHBoxLayout();
+        colLine->setContentsMargins(0, 0, 0, 0);
+        colLine->setSpacing(5);
+        auto *swatch = new QLabel(rowFrame);
+        swatch->setFixedSize(11, 11);
+        const QColor qc = cColor ? cColor->color() : QColor(u"#94a3b8"_qs);
+        swatch->setStyleSheet(QStringLiteral("background: %1; border: 1px solid #484f58; border-radius: 2px;").arg(qc.name()));
+        auto *colLbl = new QLabel(cColor ? cColor->name() : tr("Not Applicable"), rowFrame);
+        colLbl->setObjectName(u"CockpitMinifigPartColor"_qs);
+        if (comp.isExtra())
+            colLbl->setText(colLbl->text() + u" · Extra"_qs);
+        colLine->addWidget(swatch, 0);
+        colLine->addWidget(colLbl, 1);
+
+        infoCol->addLayout(topLine);
+        infoCol->addLayout(colLine);
+
+        auto *qtyLbl = new QLabel(QStringLiteral("%1×").arg(comp.quantity()), rowFrame);
+        qtyLbl->setObjectName(u"CockpitMinifigPartQty"_qs);
+
+        rLay->addWidget(thumb, 0);
+        rLay->addLayout(infoCol, 1);
+        rLay->addWidget(qtyLbl, 0);
+        listLay->addWidget(rowFrame);
+    }
+    listLay->addStretch(1);
+    scroll->setWidget(listHost);
+    root->addWidget(scroll, 1);
+
+    m_minifigBreakdownPanel = panel;
+    repositionMinifigBreakdownPanel();
+    panel->show();
+    emit minifigBreakdownChanged(lot);
 }
