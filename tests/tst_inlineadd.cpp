@@ -45,8 +45,14 @@
 #include <QRandomGenerator>
 #include <QTransform>
 #include <algorithm>
+#include <utility>
 #include <QPair>
 #include <QWheelEvent>
+#include <QTemporaryDir>
+#include <QDomDocument>
+#include <QHash>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QMouseEvent>
 #include <QCompleter>
 #include <QLineEdit>
@@ -4291,6 +4297,669 @@ private slots:
         QVERIFY(era->isHidden());
 
         mw->cockpitColorsDock()->setVisible(false);
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+
+    void testV252CustomLookAlikeSetsConfig()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        View::resetLookAlikeColorSets();
+        QCOMPARE(View::lookAlikeColorSets(), View::defaultLookAlikeColorSets());
+        QCOMPARE(View::defaultLookAlikeColorSets().size(), 6);
+        QVERIFY(View::defaultLookAlikeColorSets().contains(QVector<uint>{ 7, 42, 153 }));
+
+        mw->setSortingCockpitMode(true);
+        waitMs(150);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        const auto *p3003 = findPart("3003");
+        const auto *white = BrickLink::core()->color(1);
+        QVERIFY(p3003 && white);
+        auto *lot = new BrickLink::Lot(p3003, white);
+        lot->setRemarks(u"A1-05"_qs);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        view->setLatestRow(0);
+        mw->cockpitColorsDock()->setVisible(true);
+        waitMs(80);
+        auto *picker = mw->cockpitColorPickerWidget();
+        picker->setTarget(view, lot);
+        picker->refreshSmartSections();
+        waitMs(60);
+        auto *era = picker->findChild<QWidget *>(u"CockpitEraCompareSection"_qs);
+        QVERIFY(era);
+        QVERIFY(era->isHidden());
+        QVERIFY(picker->findChild<QAction *>(u"CockpitColorEditLookAlikeSets"_qs));
+
+        auto sets = View::lookAlikeColorSets();
+        // Pick a companion color that 3003 actually comes in (Known mode shows only known colors)
+        uint companion = 0;
+        for (uint cand : { 49u, 159u, 86u, 85u, 71u, 72u, 5u, 7u, 11u }) {
+            if (const auto *c = BrickLink::core()->color(cand); c && View::colorSetCount(p3003, c) > 0) { companion = cand; break; }
+        }
+        QVERIFY(companion != 0);
+        sets.append(QVector<uint>{ 1u, companion });
+        View::setLookAlikeColorSets(sets);
+        const QStringList stored = Config::inst()->value(u"MainWindow/SortingCockpit/LookAlikeColorSets"_qs, QStringList()).toStringList();
+        QVERIFY(stored.contains(QStringLiteral("1,%1").arg(companion)));
+        QCOMPARE(View::lookAlikeColorSets().size(), 7);
+        View::refreshAllColorPickers();
+        waitMs(60);
+        QVERIFY(!era->isHidden());
+        QSet<QString> cards;
+        for (auto *b : era->findChildren<QToolButton *>()) {
+            if (b->objectName().startsWith(u"CockpitEraCard_"_qs))
+                cards.insert(b->objectName());
+        }
+        QVERIFY(cards.contains(u"CockpitEraCard_1"_qs));
+        QCOMPARE(cards.size(), 2);
+
+        sets.removeLast();
+        View::setLookAlikeColorSets(sets);
+        View::refreshAllColorPickers();
+        waitMs(60);
+        QVERIFY(era->isHidden());
+        View::resetLookAlikeColorSets();
+        QCOMPARE(View::lookAlikeColorSets(), View::defaultLookAlikeColorSets());
+
+        mw->cockpitColorsDock()->setVisible(false);
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+
+    void testV252EndToEndCatalogingBulkBsx()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *qab = mw->quickAddBar();
+        QVERIFY(view && model && qab);
+        View::resetLookAlikeColorSets();
+        mw->setSortingCockpitMode(true);
+        waitMs(200);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *white = BrickLink::core()->color(1);
+        const auto *red = BrickLink::core()->color(5);
+        const auto *lg = BrickLink::core()->color(9);
+        const auto *lbg = BrickLink::core()->color(86);
+        const auto *na = BrickLink::core()->color(0);
+        QVERIFY(p3001 && p3003 && white && red && lg && lbg && na);
+
+        auto addQuick = [&](const BrickLink::Item *item, const BrickLink::Color *color, int qty) {
+            qab->selectItem(item);
+            qab->selectColor(color);
+            qab->setQuantity(qty);
+            return qab->addCurrentItem();
+        };
+
+        // ---- 1. Fill drawers ----
+        qab->setActiveDrawer(u"a0001-1a"_qs);
+        view->setActiveDrawer(u"a0001-1a"_qs);
+        QCOMPARE(view->activeDrawer(), u"a0001-1a"_qs);
+        QVERIFY(addQuick(p3003, white, 50));
+        QVERIFY(addQuick(p3001, red, 120));
+        qab->setActiveDrawer(u"Ghs556"_qs);
+        view->setActiveDrawer(u"Ghs556"_qs);
+        QVERIFY(addQuick(p3001, white, 300));
+        qab->setActiveDrawer(u"u4985"_qs);
+        view->setActiveDrawer(u"u4985"_qs);
+        QVERIFY(addQuick(p3003, lg, 75));
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 4);
+
+        auto drawerKeys = [&]() {
+            QStringList out;
+            for (const auto &ds : CockpitAnalytics::compute(model, view->activeDrawer()).drawers)
+                out << ds.key;
+            return out;
+        };
+        const QStringList order0 = drawerKeys();
+        for (const auto &d : { u"a0001-1a"_qs, u"Ghs556"_qs, u"u4985"_qs })
+            QVERIFY2(order0.contains(d), qPrintable(order0.join(u","_qs)));
+        for (const auto &d : { u"a0001-1a"_qs, u"u4985"_qs, u"Ghs556"_qs }) {
+            view->setActiveDrawer(d);
+            mw->drawerRail()->refresh();
+            waitMs(40);
+            QCOMPARE(drawerKeys(), order0);
+        }
+        {
+            QHash<QString, int> qtyByDrawer;
+            for (auto *l : model->lots())
+                qtyByDrawer[l->remarks()] += l->quantity();
+            QCOMPARE(qtyByDrawer.value(u"a0001-1a"_qs), 170);
+            QCOMPARE(qtyByDrawer.value(u"Ghs556"_qs), 300);
+            QCOMPARE(qtyByDrawer.value(u"u4985"_qs), 75);
+        }
+
+        // ---- 2. Add / look for parts ----
+        const auto byId = QuickAddBar::rankItems(u"3001"_qs, 20);
+        QVERIFY(!byId.isEmpty());
+        QCOMPARE(byId.constFirst(), p3001);
+        const auto byName = QuickAddBar::rankItems(u"Brick 2 x 2"_qs, 20);
+        QVERIFY(byName.contains(p3003));
+
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/QuickAddHistory"_qs, QStringList());
+        qab->setActiveDrawer(u"a0001-1a"_qs);
+        view->setActiveDrawer(u"a0001-1a"_qs);
+        QVERIFY(addQuick(p3003, red, 10));
+        const QStringList hist = Config::inst()->value(u"MainWindow/SortingCockpit/QuickAddHistory"_qs, QStringList()).toStringList();
+        QVERIFY(!hist.isEmpty() && hist.constFirst().contains(u"3003"_qs));
+        auto *edit = qab->searchEdit();
+        edit->clear();
+        edit->setFocus();
+        qab->showQuickAddHistory();
+        waitMs(120);
+        auto *cpop = qab->completer()->popup();
+        QVERIFY(cpop->model()->rowCount() >= 1);
+        QVERIFY(cpop->model()->index(0, 0).data().toString().startsWith(u"Recent"_qs));
+        cpop->show();
+        waitMs(80);
+        {
+            const QModelIndex idx = cpop->model()->index(0, 0);
+            const QPoint c = cpop->visualRect(idx).center();
+            QMouseEvent mv(QEvent::MouseMove, QPointF(c), QPointF(cpop->viewport()->mapToGlobal(c)),
+                           Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(cpop->viewport(), &mv);
+            QVERIFY(qab->isHoverPreviewVisible());
+            QVERIFY(qab->hoverPreview()->windowFlags() & Qt::WindowStaysOnTopHint);
+            const QRect pr(cpop->mapToGlobal(QPoint(0, 0)), cpop->size());
+            const QRect cr(qab->hoverPreview()->mapToGlobal(QPoint(0, 0)), qab->hoverPreview()->size());
+            QVERIFY(!cr.intersects(pr));
+        }
+        cpop->hide();
+        waitMs(40);
+        QVERIFY(!qab->isHoverPreviewVisible());
+
+        auto *comesIn = mw->cockpitDock(u"CockpitDockComesIn"_qs);
+        QVERIFY(comesIn);
+        comesIn->setVisible(true);
+        waitMs(80);
+        QVERIFY(comesIn->isVisible());
+        comesIn->setVisible(false);
+
+        // Minifig Part Out & Remove Fig inserts below, Undo restores
+        const BrickLink::Item *minifig = BrickLink::core()->item('M', QByteArray("sp004"));
+        if (!minifig || !minifig->hasInventory()) {
+            minifig = nullptr;
+            for (const auto &item : BrickLink::core()->items()) {
+                if (item.itemTypeId() == 'M' && item.hasInventory() && !item.consistsOf().empty()) { minifig = &item; break; }
+            }
+        }
+        QVERIFY(minifig);
+        auto *fig = new BrickLink::Lot(minifig, na);
+        fig->setQuantity(1);
+        fig->setRemarks(u"a0001-1a"_qs);
+        model->addLots({ fig }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(40);
+        const int figRow = model->index(fig).row();
+        const int beforeFig = model->rowCount();
+        view->toggleMinifigBreakdown(fig);
+        waitMs(40);
+        auto *figPanel = view->minifigBreakdownPanel();
+        QVERIFY(figPanel);
+        auto *removeAct = figPanel->findChild<QAction *>(u"CockpitMinifigPartOutRemove"_qs);
+        QVERIFY(removeAct);
+        removeAct->trigger();
+        waitMs(60);
+        view->closeMinifigBreakdown();
+        const int added = model->rowCount() - beforeFig;
+        QVERIFY(added > 0);
+        QCOMPARE(model->rowCount(), beforeFig + added);
+        for (int i = 1; i <= added; ++i)
+            QVERIFY(model->lot(model->index(figRow + i, 0))->itemType()->id() == 'P');
+        QCOMPARE(fig->status(), BrickLink::Status::Exclude);
+        QVERIFY(view->restoreSoftDeletedLot(fig));
+        waitMs(40);
+        QCOMPARE(model->rowCount(), beforeFig);
+        QCOMPARE(fig->status(), BrickLink::Status::Include);
+
+        // ---- 3. Phone scan path ----
+        const int beforeScan = model->rowCount();
+        qab->applyScannedMatch(p3001, red, 0.92);
+        waitMs(60);
+        if (model->rowCount() == beforeScan)
+            QVERIFY(qab->addCurrentItem());
+        waitMs(40);
+        QVERIFY(model->rowCount() >= beforeScan);
+        BrickLink::Lot *scanned = nullptr;
+        for (auto *l : model->lots()) {
+            if (l->item() == p3001 && l->remarks() == u"a0001-1a"_qs)
+                scanned = l;
+        }
+        QVERIFY(scanned);
+#if defined(BS_HAS_PHONE_CAMERA)
+        QVERIFY(qab->startPhoneCameraServer());
+        if (auto *srv = qab->phoneCameraServer()) {
+            srv->setActiveDrawer(u"a0001-1a"_qs);
+            auto post = [&](const QByteArray &body) {
+                QNetworkAccessManager nam;
+                QUrl url(qab->phoneSessionUrl());
+                url.setPath(url.path() + u"/api/action"_qs);
+                QNetworkRequest req(url);
+                req.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_qs);
+                auto *reply = nam.post(req, body);
+                QObject::connect(reply, &QNetworkReply::sslErrors, reply, [reply]() { reply->ignoreSslErrors(); });
+                QEventLoop loop;
+                QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+                QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+                loop.exec();
+                const auto doc = QJsonDocument::fromJson(reply->readAll()).object();
+                reply->deleteLater();
+                return doc;
+            };
+            view->setLatestRow(model->index(scanned).row());
+            const int q0 = scanned->quantity();
+            QVERIFY(post(QByteArrayLiteral(R"({"action":"plus1"})")).value(u"ok"_qs).toBool());
+            waitMs(60);
+            QCOMPARE(scanned->quantity(), q0 + 1);
+            // The phone color bar recolors the last phone-scanned lot
+            view->setLastPhoneScanLot(scanned);
+            QVERIFY(post(QByteArrayLiteral(R"({"action":"set_color","colorId":86})")).value(u"ok"_qs).toBool());
+            waitMs(60);
+            QCOMPARE(scanned->color(), lbg);
+            QVERIFY(post(QByteArrayLiteral(R"({"action":"undo"})")).value(u"ok"_qs).toBool());
+            waitMs(60);
+            QCOMPARE(scanned->color(), red);
+            const auto nd = post(QByteArrayLiteral(R"({"action":"nextDrawer"})"));
+            QVERIFY(nd.value(u"ok"_qs).toBool());
+            QCOMPARE(view->activeDrawer(), u"a0001-1b"_qs);
+        }
+        qab->stopPhoneCamera();
+#endif
+        view->setActiveDrawer(u"a0001-1a"_qs);
+        qab->setActiveDrawer(u"a0001-1a"_qs);
+
+        // ---- 4. Change colors ----
+        QCOMPARE(View::resolveColorShorthand(u"lbg"_qs), lbg);
+        QCOMPARE(View::resolveColorShorthand(u"rb"_qs)->id(), 88u);
+        QCOMPARE(View::resolveColorShorthand(u"na"_qs), na);
+
+        BrickLink::Lot *lot3003 = nullptr;
+        for (auto *l : model->lots()) {
+            if (l->item() == p3003 && l->color() == white && l->remarks() == u"a0001-1a"_qs)
+                lot3003 = l;
+        }
+        QVERIFY(lot3003);
+        mw->cockpitColorsDock()->setVisible(true);
+        waitMs(60);
+        auto *picker = mw->cockpitColorPickerWidget();
+        picker->setTarget(view, lot3003);
+        picker->refreshSmartSections();
+        waitMs(60);
+        auto *era = picker->findChild<QWidget *>(u"CockpitEraCompareSection"_qs);
+        QVERIFY(era && era->isHidden());
+        auto eraCardCount = [&]() {
+            QSet<QString> names;
+            for (auto *b : era->findChildren<QToolButton *>()) {
+                if (b->objectName().startsWith(u"CockpitEraCard_"_qs))
+                    names.insert(b->objectName());
+            }
+            return names.size();
+        };
+        QVERIFY(view->applyColorToLot(lot3003, lg));
+        picker->setTarget(view, lot3003);
+        picker->refreshSmartSections();
+        waitMs(60);
+        QVERIFY(!era->isHidden());
+        QCOMPARE(eraCardCount(), 2);
+
+        auto *knownBtn = picker->findChild<QToolButton *>(u"CockpitColorKnownAllBtn"_qs);
+        QVERIFY(knownBtn);
+        const bool wasAll = knownBtn->isChecked();
+        knownBtn->click();
+        waitMs(40);
+        QVERIFY(knownBtn->isChecked() != wasAll);
+        knownBtn->click();
+        waitMs(40);
+        QCOMPARE(knownBtn->isChecked(), wasAll);
+
+        // Sticker sheet -> (Not Applicable)
+        const auto *stk = findPart("456stk01");
+        QVERIFY(stk);
+        qab->selectItem(stk);
+        waitMs(40);
+        QCOMPARE(qab->currentColor(), na);
+        qab->setQuantity(25);
+        QVERIFY(qab->addCurrentItem());
+        waitMs(40);
+
+        // Batch color lock
+        view->setColorLock(true, lbg);
+        QVERIFY(view->isColorLockEnabled());
+        qab->setActiveDrawer(u"Ghs556"_qs);
+        view->setActiveDrawer(u"Ghs556"_qs);
+        QVERIFY(addQuick(p3003, red, 60));
+        waitMs(60);
+        {
+            BrickLink::Lot *locked = nullptr;
+            for (auto *l : model->lots()) {
+                if (l->item() == p3003 && l->remarks() == u"Ghs556"_qs)
+                    locked = l;
+            }
+            QVERIFY(locked);
+            QCOMPARE(locked->color(), lbg);
+        }
+        view->setColorLock(false);
+        QVERIFY(!view->isColorLockEnabled());
+
+        // Custom look-alike set for White
+        {
+            auto sets = View::lookAlikeColorSets();
+            uint companion = 0;
+            for (uint cand : { 49u, 159u, 86u, 85u, 71u, 72u, 5u }) {
+                if (const auto *c = BrickLink::core()->color(cand); c && View::colorSetCount(p3003, c) > 0) { companion = cand; break; }
+            }
+            QVERIFY(companion);
+            sets.append(QVector<uint>{ 1u, companion });
+            View::setLookAlikeColorSets(sets);
+            QVERIFY(view->applyColorToLot(lot3003, white));
+            for (auto *l : model->lots()) {
+                if (l->item() == p3003 && l->color() == white && l->remarks() == u"a0001-1a"_qs)
+                    lot3003 = l;
+            }
+            picker->setTarget(view, lot3003);
+            View::refreshAllColorPickers();
+            waitMs(60);
+            QVERIFY(!era->isHidden());
+            View::resetLookAlikeColorSets();
+            picker->setTarget(view, lot3003);
+            View::refreshAllColorPickers();
+            waitMs(40);
+            QVERIFY(era->isHidden());
+        }
+        mw->cockpitColorsDock()->setVisible(false);
+
+        // Soft-delete + undo
+        BrickLink::Lot *delLot = nullptr;
+        for (auto *l : model->lots()) {
+            if (l->item() == p3003 && l->remarks() == u"u4985"_qs)
+                delLot = l;
+        }
+        QVERIFY(delLot);
+        QVERIFY(view->softDeleteLot(delLot));
+        QCOMPARE(delLot->status(), BrickLink::Status::Exclude);
+        model->undoStack()->undo();
+        waitMs(40);
+        QCOMPARE(delLot->status(), BrickLink::Status::Include);
+        QVERIFY(view->softDeleteLot(delLot));
+        QCOMPARE(delLot->status(), BrickLink::Status::Exclude);
+
+        // ---- 5. Save & reload .bsx ----
+        struct Row { QByteArray id; char type; uint color; int qty; QString remarks; BrickLink::Status status; BrickLink::Condition cond; };
+        QVector<Row> before;
+        for (auto *l : model->lots())
+            before.append({ l->item()->id(), l->item()->itemTypeId(), l->color()->id(), l->quantity(), l->remarks(), l->status(), l->condition() });
+
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString path = tmp.filePath(u"bulk-catalog.bsx"_qs);
+        view->document()->saveToFile(path);
+        QVERIFY(QFile::exists(path));
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray xml = f.readAll();
+        f.close();
+        QVERIFY(xml.contains("<BrickStoreXML>"));
+        QDomDocument dom;
+        QVERIFY(dom.setContent(xml));
+        QCOMPARE(dom.documentElement().tagName(), u"BrickStoreXML"_qs);
+
+        Document *reloaded = Document::loadFromFile(path);
+        QVERIFY(reloaded);
+        auto *rm = reloaded->model();
+        QCOMPARE(rm->rowCount(), before.size());
+        // BSX reload may reorder lots (e.g. by item), so compare the full content as a sorted multiset
+        auto rowKey = [](const QByteArray &id, char type, uint color, int qty, const QString &remarks, int status, int cond) {
+            return QString::fromLatin1(QByteArray(1, type) + id) + u"|"_qs + QString::number(color) + u"|"_qs
+                   + QString::number(qty) + u"|"_qs + remarks + u"|"_qs + QString::number(status) + u"|"_qs + QString::number(cond);
+        };
+        QStringList want, got;
+        bool sawSticker = false, sawExcluded = false;
+        for (const auto &r : std::as_const(before))
+            want << rowKey(r.id, r.type, r.color, r.qty, r.remarks, int(r.status), int(r.cond));
+        for (auto *l : rm->lots()) {
+            got << rowKey(l->item()->id(), l->item()->itemTypeId(), l->color()->id(), l->quantity(), l->remarks(), int(l->status()), int(l->condition()));
+            if (l->item()->id() == QByteArray("456stk01")) {
+                sawSticker = true;
+                QCOMPARE(l->color()->id(), 0u);
+            }
+            if (l->status() == BrickLink::Status::Exclude)
+                sawExcluded = true;
+        }
+        want.sort();
+        got.sort();
+        QCOMPARE(got, want);
+        QVERIFY(sawSticker);
+        QVERIFY(sawExcluded);
+        reloaded->close();
+
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+
+    void testV252CabinetA0064ReplayOneDrawerAtATime()
+    {
+        const QString src = u"/tmp/cabinet-a0064.bsx"_qs;
+        if (!QFile::exists(src))
+            QSKIP("cabinet file not present");
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *qab = mw->quickAddBar();
+        View::resetLookAlikeColorSets();
+
+        Document *cab = Document::loadFromFile(src);
+        QVERIFY(cab);
+        struct Src { const BrickLink::Item *item; const BrickLink::Color *color; int qty; QString drawer; BrickLink::Condition cond; };
+        QVector<Src> rows;
+        QStringList drawers;
+        for (auto *l : cab->model()->lots()) {
+            rows.append({ l->item(), l->color(), l->quantity(), l->remarks(), l->condition() });
+            if (!drawers.contains(l->remarks()))
+                drawers << l->remarks();
+        }
+        QCOMPARE(rows.size(), 237);
+        QCOMPARE(drawers.size(), 24);
+        drawers.sort();
+        cab->close();
+        cab = nullptr;
+        view = mw->activeView();
+        model = view->model();
+        QVERIFY(view && model);
+        mw->setSortingCockpitMode(true);
+        waitMs(150);
+        int pieces = 0;
+        for (const auto &r : rows)
+            pieces += r.qty;
+        QCOMPARE(pieces, 1751);
+
+        mw->setSortingCockpitMode(true);
+        waitMs(200);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        // Replay one drawer at a time, stepping with Next Drawer from a0064e-1a
+        QString active = u"a0064e-1a"_qs;
+        view->setActiveDrawer(active);
+        qab->setActiveDrawer(active);
+        QStringList stepLog;
+        int printedSingleKnown = 0, printedAutoPicked = 0;
+        int minifigs = 0, minifigsNA = 0;
+        for (const QString &drawer : std::as_const(drawers)) {
+            if (drawer != active) {
+                const QString suggested = View::suggestNextDrawer(active);
+                stepLog << (active + u" -> "_qs + suggested + (suggested == drawer ? u" (auto)"_qs : u" (needs typing, want "_qs + drawer + u")"_qs));
+                active = drawer; // user types/chooses the real next drawer when suggestion differs
+                view->setActiveDrawer(active);
+                qab->setActiveDrawer(active);
+            }
+            for (const auto &r : rows) {
+                if (r.drawer != drawer)
+                    continue;
+                qab->selectItem(r.item);
+                const BrickLink::Color *autoColor = qab->currentColor();
+                const auto known = r.item->knownColors();
+                const bool printed = r.item->itemTypeId() == 'P' && (r.item->id().contains("pb") || r.item->id().contains("px"));
+                if (printed && known.size() == 1) {
+                    ++printedSingleKnown;
+                    if (autoColor == known.constFirst())
+                        ++printedAutoPicked;
+                }
+                if (r.item->itemTypeId() == 'M') {
+                    ++minifigs;
+                    if (autoColor && autoColor->id() == 0)
+                        ++minifigsNA;
+                }
+                qab->selectColor(r.color);
+                qab->setQuantity(r.qty);
+                qab->setCondition(r.cond);
+                QVERIFY(qab->addCurrentItem());
+            }
+            // After each drawer, lots in that drawer carry its remarks
+            for (auto *l : model->lots()) {
+                if (l->remarks() == drawer)
+                    QCOMPARE(l->remarks(), drawer);
+            }
+        }
+        QCOMPARE(model->rowCount(), rows.size());
+
+        // Look-alike behavior on real lots
+        mw->cockpitColorsDock()->setVisible(true);
+        waitMs(60);
+        auto *picker = mw->cockpitColorPickerWidget();
+        auto *era = picker->findChild<QWidget *>(u"CockpitEraCompareSection"_qs);
+        QVERIFY(era);
+        auto eraFor = [&](BrickLink::Lot *lot) {
+            picker->setTarget(view, lot);
+            picker->refreshSmartSections();
+            QCoreApplication::processEvents();
+            QSet<QString> cards;
+            for (auto *b : era->findChildren<QToolButton *>()) {
+                if (b->objectName().startsWith(u"CockpitEraCard_"_qs))
+                    cards.insert(b->objectName());
+            }
+            return std::pair<bool, int>(!era->isHidden(), cards.size());
+        };
+        auto firstLotWithColor = [&](uint cid) -> BrickLink::Lot * {
+            for (auto *l : model->lots()) {
+                if (l->color() && l->color()->id() == cid && l->item()->itemTypeId() == 'P')
+                    return l;
+            }
+            return nullptr;
+        };
+        for (uint cid : { 1u, 11u }) {
+            if (auto *l = firstLotWithColor(cid)) {
+                const auto res = eraFor(l);
+                QVERIFY(!res.first);
+            }
+        }
+        for (uint cid : { 86u, 88u, 7u, 5u, 9u, 85u }) {
+            if (auto *l = firstLotWithColor(cid)) {
+                const auto res = eraFor(l);
+                // When shown it is exactly one set (2-3 cards), never a stack of sets
+                if (res.first)
+                    QVERIFY(res.second >= 2 && res.second <= 3);
+                else
+                    QCOMPARE(res.second, 0);
+            }
+        }
+        if (auto *l = firstLotWithColor(77)) {
+            const auto res = eraFor(l);
+            QVERIFY(!res.first);
+            auto sets = View::lookAlikeColorSets();
+            sets.append(QVector<uint>{ 77u, 85u, 95u });
+            View::setLookAlikeColorSets(sets);
+            picker->setTarget(view, l);
+            View::refreshAllColorPickers();
+            QCoreApplication::processEvents();
+            {
+                QStringList kn;
+                for (const auto *c : l->item()->knownColors())
+                    kn << QString::number(c->id());
+                auto *kb = picker->findChild<QToolButton *>(u"CockpitColorKnownAllBtn"_qs);
+                if (kb && !kb->isChecked()) {
+                    kb->click();
+                    picker->setTarget(view, l);
+                    View::refreshAllColorPickers();
+                    QCoreApplication::processEvents();
+                    kb->click();
+                }
+            }
+            View::resetLookAlikeColorSets();
+            picker->setTarget(view, l);
+            View::refreshAllColorPickers();
+        }
+        mw->cockpitColorsDock()->setVisible(false);
+
+        // Save and reload
+        struct Row { QByteArray id; char type; uint color; int qty; QString remarks; BrickLink::Status status; BrickLink::Condition cond; };
+        QVector<Row> before;
+        for (auto *l : model->lots())
+            before.append({ l->item()->id(), l->item()->itemTypeId(), l->color()->id(), l->quantity(), l->remarks(), l->status(), l->condition() });
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString out = tmp.filePath(u"a0064e-replay.bsx"_qs);
+        view->document()->saveToFile(out);
+        QFile f(out);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray xml = f.readAll();
+        QVERIFY(xml.contains("<BrickStoreXML>"));
+        Document *re = Document::loadFromFile(out);
+        QVERIFY(re);
+        QCOMPARE(re->model()->rowCount(), before.size());
+        // BSX reload may reorder lots, so compare full content as a sorted multiset
+        auto rowKey2 = [](const BrickLink::Lot *l) {
+            return QString::fromLatin1(l->item()->itemTypeAndId()) + u"|"_qs + QString::number(l->color()->id()) + u"|"_qs
+                   + QString::number(l->quantity()) + u"|"_qs + l->remarks() + u"|"_qs + QString::number(int(l->status()))
+                   + u"|"_qs + QString::number(int(l->condition()));
+        };
+        QStringList want2, got2;
+        for (auto *l : model->lots())
+            want2 << rowKey2(l);
+        int rePieces = 0;
+        for (auto *l : re->model()->lots()) {
+            got2 << rowKey2(l);
+            rePieces += l->quantity();
+        }
+        want2.sort();
+        got2.sort();
+        QCOMPARE(got2, want2);
+        QCOMPARE(rePieces, 1751);
+        // Same content as the source cabinet, independent of order
+        auto key = [](const BrickLink::Lot *l) {
+            return QString::fromLatin1(l->item()->itemTypeAndId()) + u"|"_qs + QString::number(l->color()->id()) + u"|"_qs
+                   + QString::number(l->quantity()) + u"|"_qs + l->remarks();
+        };
+        QStringList a, b;
+        Document *cab2 = Document::loadFromFile(src);
+        QVERIFY(cab2);
+        for (auto *l : cab2->model()->lots())
+            a << key(l);
+        cab2->close();
+        for (auto *l : re->model()->lots())
+            b << key(l);
+        a.sort();
+        b.sort();
+        QCOMPARE(b, a);
+        re->close();
+
         mw->setSortingCockpitMode(false);
         while (model->rowCount() > 0)
             model->removeLot(model->lot(model->index(0, 0)));

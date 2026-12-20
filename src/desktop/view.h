@@ -157,6 +157,12 @@ public:
         int newerSets = 0;
     };
     static QVector<LookAlikePair> lookAlikePairsForItem(const BrickLink::Item *item);
+    // User-editable Look-Alike Sets (Config: MainWindow/SortingCockpit/LookAlikeColorSets, "9,86" per set).
+    static QVector<QVector<uint>> defaultLookAlikeColorSets();
+    static QVector<QVector<uint>> lookAlikeColorSets();
+    static void setLookAlikeColorSets(const QVector<QVector<uint>> &sets);
+    static void resetLookAlikeColorSets();
+    static void refreshAllColorPickers();
     QImage photoPatchForLot(const BrickLink::Lot *lot) const;
 
     void setColorLock(bool locked, const BrickLink::Color *color = nullptr);

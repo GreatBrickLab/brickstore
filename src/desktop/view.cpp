@@ -1926,6 +1926,7 @@ void View::applyCockpitTableStyle()
 }
 
 namespace {
+void showLookAlikeSetsDialog(QWidget *parent);
 
 enum class ColorTintFamily : int {
     Blues = 0,
@@ -2948,6 +2949,7 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
         connect(act, &QAction::toggled, this, [this, key](bool on) {
             Config::inst()->setValue(key, on);
             refreshSmartSections();
+
         });
         return act;
     };
@@ -2955,6 +2957,9 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     addToggle(tr("Look-Alike Era Compare"), u"MainWindow/SortingCockpit/ColorsPanel/ShowEraCompare"_qs, u"CockpitColorToggleEraCompare"_qs);
     addToggle(tr("Recent Colors && Lock"), u"MainWindow/SortingCockpit/ColorsPanel/ShowRecentAndLock"_qs, u"CockpitColorToggleRecentLock"_qs);
     addToggle(tr("Quick Swatches"), u"MainWindow/SortingCockpit/ColorsPanel/ShowQuickStrip"_qs, u"CockpitColorToggleQuickStrip"_qs);
+    auto *editSetsAct = custMenu->addAction(tr("Edit Look-Alike Sets…"));
+    editSetsAct->setObjectName(u"CockpitColorEditLookAlikeSets"_qs);
+    connect(editSetsAct, &QAction::triggered, this, [this]() { showLookAlikeSetsDialog(window()); });
     custMenu->addSeparator();
     auto *resetAct = custMenu->addAction(tr("Reset Defaults"));
     resetAct->setObjectName(u"CockpitColorResetDefaults"_qs);
@@ -5582,6 +5587,258 @@ QVector<View::LookAlikePair> View::lookAlikePairsForItem(const BrickLink::Item *
     return out;
 }
 
+QVector<QVector<uint>> View::defaultLookAlikeColorSets()
+{
+    return {
+        { 9, 86 },     // Light Gray / Light Bluish Gray
+        { 10, 85 },    // Dark Gray / Dark Bluish Gray
+        { 8, 88 },     // Brown / Reddish Brown
+        { 3, 110 },    // Yellow / Bright Light Orange
+        { 5, 59 },     // Red / Dark Red
+        { 7, 42, 153 }, // Blue / Medium Blue / Dark Azure
+    };
+}
+
+QVector<QVector<uint>> View::lookAlikeColorSets()
+{
+    const QString key = u"MainWindow/SortingCockpit/LookAlikeColorSets"_qs;
+    if (!Config::inst()->contains(key))
+        return defaultLookAlikeColorSets();
+    QVector<QVector<uint>> out;
+    const QStringList rows = Config::inst()->value(key, QStringList()).toStringList();
+    for (const QString &row : rows) {
+        QVector<uint> ids;
+        for (const QString &part : row.split(u',', Qt::SkipEmptyParts)) {
+            bool ok = false;
+            const uint id = part.trimmed().toUInt(&ok);
+            if (ok && BrickLink::core()->color(id) && !ids.contains(id))
+                ids.append(id);
+        }
+        if (ids.size() >= 2)
+            out.append(ids);
+    }
+    return out;
+}
+
+void View::setLookAlikeColorSets(const QVector<QVector<uint>> &sets)
+{
+    QStringList rows;
+    for (const auto &set : sets) {
+        QStringList ids;
+        for (uint id : set)
+            ids << QString::number(id);
+        if (ids.size() >= 2)
+            rows << ids.join(u',');
+    }
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/LookAlikeColorSets"_qs, rows);
+}
+
+void View::resetLookAlikeColorSets()
+{
+    Config::inst()->remove(u"MainWindow/SortingCockpit/LookAlikeColorSets"_qs);
+}
+
+void View::refreshAllColorPickers()
+{
+    auto &pickers = liveColorPickers();
+    pickers.removeIf([](const QPointer<CockpitColorPickerWidget> &p) { return p.isNull(); });
+    for (const auto &p : std::as_const(pickers)) {
+        if (p)
+            p->refreshSmartSections();
+    }
+}
+
+namespace {
+
+QIcon lookAlikeSwatch(const BrickLink::Color *c)
+{
+    return c ? QIcon(QPixmap::fromImage(c->sampleImage(16, 16))) : QIcon();
+}
+
+// Lets the user pick one color (searchable combo with swatches). Returns 0 when cancelled.
+bool pickLookAlikeColor(QWidget *parent, uint &outId)
+{
+    QDialog dlg(parent);
+    dlg.setObjectName(u"CockpitLookAlikeColorPickDialog"_qs);
+    dlg.setWindowTitle(QObject::tr("Pick Color"));
+    auto *lay = new QVBoxLayout(&dlg);
+    auto *combo = new QComboBox(&dlg);
+    combo->setEditable(true);
+    combo->setInsertPolicy(QComboBox::NoInsert);
+    combo->setIconSize(QSize(16, 16));
+    QVector<const BrickLink::Color *> colors;
+    for (const auto &c : BrickLink::core()->colors())
+        colors.append(&c);
+    std::sort(colors.begin(), colors.end(), [](const BrickLink::Color *a, const BrickLink::Color *b) {
+        return a->name().compare(b->name(), Qt::CaseInsensitive) < 0;
+    });
+    for (const auto *c : std::as_const(colors))
+        combo->addItem(lookAlikeSwatch(c), c->name(), c->id());
+    combo->completer()->setFilterMode(Qt::MatchContains);
+    combo->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+    lay->addWidget(combo);
+    auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    lay->addWidget(bb);
+    QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted)
+        return false;
+    const int idx = combo->findText(combo->currentText(), Qt::MatchFixedString);
+    if (idx < 0)
+        return false;
+    outId = combo->itemData(idx).toUInt();
+    return true;
+}
+
+// Add/Edit one set: list of colors with Add Color / Remove Color.
+bool editLookAlikeSet(QWidget *parent, QVector<uint> &set)
+{
+    QDialog dlg(parent);
+    dlg.setObjectName(u"CockpitLookAlikeSetDialog"_qs);
+    dlg.setWindowTitle(QObject::tr("Look-Alike Set"));
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->addWidget(new QLabel(QObject::tr("Colors in this set (2 or more):"), &dlg));
+    auto *list = new QListWidget(&dlg);
+    list->setIconSize(QSize(16, 16));
+    lay->addWidget(list);
+    auto refill = [&]() {
+        list->clear();
+        for (uint id : std::as_const(set)) {
+            const auto *c = BrickLink::core()->color(id);
+            auto *it = new QListWidgetItem(lookAlikeSwatch(c), c ? c->name() : QString::number(id), list);
+            it->setData(Qt::UserRole, id);
+        }
+    };
+    refill();
+    auto *row = new QHBoxLayout();
+    auto *addBtn = new QPushButton(QObject::tr("Add Color…"), &dlg);
+    auto *rmBtn = new QPushButton(QObject::tr("Remove Color"), &dlg);
+    row->addWidget(addBtn);
+    row->addWidget(rmBtn);
+    row->addStretch(1);
+    lay->addLayout(row);
+    QObject::connect(addBtn, &QPushButton::clicked, &dlg, [&]() {
+        uint id = 0;
+        if (pickLookAlikeColor(&dlg, id) && !set.contains(id)) {
+            set.append(id);
+            refill();
+        }
+    });
+    QObject::connect(rmBtn, &QPushButton::clicked, &dlg, [&]() {
+        if (auto *cur = list->currentItem()) {
+            set.removeAll(cur->data(Qt::UserRole).toUInt());
+            refill();
+        }
+    });
+    auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    lay->addWidget(bb);
+    QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, [&]() {
+        if (set.size() < 2) {
+            QMessageBox::information(&dlg, QObject::tr("Look-Alike Set"),
+                                     QObject::tr("A Look-Alike Set needs at least 2 colors."));
+            return;
+        }
+        dlg.accept();
+    });
+    QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    dlg.resize(320, 300);
+    return dlg.exec() == QDialog::Accepted;
+}
+
+void showLookAlikeSetsDialog(QWidget *parent)
+{
+    QDialog dlg(parent);
+    dlg.setObjectName(u"CockpitLookAlikeSetsDialog"_qs);
+    dlg.setWindowTitle(QObject::tr("Edit Look-Alike Sets"));
+    dlg.setStyleSheet(u"QDialog { background: #1c2128; color: #e6edf3; } "
+                      "QLabel { color: #e6edf3; } "
+                      "QListWidget { background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; } "
+                      "QListWidget::item { padding: 4px 6px; } "
+                      "QListWidget::item:selected { background: #0b5b75; color: #ffffff; } "
+                      "QPushButton { background: #262c34; color: #c9d1d9; border: 1px solid #373e47; border-radius: 6px; padding: 4px 10px; } "
+                      "QPushButton:hover { background: #2f3640; color: #ffffff; }"_qs);
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->addWidget(new QLabel(QObject::tr("Look-Alike Era Compare shows the set that contains the current color."), &dlg));
+    auto *list = new QListWidget(&dlg);
+    list->setObjectName(u"CockpitLookAlikeSetsList"_qs);
+    list->setIconSize(QSize(16, 16));
+    lay->addWidget(list);
+    QVector<QVector<uint>> sets = View::lookAlikeColorSets();
+    auto refill = [&]() {
+        list->clear();
+        for (const auto &set : std::as_const(sets)) {
+            QStringList names;
+            for (uint id : set) {
+                if (const auto *c = BrickLink::core()->color(id))
+                    names << c->name();
+            }
+            auto *it = new QListWidgetItem(set.isEmpty() ? QIcon() : lookAlikeSwatch(BrickLink::core()->color(set.constFirst())),
+                                           names.join(u"   /   "_qs), list);
+            it->setToolTip(names.join(u", "_qs));
+        }
+    };
+    refill();
+    auto save = [&]() {
+        View::setLookAlikeColorSets(sets);
+        View::refreshAllColorPickers();
+    };
+    auto *row = new QHBoxLayout();
+    auto *addBtn = new QPushButton(QObject::tr("Add Set…"), &dlg);
+    auto *editBtn = new QPushButton(QObject::tr("Edit Set…"), &dlg);
+    auto *rmBtn = new QPushButton(QObject::tr("Remove Set"), &dlg);
+    auto *resetBtn = new QPushButton(QObject::tr("Reset Defaults"), &dlg);
+    addBtn->setObjectName(u"CockpitLookAlikeAddSet"_qs);
+    editBtn->setObjectName(u"CockpitLookAlikeEditSet"_qs);
+    rmBtn->setObjectName(u"CockpitLookAlikeRemoveSet"_qs);
+    resetBtn->setObjectName(u"CockpitLookAlikeResetDefaults"_qs);
+    row->addWidget(addBtn);
+    row->addWidget(editBtn);
+    row->addWidget(rmBtn);
+    row->addStretch(1);
+    row->addWidget(resetBtn);
+    lay->addLayout(row);
+    QObject::connect(addBtn, &QPushButton::clicked, &dlg, [&]() {
+        QVector<uint> set;
+        if (editLookAlikeSet(&dlg, set)) {
+            sets.append(set);
+            refill();
+            save();
+        }
+    });
+    QObject::connect(editBtn, &QPushButton::clicked, &dlg, [&]() {
+        const int r = list->currentRow();
+        if (r < 0 || r >= sets.size())
+            return;
+        QVector<uint> set = sets.at(r);
+        if (editLookAlikeSet(&dlg, set)) {
+            sets[r] = set;
+            refill();
+            save();
+        }
+    });
+    QObject::connect(rmBtn, &QPushButton::clicked, &dlg, [&]() {
+        const int r = list->currentRow();
+        if (r < 0 || r >= sets.size())
+            return;
+        sets.removeAt(r);
+        refill();
+        save();
+    });
+    QObject::connect(resetBtn, &QPushButton::clicked, &dlg, [&]() {
+        View::resetLookAlikeColorSets();
+        sets = View::lookAlikeColorSets();
+        refill();
+        View::refreshAllColorPickers();
+    });
+    auto *bb = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
+    lay->addWidget(bb);
+    QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    dlg.resize(460, 360);
+    dlg.exec();
+}
+
+} // namespace
+
 QImage View::photoPatchForLot(const BrickLink::Lot *lot) const
 {
     if (!lot)
@@ -5761,64 +6018,45 @@ void CockpitColorPickerWidget::refreshSmartSections()
             delete li;
         }
     }
-    auto pairs = (showEra && item) ? View::lookAlikePairsForItem(item) : QVector<View::LookAlikePair>();
-    // Smart filter: only the pair(s) for the lot's current color, or the #1 photo-matched color
-    // when this lot has a camera photo. Otherwise hide the section entirely.
-    {
-        QVector<const BrickLink::Color *> focus;
+    // Smart Look-Alike Sets: only the set(s) containing the lot's current color, or the #1
+    // photo-matched color when this lot has a camera photo. Otherwise the section stays hidden.
+    QVector<QVector<const BrickLink::Color *>> eraRows;
+    if (showEra && item) {
+        QVector<uint> focus;
         if (d->lot && d->lot->color())
-            focus.append(d->lot->color());
+            focus.append(d->lot->color()->id());
         if (d->lot && d->view) {
             const QImage photo = d->view->photoPatchForLot(d->lot);
-            if (!photo.isNull() && item) {
+            if (!photo.isNull()) {
                 const auto top = View::photoMatchTopColors(item, photo, 1);
-                if (!top.isEmpty() && !focus.contains(top.constFirst()))
-                    focus.append(top.constFirst());
+                if (!top.isEmpty() && top.constFirst() && !focus.contains(top.constFirst()->id()))
+                    focus.append(top.constFirst()->id());
             }
         }
-        QVector<View::LookAlikePair> matched;
-        for (const auto &pr : std::as_const(pairs)) {
-            for (const auto *f : std::as_const(focus)) {
-                if (f && (pr.older == f || pr.newer == f)) {
-                    matched.append(pr);
-                    break;
-                }
+        const auto sets = View::lookAlikeColorSets();
+        for (const auto &set : sets) {
+            bool hit = false;
+            for (uint f : std::as_const(focus)) {
+                if (set.contains(f)) { hit = true; break; }
             }
+            if (!hit)
+                continue;
+            QVector<const BrickLink::Color *> row;
+            for (uint id : set) {
+                const auto *c = BrickLink::core()->color(id);
+                if (!c)
+                    continue;
+                // Known mode: only colors this part comes in. All mode: every color in the set.
+                if (d->showAll || setCountOf(item, c) > 0 || (d->lot && d->lot->color() == c))
+                    row.append(c);
+            }
+            if (row.size() >= 2)
+                eraRows.append(row);
         }
-        // Blue belongs to two pairs: keep only the one whose companion has the higher set count.
-        if (matched.size() > 1) {
-            int blueRows = 0;
-            for (const auto &pr : std::as_const(matched)) {
-                if ((pr.older && pr.older->id() == 7) || (pr.newer && pr.newer->id() == 7))
-                    ++blueRows;
-            }
-            if (blueRows > 1) {
-                const BrickLink::Color *blue = BrickLink::core()->color(7);
-                int best = -1;
-                for (int i = 0; i < matched.size(); ++i) {
-                    const auto &pr = matched.at(i);
-                    if (pr.older != blue && pr.newer != blue)
-                        continue;
-                    const int comp = (pr.older == blue) ? pr.newerSets : pr.olderSets;
-                    const int bestComp = best < 0 ? -1 : ((matched.at(best).older == blue) ? matched.at(best).newerSets : matched.at(best).olderSets);
-                    if (comp > bestComp)
-                        best = i;
-                }
-                QVector<View::LookAlikePair> trimmed;
-                for (int i = 0; i < matched.size(); ++i) {
-                    const auto &pr = matched.at(i);
-                    const bool isBlue = (pr.older == blue) || (pr.newer == blue);
-                    if (!isBlue || i == best)
-                        trimmed.append(pr);
-                }
-                matched = trimmed;
-            }
-        }
-        pairs = matched;
     }
     if (d->eraHost)
-        d->eraHost->setVisible(!pairs.isEmpty());
-    if (!pairs.isEmpty() && d->eraColumn) {
+        d->eraHost->setVisible(!eraRows.isEmpty());
+    if (!eraRows.isEmpty() && d->eraColumn) {
         auto makeCard = [this](const BrickLink::Color *col, int sets) {
             auto *btn = new QToolButton(d->eraHost);
             btn->setObjectName(u"CockpitEraCard_"_qs + QString::number(col->id()));
@@ -5843,13 +6081,17 @@ void CockpitColorPickerWidget::refreshSmartSections()
             connect(btn, &QToolButton::clicked, this, [this, col]() { d->pickColor(col); });
             return btn;
         };
-        for (const auto &pair : std::as_const(pairs)) {
-            auto *row = new QHBoxLayout();
-            row->setContentsMargins(0, 0, 0, 0);
-            row->setSpacing(6);
-            row->addWidget(makeCard(pair.older, pair.olderSets), 1);
-            row->addWidget(makeCard(pair.newer, pair.newerSets), 1);
-            d->eraColumn->addLayout(row);
+        for (const auto &colors : std::as_const(eraRows)) {
+            // Up to 3 colors in one compact row; 4+ wrap into rows of 2.
+            const int perRow = colors.size() <= 3 ? colors.size() : 2;
+            for (int i = 0; i < colors.size(); i += perRow) {
+                auto *row = new QHBoxLayout();
+                row->setContentsMargins(0, 0, 0, 0);
+                row->setSpacing(6);
+                for (int j = i; j < std::min<int>(i + perRow, colors.size()); ++j)
+                    row->addWidget(makeCard(colors.at(j), setCountOf(item, colors.at(j))), 1);
+                d->eraColumn->addLayout(row);
+            }
         }
     }
 
