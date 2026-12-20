@@ -134,8 +134,13 @@ public:
     void setQuickAddExpanded(bool expanded);
     bool isQuickAddExpanded() const;
 
+    void showPhoneQrPopover();
+    void dismissPhoneQrPopover();
+
     QToolButton *quickAddToggleButton() const { return m_quickAddToggleBtn; }
     QToolButton *columnsButton() const { return m_columnsBtn; }
+    QToolButton *phoneQrButton() const { return m_phoneQrBtn; }
+    QToolButton *autoAddButton() const { return m_autoAddBtn; }
     QToolButton *panelsButton() const { return m_panelsBtn; }
     QToolButton *inspectorButton() const { return m_inspectorBtn; }
     QToolButton *classicViewButton() const { return m_classicViewBtn; }
@@ -164,6 +169,9 @@ private:
     QLineEdit *m_docTitleEdit = nullptr;
     QToolButton *m_quickAddToggleBtn = nullptr;
     QToolButton *m_columnsBtn = nullptr;
+    QToolButton *m_phoneQrBtn = nullptr;
+    QToolButton *m_autoAddBtn = nullptr;
+    QPointer<QFrame> m_phoneQrPopover;
     QLabel *m_summaryPill = nullptr;
     QToolButton *m_panelsBtn = nullptr;
     QToolButton *m_inspectorBtn = nullptr;
@@ -261,6 +269,7 @@ public:
     QWidget *variantsPanel() const { return m_variantsPanel; }
     QWidget *analyticsPanel() const { return m_analyticsPanel; }
     QWidget *catalogPanel() const { return m_catalogPanel; }
+    QWidget *webcamPanel() const { return m_webcamPanel; }
 
     QToolButton *autoAddButton() const { return m_autoAddBtn; }
     QPushButton *phoneStatusButton() const { return m_phoneStatusBtn; }
@@ -382,6 +391,7 @@ private:
     QWidget *m_variantsPanel = nullptr;
     QWidget *m_analyticsPanel = nullptr;
     QWidget *m_catalogPanel = nullptr;
+    QWidget *m_webcamPanel = nullptr;
     Tab m_activeTab = TabScan;
     QToolButton *m_autoAddBtn = nullptr;
     QPushButton *m_phoneStatusBtn = nullptr;

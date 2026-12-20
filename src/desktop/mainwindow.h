@@ -37,6 +37,7 @@ class QuickAddBar;
 class MultiPartScannerDialog;
 class DrawerRailWidget;
 class CockpitTopBar;
+class CockpitColorPickerWidget;
 class CockpitInspectorWidget;
 class CockpitTableActionStrip;
 class ScriptManager;
@@ -97,6 +98,10 @@ public:
     CockpitTopBar *cockpitTopBar() const { return m_cockpitTopBar; }
     CockpitTableActionStrip *cockpitTableActionStrip() const { return m_tableActionStrip; }
     CockpitInspectorWidget *cockpitInspector() const { return m_cockpitInspector; }
+    QDockWidget *cockpitColorsDock() const { return m_dockColors; }
+    QDockWidget *cockpitWebcamDock() const { return m_dockWebcam; }
+    QDockWidget *cockpitScannerDock() const { return m_dockScanner; }
+    CockpitColorPickerWidget *cockpitColorPickerWidget() const { return m_colorPickerWidget; }
     QMainWindow *cockpitMainWindow() const { return m_cockpitMainWindow; }
     QVector<QDockWidget *> cockpitDocks() const { return m_cockpitDocks; }
     QDockWidget *cockpitDock(const QString &objectName) const;
@@ -185,6 +190,10 @@ private:
     QDockWidget *m_dockVariants = nullptr;
     QDockWidget *m_dockAnalytics = nullptr;
     QDockWidget *m_dockCatalog = nullptr;
+    QDockWidget *m_dockColors = nullptr;
+    QDockWidget *m_dockWebcam = nullptr;
+    CockpitColorPickerWidget *m_colorPickerWidget = nullptr;
+    QVector<QMetaObject::Connection> m_colorPickerViewConns;
     QVector<QDockWidget *> m_cockpitDocks;
     QMenu *m_cockpitPanelsMenu = nullptr;
     bool m_cockpitQuickAddExpanded = false;

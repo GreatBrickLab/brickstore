@@ -1,3 +1,4 @@
+#include <QScrollBar>
 #include <QListWidget>
 #include <QPainter>
 // Copyright (C) 2004-2026 Robert Griebl
@@ -705,7 +706,7 @@ private slots:
         QVERIFY(mw->isSortingCockpitMode());
         QVERIFY(mw->drawerRail()->isVisible());
         QVERIFY(mw->cockpitTopBar()->isVisible());
-        QVERIFY(mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDock3DViewer"_qs)->isVisible());
         QVERIFY(mw->cockpitDock(u"CockpitDock3DViewer"_qs)->isVisible());
         QVERIFY(mw->cockpitDock(u"CockpitDockVariants"_qs)->isVisible());
         QVERIFY(view->isGroupControlBarHidden());
@@ -1562,6 +1563,8 @@ private slots:
         waitMs(300);
 
         mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        if (auto *sd = mw->cockpitDock(u"CockpitDockScanner"_qs))
+            sd->setVisible(true);
         waitMs(120);
         QWidget *scanPanel = insp->scannerPanel();
         auto *stack = scanPanel->findChild<QStackedWidget *>(u"CockpitScanSourceStack"_qs);
@@ -2070,7 +2073,7 @@ private slots:
         waitMs(120);
 
         const auto docks = mw->cockpitDocks();
-        QCOMPARE(docks.size(), 6);
+        QCOMPARE(docks.size(), 8);
         for (QDockWidget *d : docks) {
             QVERIFY(d != nullptr);
             const auto feats = d->features();
@@ -2079,9 +2082,11 @@ private slots:
             QVERIFY(feats & QDockWidget::DockWidgetClosable);
         }
 
-        // Fast Sort default: Drawers, Scanner, 3D Viewer, Variants visible; Analytics & Catalog hidden
+        // Fast Sort default (v2.3): Drawers, 3D Viewer, Variants visible; Scanner, Webcam, Colors, Analytics & Catalog hidden until opened from Panels
         QVERIFY(mw->cockpitDock(u"CockpitDockDrawers"_qs)->isVisible());
-        QVERIFY(mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
+        QVERIFY(!mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
+        QVERIFY(!mw->cockpitDock(u"CockpitDockWebcam"_qs)->isVisible());
+        QVERIFY(!mw->cockpitDock(u"CockpitDockColors"_qs)->isVisible());
         QVERIFY(mw->cockpitDock(u"CockpitDock3DViewer"_qs)->isVisible());
         QVERIFY(mw->cockpitDock(u"CockpitDockVariants"_qs)->isVisible());
         QVERIFY(!mw->cockpitDock(u"CockpitDockAnalytics"_qs)->isVisible());
@@ -2096,7 +2101,7 @@ private slots:
         mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::CompactSplit);
         waitMs(80);
         QVERIFY(!mw->cockpitDock(u"CockpitDockDrawers"_qs)->isVisible());
-        QVERIFY(mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
+        QVERIFY(!mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
         QVERIFY(!mw->cockpitDock(u"CockpitDock3DViewer"_qs)->isVisible());
         QVERIFY(mw->cockpitDock(u"CockpitDockVariants"_qs)->isVisible());
 
@@ -2104,13 +2109,17 @@ private slots:
         mw->saveCustomCockpitLayout();
         mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::Full);
         waitMs(80);
-        for (QDockWidget *d : docks)
-            QVERIFY(d->isVisible());
+        for (QDockWidget *d : docks) {
+            if (d->objectName() == u"CockpitDockWebcam"_qs)
+                QVERIFY(!d->isVisible());
+            else
+                QVERIFY(d->isVisible());
+        }
 
         QVERIFY(mw->restoreCustomCockpitLayout());
         waitMs(80);
         QVERIFY(!mw->cockpitDock(u"CockpitDockDrawers"_qs)->isVisible());
-        QVERIFY(mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
+        QVERIFY(!mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
 
         // Auto-persistence across Classic View toggle
         mw->setSortingCockpitMode(false);
@@ -2121,7 +2130,7 @@ private slots:
         mw->setSortingCockpitMode(true);
         waitMs(100);
         QVERIFY(!mw->cockpitDock(u"CockpitDockDrawers"_qs)->isVisible());
-        QVERIFY(mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
+        QVERIFY(!mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
 
         // Reset back to FastSort default
         mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
@@ -2258,6 +2267,8 @@ private slots:
         view->selectLot(lot);
         waitMs(120);
 
+        strip->zoomSlider()->setValue(100);
+        waitMs(40);
         const int baseH = view->tableView()->verticalHeader()->defaultSectionSize();
         strip->zoomSlider()->setValue(180);
         waitMs(50);
@@ -2945,6 +2956,219 @@ private slots:
             popup->close();
         }
         waitMs(80);
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testV23ColorsDockStrictKnownPinFlowDrawerAutoCloseAndPhoneApi()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *blue = BrickLink::core()->color(7);
+        const auto *white = BrickLink::core()->color(1);
+        QVERIFY(p3001 && red && blue && white);
+
+        mw->setSortingCockpitMode(true);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, u"wheel"_qs);
+        waitMs(100);
+
+        // 1. Reorganized docks & Top Bar pills
+        QVERIFY(mw->cockpitColorsDock() != nullptr);
+        QVERIFY(mw->cockpitWebcamDock() != nullptr);
+        QVERIFY(mw->cockpitScannerDock() != nullptr);
+        QVERIFY(!mw->cockpitWebcamDock()->isVisible());
+        QVERIFY(!mw->cockpitScannerDock()->isVisible());
+        QVERIFY(!mw->cockpitColorsDock()->isVisible());
+        QVERIFY(mw->cockpitTopBar()->phoneQrButton() != nullptr);
+        QVERIFY(mw->cockpitTopBar()->autoAddButton() != nullptr);
+
+        auto *lot = new BrickLink::Lot(p3001, blue);
+        lot->setQuantity(1);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        view->setLotScanCandidates(lot, { { p3001, red, 0.90 } }, QImage());
+        view->selectLot(lot);
+        waitMs(80);
+
+        // 2. Strict Known vs All filtering + List scrollToTop + Pin button opens Colors dock!
+        view->showQuickColorPopup(model->index(0, DocumentModel::Color));
+        waitMs(80);
+        auto *popup = view->findChild<QFrame *>(u"CockpitColorWheelPopup"_qs);
+        QVERIFY(popup && popup->isVisible());
+
+        // Switch to List in Known mode -> every list item has setCount > 0 and scroll is at top
+        auto *listBtn = popup->findChild<QToolButton *>(u"CockpitColorListBtn"_qs);
+        QVERIFY(listBtn != nullptr);
+        listBtn->click();
+        waitMs(40);
+        auto *lw = popup->findChild<QListWidget *>(u"CockpitColorListWidget"_qs);
+        QVERIFY(lw && lw->count() > 0);
+        for (int i = 0; i < lw->count(); ++i)
+            QVERIFY(lw->item(i)->data(Qt::UserRole + 1).toInt() > 0);
+        QCOMPARE(lw->verticalScrollBar()->value(), 0);
+
+        // Click Pin button -> closes popup and opens/raises live Colors dock!
+        auto *pinBtn = popup->findChild<QToolButton *>(u"CockpitColorPinBtn"_qs);
+        QVERIFY(pinBtn && pinBtn->isVisible());
+        pinBtn->click();
+        waitMs(80);
+        QVERIFY(mw->cockpitColorsDock()->isVisible());
+
+        // Clicking a Quick Color swatch in the Colors dock updates selected lot WITHOUT closing the dock!
+        auto *dockPicker = mw->cockpitColorPickerWidget();
+        QVERIFY(dockPicker != nullptr);
+        auto *dockWhite = dockPicker->findChild<QToolButton *>(u"CockpitQuickSwatch_1"_qs);
+        QVERIFY(dockWhite != nullptr);
+        dockWhite->click();
+        waitMs(60);
+        QCOMPARE(lot->color(), white);
+        QVERIFY(mw->cockpitColorsDock()->isVisible());
+
+        // 3. confirmDrawerBeforeAdd() auto-closes immediately when activeDrawerChanged makes drawer non-empty!
+        view->setActiveDrawer(QString());
+        view->setInteractiveEmptyDrawerPrompt(true);
+        QTimer::singleShot(50, view, [view]() {
+            view->setActiveDrawer(u"c0001-1a"_qs);
+        });
+        QVERIFY(view->confirmDrawerBeforeAdd());
+        QCOMPARE(view->activeDrawer(), u"c0001-1a"_qs);
+        view->setInteractiveEmptyDrawerPrompt(false);
+
+        // 4. PhoneCameraServer last-scan feedback API
+#if defined(BS_HAS_PHONE_CAMERA)
+        if (auto *qab = mw->quickAddBar()) {
+            qab->startPhoneCameraServer();
+            if (auto *srv = qab->phoneCameraServer()) {
+                srv->setActiveDrawer(u"c0001-1a"_qs);
+                srv->setLastScanFeedback({
+                    { u"status"_qs, u"matched"_qs },
+                    { u"itemId"_qs, u"3001"_qs },
+                    { u"colorName"_qs, u"Red"_qs },
+                });
+                const auto fb = srv->lastScanFeedback();
+                QCOMPARE(fb.value(u"status"_qs).toString(), u"matched"_qs);
+                QCOMPARE(fb.value(u"itemId"_qs).toString(), u"3001"_qs);
+                QCOMPARE(fb.value(u"activeDrawer"_qs).toString(), u"c0001-1a"_qs);
+                QVERIFY(fb.value(u"seq"_qs).toInteger() >= 1);
+            }
+            qab->stopPhoneCamera();
+        }
+#endif
+
+        mw->cockpitColorsDock()->setVisible(false);
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testCaptureV23DarkModeScreenshots()
+    {
+        if (!qEnvironmentVariableIsSet("BS_CAPTURE_V23_SCREENSHOTS"))
+            return;
+
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+
+        QPalette dark;
+        dark.setColor(QPalette::Window, QColor(u"#161b22"_qs));
+        dark.setColor(QPalette::WindowText, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::Base, QColor(u"#0d1117"_qs));
+        dark.setColor(QPalette::AlternateBase, QColor(u"#161b22"_qs));
+        dark.setColor(QPalette::ToolTipBase, QColor(u"#22272e"_qs));
+        dark.setColor(QPalette::ToolTipText, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::Text, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::Button, QColor(u"#21262d"_qs));
+        dark.setColor(QPalette::ButtonText, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::BrightText, QColor(u"#ffffff"_qs));
+        dark.setColor(QPalette::Highlight, QColor(u"#0b5b75"_qs));
+        dark.setColor(QPalette::HighlightedText, QColor(u"#ffffff"_qs));
+        QApplication::setPalette(dark);
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        // Pick a part with a focused set of known colors (e.g. 3023 or 3001) so dimmed empty arcs shine clearly!
+        const auto *pSparse = findPart("3001");
+        for (const char *cand : { "3039pb01", "3069bpb001", "3040b", "2431", "3023" }) {
+            if (const auto *it = findPart(cand)) {
+                const auto app = it->appearsIn();
+                if (app.size() >= 3 && app.size() <= 14) {
+                    pSparse = it;
+                    break;
+                }
+            }
+        }
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *medAzure = BrickLink::core()->color(156);
+        const auto *dkTurq = BrickLink::core()->color(39);
+
+        mw->setSortingCockpitMode(true);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, u"wheel"_qs);
+        mw->resize(1540, 920);
+        mw->show();
+        waitMs(150);
+
+        auto addRow = [&](const BrickLink::Item *it, const BrickLink::Color *c, int qty, const QString &dr, double price) {
+            auto *l = new BrickLink::Lot(it, c);
+            l->setQuantity(qty);
+            l->setRemarks(dr);
+            l->setPrice(price);
+            l->setCondition(BrickLink::Condition::Used);
+            model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+            return l;
+        };
+
+        const auto sparseColors = pSparse->knownColors();
+        const auto *cSparse = !sparseColors.isEmpty() ? sparseColors.constFirst() : red;
+        auto *r1 = addRow(pSparse, cSparse, 3, u"a0001-1a"_qs, 0.18);
+        auto *r2 = addRow(p3001, medAzure, 4, u"a0001-1a"_qs, 0.14);
+        auto *r3 = addRow(p3003, red, 2, u"a0001-1a"_qs, 0.09);
+        Q_UNUSED(r2);
+        view->setActiveDrawer(u"a0001-1a"_qs);
+        view->setLotScanCandidates(r1, { { pSparse, cSparse, 0.92 }, { p3001, dkTurq, 0.44 } }, QImage());
+        view->softDeleteLot(r3);
+        view->selectLot(r1);
+
+        // Open dockable Colors panel alongside 3D Viewer & Variants
+        mw->cockpitColorsDock()->setVisible(true);
+        mw->cockpitColorsDock()->raise();
+        waitMs(260);
+
+        // Screenshot 1: Docked Colors panel with dimmed 0-count outer arcs + compact Top Bar (Phone QR + Auto-Add) + 3D Viewer
+        mw->grab().save(u"/home/box/sorting_cockpit_v2_3_colors_dock.png"_qs);
+
+        // Screenshot 2: Show Panels menu open + resized floating Colors dock
+        if (auto *pb = mw->cockpitTopBar()->panelsButton()) {
+            if (auto *menu = pb->menu()) {
+                menu->popup(pb->mapToGlobal(QPoint(0, pb->height() + 2)));
+                waitMs(120);
+                QPixmap base = mw->grab();
+                QPixmap mPix = menu->grab();
+                QPainter p(&base);
+                p.drawPixmap(mw->mapFromGlobal(menu->pos()), mPix);
+                p.end();
+                base.save(u"/home/box/sorting_cockpit_v2_3_phone_ui.png"_qs);
+                menu->close();
+            }
+        }
+        waitMs(80);
+        mw->cockpitColorsDock()->setVisible(false);
         mw->setSortingCockpitMode(false);
         while (model->rowCount() > 0)
             model->removeLot(model->lot(model->index(0, 0)));

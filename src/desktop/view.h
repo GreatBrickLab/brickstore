@@ -207,6 +207,7 @@ signals:
     void largeThumbsChanged(bool large);
     void cockpitZoomChanged(double factor);
     void cockpitTextSizeChanged(int pt);
+    void pinColorPickerRequested();
     void lotScanMetaRestored(const BrickLink::Lot *lot);
 
 protected:
@@ -303,4 +304,25 @@ private:
     QScrollArea *        m_groupListScroll = nullptr;
     QWidget *            m_groupListContainer = nullptr;
     QVBoxLayout *        m_groupListLayout = nullptr;
+};
+
+class CockpitColorPickerWidget : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit CockpitColorPickerWidget(QWidget *parent = nullptr);
+    ~CockpitColorPickerWidget() override;
+
+    void setTarget(View *view, BrickLink::Lot *lot);
+    void setPinButtonVisible(bool visible);
+    void setCloseOnPick(bool closeOnPick);
+    void handleTypeToFilter(const QString &text);
+
+signals:
+    void pinRequested();
+    void colorPicked(const BrickLink::Color *color);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> d;
 };

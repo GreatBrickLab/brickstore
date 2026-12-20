@@ -534,15 +534,23 @@ void MainWindow::createCentralWidget()
         return dock;
     };
 
+    m_colorPickerWidget = new CockpitColorPickerWidget(m_cockpitMainWindow);
+    m_colorPickerWidget->setPinButtonVisible(false);
+    m_colorPickerWidget->setCloseOnPick(false);
+
     m_dockDrawers   = makeCockpitDock(tr("Drawers"),   u"CockpitDockDrawers"_qs,   m_drawerRail);
+    m_dockColors    = makeCockpitDock(tr("Colors"),    u"CockpitDockColors"_qs,    m_colorPickerWidget);
     m_dockScanner   = makeCockpitDock(tr("Scanner"),   u"CockpitDockScanner"_qs,   m_cockpitInspector->scannerPanel());
+    m_dockWebcam    = makeCockpitDock(tr("Webcam"),    u"CockpitDockWebcam"_qs,    m_cockpitInspector->webcamPanel());
     m_dockViewer3D  = makeCockpitDock(tr("3D Viewer"), u"CockpitDock3DViewer"_qs,  m_cockpitInspector->viewer3DPanel());
     m_dockVariants  = makeCockpitDock(tr("Variants"),  u"CockpitDockVariants"_qs,  m_cockpitInspector->variantsPanel());
     m_dockAnalytics = makeCockpitDock(tr("Analytics"), u"CockpitDockAnalytics"_qs, m_cockpitInspector->analyticsPanel());
     m_dockCatalog   = makeCockpitDock(tr("Catalog"),   u"CockpitDockCatalog"_qs,   m_cockpitInspector->catalogPanel());
 
     m_cockpitMainWindow->addDockWidget(Qt::LeftDockWidgetArea, m_dockDrawers);
+    m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockColors);
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockScanner);
+    m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockWebcam);
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockViewer3D);
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockVariants);
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockAnalytics);
@@ -553,6 +561,11 @@ void MainWindow::createCentralWidget()
     m_cockpitPanelsMenu->setObjectName(u"CockpitPanelsMenu"_qs);
     for (QDockWidget *dock : std::as_const(m_cockpitDocks))
         m_cockpitPanelsMenu->addAction(dock->toggleViewAction());
+    auto *phoneQrAct = m_cockpitPanelsMenu->addAction(tr("Phone QR"));
+    connect(phoneQrAct, &QAction::triggered, this, [this]() {
+        if (m_cockpitTopBar)
+            m_cockpitTopBar->showPhoneQrPopover();
+    });
     m_cockpitPanelsMenu->addSeparator();
     auto *presetFast = m_cockpitPanelsMenu->addAction(tr("Preset: Fast Sort"));
     auto *presetCompact = m_cockpitPanelsMenu->addAction(tr("Preset: Compact / Split-Screen"));
@@ -1459,34 +1472,38 @@ void MainWindow::applyCockpitLayoutPreset(CockpitLayoutPreset preset)
     switch (preset) {
     case CockpitLayoutPreset::FastSort:
         m_cockpitMainWindow->addDockWidget(Qt::LeftDockWidgetArea, m_dockDrawers);
-        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockScanner);
-        m_cockpitMainWindow->splitDockWidget(m_dockScanner, m_dockViewer3D, Qt::Vertical);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockViewer3D);
         m_cockpitMainWindow->splitDockWidget(m_dockViewer3D, m_dockVariants, Qt::Vertical);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockColors);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockScanner);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockWebcam);
         m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockAnalytics);
         m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockCatalog);
         m_dockDrawers->setVisible(true);
-        m_dockScanner->setVisible(true);
         m_dockViewer3D->setVisible(true);
         m_dockVariants->setVisible(true);
+        m_dockColors->setVisible(false);
+        m_dockScanner->setVisible(false);
+        m_dockWebcam->setVisible(false);
         m_dockAnalytics->setVisible(false);
         m_dockCatalog->setVisible(false);
         m_cockpitMainWindow->resizeDocks({ m_dockDrawers }, { 210 }, Qt::Horizontal);
-        m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockViewer3D, m_dockVariants }, { 340, 340, 340 }, Qt::Horizontal);
-        m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockViewer3D, m_dockVariants }, { 125, 255, 270 }, Qt::Vertical);
+        m_cockpitMainWindow->resizeDocks({ m_dockViewer3D, m_dockVariants }, { 340, 340 }, Qt::Horizontal);
+        m_cockpitMainWindow->resizeDocks({ m_dockViewer3D, m_dockVariants }, { 285, 310 }, Qt::Vertical);
         m_cockpitInspectorVisible = true;
         break;
 
     case CockpitLayoutPreset::CompactSplit:
-        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockScanner);
-        m_cockpitMainWindow->splitDockWidget(m_dockScanner, m_dockVariants, Qt::Vertical);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockVariants);
         m_dockDrawers->setVisible(false);
-        m_dockScanner->setVisible(true);
+        m_dockScanner->setVisible(false);
         m_dockViewer3D->setVisible(false);
         m_dockVariants->setVisible(true);
         m_dockAnalytics->setVisible(false);
         m_dockCatalog->setVisible(false);
-        m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockVariants }, { 320, 320 }, Qt::Horizontal);
-        m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockVariants }, { 130, 380 }, Qt::Vertical);
+        m_dockColors->setVisible(false);
+        m_dockWebcam->setVisible(false);
+        m_cockpitMainWindow->resizeDocks({ m_dockVariants }, { 300 }, Qt::Horizontal);
         m_cockpitInspectorVisible = true;
         break;
 
@@ -1499,7 +1516,7 @@ void MainWindow::applyCockpitLayoutPreset(CockpitLayoutPreset preset)
         m_cockpitMainWindow->tabifyDockWidget(m_dockAnalytics, m_dockCatalog);
         for (QDockWidget *d : std::as_const(m_cockpitDocks)) {
             if (d)
-                d->setVisible(true);
+                d->setVisible(d != m_dockWebcam);
         }
         m_dockVariants->raise();
         m_cockpitMainWindow->resizeDocks({ m_dockDrawers }, { 210 }, Qt::Horizontal);
@@ -1781,6 +1798,46 @@ void MainWindow::connectView(View *view)
         m_tableActionStrip->attach(m_activeView, m_quickAddBar);
     if (m_cockpitInspector)
         m_cockpitInspector->attach(m_activeView, m_quickAddBar);
+
+    for (const auto &c : std::as_const(m_colorPickerViewConns))
+        disconnect(c);
+    m_colorPickerViewConns.clear();
+    if (m_colorPickerWidget) {
+        auto syncColorsDock = [this]() {
+            if (!m_colorPickerWidget)
+                return;
+            BrickLink::Lot *target = nullptr;
+            if (m_activeView) {
+                const auto sel = m_activeView->selectedLots();
+                if (!sel.isEmpty())
+                    target = sel.constFirst();
+                else if (m_activeView->model() && m_activeView->model()->rowCount() > 0)
+                    target = m_activeView->model()->lot(m_activeView->model()->index(0, 0));
+            }
+            m_colorPickerWidget->setTarget(m_activeView, target);
+        };
+        if (m_activeView) {
+            m_colorPickerViewConns.append(connect(m_activeView, &View::pinColorPickerRequested, this, [this, syncColorsDock]() {
+                if (m_dockColors) {
+                    syncColorsDock();
+                    m_dockColors->setVisible(true);
+                    m_dockColors->raise();
+                }
+            }));
+            m_colorPickerViewConns.append(connect(m_activeView, &View::lotScanMetaChanged, this, [syncColorsDock](const BrickLink::Lot *) {
+                syncColorsDock();
+            }));
+            if (m_activeView->tableView() && m_activeView->tableView()->selectionModel()) {
+                m_colorPickerViewConns.append(connect(m_activeView->tableView()->selectionModel(),
+                    &QItemSelectionModel::selectionChanged, this, [syncColorsDock]() { syncColorsDock(); }));
+            }
+            if (m_activeView->model()) {
+                m_colorPickerViewConns.append(connect(m_activeView->model(), &QAbstractItemModel::dataChanged,
+                    this, [syncColorsDock]() { syncColorsDock(); }));
+            }
+        }
+        syncColorsDock();
+    }
     if (m_add_dialog) {
         m_add_dialog->attach(m_activeView);
         if (!m_activeView && m_add_dock)

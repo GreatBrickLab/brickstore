@@ -879,6 +879,20 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
                         }
                     }
                 }
+                if (m_phoneCamera) {
+                    const bool isVar = m_view->shouldPlayVariantOrLowConfidenceCue(m_lastAutoAddedLot, best.score, secondScore);
+                    const auto *lotCol = m_lastAutoAddedLot->color();
+                    m_phoneCamera->setLastScanFeedback({
+                        { u"status"_qs, isVar ? u"variant"_qs : u"matched"_qs },
+                        { u"itemId"_qs, QString::fromLatin1(best.item->id()) },
+                        { u"itemName"_qs, best.item->name() },
+                        { u"colorName"_qs, lotCol ? lotCol->name() : QString() },
+                        { u"colorHex"_qs, lotCol ? lotCol->color().name() : u"#475569"_qs },
+                        { u"confidence"_qs, best.score },
+                        { u"qty"_qs, m_lastAutoAddedLot->quantity() },
+                        { u"activeDrawer"_qs, m_view->activeDrawer() },
+                    });
+                }
             }
             QString msg = (best.score > 0.0)
                     ? tr("Auto-added %1 (%2%)").arg(itemId).arg(pct)
@@ -993,12 +1007,42 @@ bool QuickAddBar::startPhoneCameraServer()
                 this, &QuickAddBar::scanPhoneImage);
         connect(m_phoneCamera, &Scanner::PhoneCameraServer::drawerCodeReceived, this,
                 [this](const QString &code) {
-            // Drawer barcode / manual drawer entry from the phone: let Chris eyeball it first.
-            const QString verified = verifyDrawerCode(code, tr("Verify Drawer Barcode"));
-            if (!verified.isNull() && !verified.trimmed().isEmpty())
-                setActiveDrawer(verified.trimmed());
-            if (m_view && m_phoneCamera)
+            // Apply phone drawer barcode immediately (no nested blocking modal)
+            const QString trimmed = code.trimmed();
+            if (!trimmed.isEmpty()) {
+                setActiveDrawer(trimmed);
+                showScanMessage(tr("Drawer set: %1").arg(trimmed));
+            }
+            if (m_view && m_phoneCamera) {
                 m_phoneCamera->setActiveDrawer(m_view->activeDrawer());
+                m_phoneCamera->setLastScanFeedback({
+                    { u"status"_qs, u"drawer"_qs },
+                    { u"activeDrawer"_qs, m_view->activeDrawer() },
+                });
+            }
+        });
+        connect(m_phoneCamera, &Scanner::PhoneCameraServer::actionRequested, this,
+                [this](const QString &action) {
+            if (!m_view)
+                return;
+            if (action == u"plus1"_qs) {
+                m_view->stepSelectedLotQuantity(1);
+            } else if (action == u"undo"_qs) {
+                if (auto *a = ActionManager::inst()->qAction("edit_undo"))
+                    a->trigger();
+            } else if (action == u"nextDrawer"_qs) {
+                const QString nextDr = View::suggestNextDrawer(m_view->activeDrawer());
+                if (!nextDr.isEmpty()) {
+                    setActiveDrawer(nextDr);
+                    if (m_phoneCamera) {
+                        m_phoneCamera->setActiveDrawer(nextDr);
+                        m_phoneCamera->setLastScanFeedback({
+                            { u"status"_qs, u"drawer"_qs },
+                            { u"activeDrawer"_qs, nextDr },
+                        });
+                    }
+                }
+            }
         });
         connect(Scanner::core(), &Scanner::Core::detailedScanFinished, this,
                 [this](uint scanId, const Scanner::Core::DetailedScanResult &result) {
@@ -1010,6 +1054,12 @@ bool QuickAddBar::startPhoneCameraServer()
                 showScanMessage(tr("No match — try again"), true);
                 if (m_view && m_view->isCockpitMode())
                     View::playFeedbackTone(View::FeedbackTone::NotRecognized);
+                if (m_phoneCamera) {
+                    m_phoneCamera->setLastScanFeedback({
+                        { u"status"_qs, u"nomatch"_qs },
+                        { u"activeDrawer"_qs, m_view ? m_view->activeDrawer() : QString() },
+                    });
+                }
                 return;
             }
             const auto &best = result.items.constFirst();

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QImage>
+#include <QJsonObject>
 #include <QObject>
 #include <QString>
 #include <QUrl>
@@ -47,6 +48,10 @@ public:
     QString activeDrawer() const;
     void setActiveDrawer(const QString &drawer);
 
+    // Push latest desktop recognition result back to the phone viewfinder (/api/last-scan).
+    void setLastScanFeedback(const QJsonObject &feedback);
+    QJsonObject lastScanFeedback() const;
+
 signals:
     void imageReceived(const QImage &image);
     void clientConnected();
@@ -54,6 +59,7 @@ signals:
     // decides whether to accept it (after the verify prompt) and calls setActiveDrawer().
     void drawerCodeReceived(const QString &code);
     void activeDrawerChanged(const QString &drawer);
+    void actionRequested(const QString &action);
 
 private:
     std::unique_ptr<PhoneCameraServerPrivate> d;

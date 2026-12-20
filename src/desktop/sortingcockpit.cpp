@@ -65,6 +65,9 @@
 #  include "scanner/qrcode.h"
 #endif
 #include "quickaddbar.h"
+#if defined(BS_HAS_PHONE_CAMERA)
+#include "scanner/phonecamera.h"
+#endif
 #include "sortingcockpit.h"
 #include "view.h"
 #include "view_p.h"
@@ -604,8 +607,8 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     m_headerBar = new QFrame(this);
     m_headerBar->setObjectName(u"CockpitHeaderBar"_qs);
     auto *hLayout = new QHBoxLayout(m_headerBar);
-    hLayout->setContentsMargins(12, 6, 12, 6);
-    hLayout->setSpacing(8);
+    hLayout->setContentsMargins(8, 5, 8, 5);
+    hLayout->setSpacing(5);
 
     m_brandBadge = new QLabel(tr("SORTING COCKPIT"), m_headerBar);
     m_brandBadge->setObjectName(u"CockpitBrandBadge"_qs);
@@ -613,7 +616,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     m_docTitleEdit = new QLineEdit(tr("Untitled"), m_headerBar);
     m_docTitleEdit->setObjectName(u"CockpitDocTitle"_qs);
     m_docTitleEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    m_docTitleEdit->setMinimumWidth(60);
+    m_docTitleEdit->setMinimumWidth(36);
     m_docTitleEdit->setFrame(false);
     m_docTitleEdit->setAccessibleName(tr("File title"));
     m_docTitleEdit->setPlaceholderText(tr("Untitled"));
@@ -647,6 +650,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
 
     m_summaryPill = new QLabel(tr("0 lots · 0 pcs · 0.0 oz"), m_headerBar);
     m_summaryPill->setObjectName(u"CockpitSummaryPill"_qs);
+    m_summaryPill->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
     m_panelsBtn = new QToolButton(m_headerBar);
     m_panelsBtn->setObjectName(u"CockpitGhostBtn"_qs);
@@ -671,10 +675,31 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     m_classicViewBtn->setToolTip(tr("Return to Classic BrickStore layout (Ctrl+Shift+K)"));
     connect(m_classicViewBtn, &QToolButton::clicked, this, &CockpitTopBar::classicViewRequested);
 
+    m_phoneQrBtn = new QToolButton(m_headerBar);
+    m_phoneQrBtn->setObjectName(u"CockpitPhoneQrBtn"_qs);
+    m_phoneQrBtn->setCursor(Qt::PointingHandCursor);
+    m_phoneQrBtn->setText(tr("Phone QR"));
+    m_phoneQrBtn->setToolTip(tr("Show Phone Camera QR code or manage phone connection"));
+    connect(m_phoneQrBtn, &QToolButton::clicked, this, &CockpitTopBar::showPhoneQrPopover);
+
+    m_autoAddBtn = new QToolButton(m_headerBar);
+    m_autoAddBtn->setObjectName(u"CockpitTopAutoAddBtn"_qs);
+    m_autoAddBtn->setCheckable(true);
+    m_autoAddBtn->setCursor(Qt::PointingHandCursor);
+    m_autoAddBtn->setText(tr("Auto-Add: OFF"));
+    m_autoAddBtn->setToolTip(tr("Automatically add recognized phone scans to the active drawer"));
+    connect(m_autoAddBtn, &QToolButton::toggled, this, [this](bool on) {
+        m_autoAddBtn->setText(on ? tr("Auto-Add: ON") : tr("Auto-Add: OFF"));
+        if (m_quickAddBar && (m_quickAddBar->isAutoAddOnScan() != on))
+            m_quickAddBar->setAutoAddOnScan(on);
+    });
+
     hLayout->addWidget(m_brandBadge, 0);
     hLayout->addWidget(m_docTitleEdit, 1);
     hLayout->addWidget(m_quickAddToggleBtn, 0);
     hLayout->addWidget(m_columnsBtn, 0);
+    hLayout->addWidget(m_phoneQrBtn, 0);
+    hLayout->addWidget(m_autoAddBtn, 0);
     hLayout->addWidget(m_summaryPill, 0);
     hLayout->addWidget(m_panelsBtn, 0);
     hLayout->addWidget(m_inspectorBtn, 0);
@@ -737,8 +762,8 @@ void CockpitTopBar::applyTheme()
             color: %6;
             border: 1px solid %4;
             border-radius: 11px;
-            padding: 3px 10px;
-            font-size: 11px;
+            padding: 2px 7px;
+            font-size: 10px;
             font-weight: 600;
         }
         QToolButton#CockpitGhostBtn {
@@ -746,16 +771,34 @@ void CockpitTopBar::applyTheme()
             color: %5;
             border: 1px solid %4;
             border-radius: 7px;
-            padding: 4px 10px;
-            font-size: 12px;
+            padding: 3px 7px;
+            font-size: 11px;
             font-weight: 600;
         }
         QToolButton#CockpitGhostBtn:hover {
             background: %3;
         }
-        QToolButton#CockpitGhostBtn:checked {
-            background: %11;
+        QToolButton#CockpitGhostBtn:checked, QToolButton#CockpitTopAutoAddBtn:checked {
+            background: %7;
+            color: #ffffff;
             border-color: %7;
+        }
+        QToolButton#CockpitPhoneQrBtn, QToolButton#CockpitTopAutoAddBtn {
+            background: %1;
+            color: %5;
+            border: 1px solid %4;
+            border-radius: 7px;
+            padding: 3px 7px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+        QToolButton#CockpitPhoneQrBtn:hover, QToolButton#CockpitTopAutoAddBtn:hover {
+            background: %3;
+        }
+        QToolButton#CockpitPhoneQrBtn[connected="true"] {
+            background: #143627;
+            color: #4ade80;
+            border-color: #22c55e;
         }
     )").arg(p.surfaceBg, p.cardBg, p.cardHoverBg, p.border, p.textPrimary, p.textMuted,
             p.navy, p.gold, p.goldSoftBg, p.navyHover, p.activeRowBg));
@@ -781,6 +824,33 @@ void CockpitTopBar::attach(View *view, QuickAddBar *quickAddBar)
 
     m_view = view;
     m_quickAddBar = quickAddBar;
+
+    if (m_quickAddBar) {
+        auto syncPhonePill = [this](bool /*running*/, bool connected, const QString & /*status*/, bool /*err*/) {
+            if (!m_phoneQrBtn)
+                return;
+            m_phoneQrBtn->setProperty("connected", connected);
+            m_phoneQrBtn->setText(connected ? tr("• Phone Connected") : tr("Phone QR"));
+            m_phoneQrBtn->style()->unpolish(m_phoneQrBtn);
+            m_phoneQrBtn->style()->polish(m_phoneQrBtn);
+            if (connected)
+                dismissPhoneQrPopover();
+        };
+        connect(m_quickAddBar, &QuickAddBar::phoneCameraStateChanged, this, syncPhonePill);
+        syncPhonePill(m_quickAddBar->isPhoneCameraRunning(), m_quickAddBar->isPhoneConnected(),
+                      m_quickAddBar->phoneStatusText(), m_quickAddBar->phoneStatusIsError());
+
+        auto syncAutoAdd = [this](bool on) {
+            if (!m_autoAddBtn)
+                return;
+            m_autoAddBtn->blockSignals(true);
+            m_autoAddBtn->setChecked(on);
+            m_autoAddBtn->setText(on ? tr("Auto-Add: ON") : tr("Auto-Add: OFF"));
+            m_autoAddBtn->blockSignals(false);
+        };
+        connect(m_quickAddBar, &QuickAddBar::autoAddOnScanChanged, this, syncAutoAdd);
+        syncAutoAdd(m_quickAddBar->isAutoAddOnScan());
+    }
 
     if (m_view) {
         m_model = m_view->model();
@@ -828,6 +898,84 @@ void CockpitTopBar::setQuickAddExpanded(bool expanded)
 bool CockpitTopBar::isQuickAddExpanded() const
 {
     return m_quickAddToggleBtn && m_quickAddToggleBtn->isChecked();
+}
+
+void CockpitTopBar::dismissPhoneQrPopover()
+{
+    if (m_phoneQrPopover) {
+        m_phoneQrPopover->close();
+        m_phoneQrPopover = nullptr;
+    }
+}
+
+void CockpitTopBar::showPhoneQrPopover()
+{
+    if (m_phoneQrPopover && m_phoneQrPopover->isVisible()) {
+        dismissPhoneQrPopover();
+        return;
+    }
+    if (m_quickAddBar && !m_quickAddBar->isPhoneCameraRunning())
+        m_quickAddBar->startPhoneCameraServer();
+
+    auto *pop = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
+    pop->setObjectName(u"CockpitPhoneQrPopover"_qs);
+    pop->setAttribute(Qt::WA_DeleteOnClose);
+    pop->setFixedWidth(260);
+    pop->setStyleSheet(
+        u"QFrame#CockpitPhoneQrPopover { background: #1c2128; color: #e6edf3; border: 1px solid #373e47; border-radius: 10px; } "
+        "QLabel { color: #c9d1d9; font-size: 11px; } "
+        "QPushButton { background: #262c34; color: #e6edf3; border: 1px solid #373e47; border-radius: 6px; padding: 5px 10px; font-size: 11px; font-weight: 600; } "
+        "QPushButton:hover { background: #30363d; }"_qs);
+
+    auto *lay = new QVBoxLayout(pop);
+    lay->setContentsMargins(12, 12, 12, 12);
+    lay->setSpacing(8);
+
+    auto *title = new QLabel(tr("Scan QR with Phone Camera"), pop);
+    title->setStyleSheet(u"QLabel { color: #ffffff; font-size: 12px; font-weight: 700; }"_qs);
+    title->setAlignment(Qt::AlignCenter);
+    lay->addWidget(title);
+
+    auto *qrLbl = new QLabel(pop);
+    qrLbl->setAlignment(Qt::AlignCenter);
+    qrLbl->setFixedSize(196, 196);
+    qrLbl->setStyleSheet(u"QLabel { background: #ffffff; border-radius: 8px; padding: 6px; }"_qs);
+#if defined(BS_HAS_PHONE_CAMERA)
+    if (m_quickAddBar && m_quickAddBar->phoneCameraServer()) {
+        const QImage qr = m_quickAddBar->phoneCameraServer()->qrImage(180);
+        if (!qr.isNull())
+            qrLbl->setPixmap(QPixmap::fromImage(qr));
+    }
+#endif
+    lay->addWidget(qrLbl, 0, Qt::AlignHCenter);
+
+    const QString urlStr = m_quickAddBar ? m_quickAddBar->phoneSessionUrl() : QString();
+    auto *urlLbl = new QLabel(urlStr.isEmpty() ? tr("Starting local camera server...") : urlStr, pop);
+    urlLbl->setWordWrap(true);
+    urlLbl->setAlignment(Qt::AlignCenter);
+    urlLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    lay->addWidget(urlLbl);
+
+    auto *btnRow = new QHBoxLayout();
+    auto *discBtn = new QPushButton(tr("Disconnect"), pop);
+    connect(discBtn, &QPushButton::clicked, this, [this]() {
+        if (m_quickAddBar)
+            m_quickAddBar->stopPhoneCamera();
+        dismissPhoneQrPopover();
+    });
+    auto *closeBtn = new QPushButton(tr("Hide"), pop);
+    connect(closeBtn, &QPushButton::clicked, pop, &QFrame::close);
+    btnRow->addWidget(discBtn);
+    btnRow->addWidget(closeBtn);
+    lay->addLayout(btnRow);
+
+    m_phoneQrPopover = pop;
+    pop->adjustSize();
+    const QPoint pos = m_phoneQrBtn
+        ? m_phoneQrBtn->mapToGlobal(QPoint(0, m_phoneQrBtn->height() + 4))
+        : mapToGlobal(QPoint(width() - pop->width() - 12, height() + 4));
+    pop->move(pos);
+    pop->show();
 }
 
 void CockpitTopBar::refreshSummary()
@@ -1198,6 +1346,28 @@ CockpitInspectorWidget::CockpitInspectorWidget(QWidget *parent)
     // Build the 5 standalone dockable panels (Scanner, 3D Viewer, Variants, Analytics, Catalog)
     m_scannerPanel = buildScanPage();
     m_analyticsPanel = buildAnalyticsPage();
+    m_webcamPanel = new QWidget(this);
+    m_webcamPanel->setObjectName(u"CockpitWebcamPanel"_qs);
+    {
+        auto *wLay = new QVBoxLayout(m_webcamPanel);
+        wLay->setContentsMargins(10, 10, 10, 10);
+        wLay->setSpacing(8);
+        auto *wTitle = new QLabel(tr("USB / Desktop Webcam"), m_webcamPanel);
+        wTitle->setStyleSheet(u"font-weight: 700; font-size: 12px;"_qs);
+        auto *wDesc = new QLabel(tr("Open BrickStore's live webcam scanner for desktop camera sorting."), m_webcamPanel);
+        wDesc->setWordWrap(true);
+        auto *wBtn = new QPushButton(tr("Open Webcam Scanner"), m_webcamPanel);
+        wBtn->setObjectName(u"CockpitOpenWebcamBtn"_qs);
+        connect(wBtn, &QPushButton::clicked, this, []() {
+            if (auto *a = ActionManager::inst()->qAction("edit_additems"))
+                a->trigger();
+        });
+        wLay->addWidget(wTitle);
+        wLay->addWidget(wDesc);
+        wLay->addWidget(wBtn);
+        wLay->addStretch(1);
+    }
+
     m_catalogPanel = buildCatalogPage();
     root->addWidget(m_stack, 1);
 
@@ -2170,7 +2340,7 @@ void CockpitInspectorWidget::applyTheme()
             font-weight: 700;
         }
     )").arg(p.surfaceBg, p.cardBg, p.border, p.textPrimary, p.gold, p.goldSoftBg, p.successBg, p.successFg);
-    for (QWidget *panel : { m_scannerPanel, m_viewer3DPanel, m_variantsPanel, m_analyticsPanel, m_catalogPanel }) {
+    for (QWidget *panel : { m_scannerPanel, m_webcamPanel, m_viewer3DPanel, m_variantsPanel, m_analyticsPanel, m_catalogPanel }) {
         if (panel)
             panel->setStyleSheet(sheet);
     }

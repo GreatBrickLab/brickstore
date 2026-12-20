@@ -406,470 +406,306 @@ SelfSignedCert generateSelfSignedCert(const QHostAddress &addr)
 
 QByteArray pageHtml(const QString &token)
 {
-    QByteArray html = R"HTML(<!DOCTYPE html>
-<html lang="en">
-<head>
+    // Split into small chunks (< 6 KB each) for MSVC ARM64 C2026 string literal safety.
+    static const char kPart1[] = R"HTML(<!doctype html>
+<html lang="en"><head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>BrickStore Phone Camera</title>
 <style>
-* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; padding: 0; width: 100%; height: 100dvh; overflow: hidden;
-             background: #000; color: #fff; font-family: -apple-system, system-ui, sans-serif;
-             -webkit-user-select: none; user-select: none; touch-action: manipulation; }
-
-#live { position: fixed; inset: 0; display: flex; flex-direction: column;
-        justify-content: space-between; align-items: center; }
-#live[hidden] { display: none; }
-
-#viewfinder { position: absolute; inset: 0; width: 100%; height: 100%;
-              object-fit: cover; background: #000; }
-
-#guide { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -54%);
-         width: min(68vw, 300px); height: min(68vw, 300px); pointer-events: none;
-         border-radius: 18px; box-shadow: 0 0 0 1.5px rgba(255,255,255,0.35); }
-
-#flash { position: absolute; inset: 0; background: #fff; opacity: 0;
-         pointer-events: none; transition: opacity 160ms ease-out; }
-#flash.on { opacity: 0.7; transition: none; }
-
-.topbar { position: relative; z-index: 2; width: 100%;
-          padding: calc(env(safe-area-inset-top, 12px) + 12px) 16px 0;
-          display: flex; justify-content: center; pointer-events: none; }
-
-#pill { display: inline-flex; align-items: center; gap: 8px;
-        max-width: 92vw; padding: 9px 16px; border-radius: 999px;
-        background: rgba(18, 18, 20, 0.72);
-        -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-        border: 1px solid rgba(255,255,255,0.16);
-        font-size: 0.95rem; font-weight: 500; text-align: center; }
-#pill .dot { width: 9px; height: 9px; border-radius: 50%; background: #4ade80; flex: 0 0 auto; }
-#pill.sending .dot { background: #facc15; }
-#pill.ok { border-color: rgba(74, 222, 128, 0.55); }
-#pill.error { border-color: rgba(248, 113, 113, 0.7); background: rgba(65, 14, 18, 0.85); }
-#pill.error .dot { background: #f87171; }
-
-.controls { position: relative; z-index: 2; width: 100%;
-            padding: 18px 24px calc(env(safe-area-inset-bottom, 16px) + 20px);
-            background: linear-gradient(to top, rgba(0,0,0,0.72), rgba(0,0,0,0));
-            display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; }
-
-.slot-left { display: flex; justify-content: flex-start; align-items: center; gap: 8px; }
-.slot-right { display: flex; justify-content: flex-end; align-items: center; }
-
-#thumb { width: 52px; height: 52px; border-radius: 10px; object-fit: cover;
-         border: 2px solid rgba(255,255,255,0.75); background: #222; }
-#thumb[hidden] { display: none; }
-
-#shutter { width: 78px; height: 78px; border-radius: 50%; padding: 5px;
-           border: 4px solid #fff; background: transparent; cursor: pointer;
-           display: flex; align-items: center; justify-content: center;
-           transition: transform 90ms ease; }
-#shutter::after { content: ""; width: 100%; height: 100%; border-radius: 50%;
-                  background: #fff; transition: transform 90ms ease, background 120ms ease; }
-#shutter:active { transform: scale(0.93); }
-#shutter:active::after { transform: scale(0.9); background: #e5e7eb; }
-#shutter:disabled { opacity: 0.45; }
-
-.alt-btn { display: inline-flex; align-items: center; justify-content: center;
-           padding: 10px 14px; border-radius: 999px; font-size: 0.85rem; font-weight: 500;
-           color: #fff; background: rgba(255,255,255,0.16);
-           border: 1px solid rgba(255,255,255,0.22); cursor: pointer; }
-
-#fallback { position: fixed; inset: 0; overflow-y: auto;
-            padding: calc(env(safe-area-inset-top, 16px) + 28px) 24px 32px;
-            text-align: center; background: #141416; color: #f4f4f5; }
-#fallback[hidden] { display: none; }
-#fallback h1 { font-size: 1.4em; margin: 0 0 10px; }
-#fallback p.hint { color: #a1a1aa; font-size: 0.95em; max-width: 420px; margin: 0 auto 20px; }
-label.pick { display: block; margin: 20px auto; padding: 26px 16px; max-width: 420px;
-             font-size: 1.35em; font-weight: 600; color: #fff; background: #2d6cdf;
-             border-radius: 14px; cursor: pointer; }
-label.pick.busy { background: #666; }
-#fb-status { font-size: 1.05em; margin-top: 14px; min-height: 1.5em; }
-#fb-status.error { color: #f87171; }
-#fb-preview { max-width: 88vw; max-height: 36vh; margin-top: 16px; border-radius: 10px; }
-
-#drawer-pill { pointer-events: auto; margin-top: 8px; display: inline-flex; align-items: center; gap: 6px;
-               padding: 6px 14px; border-radius: 999px; font-size: 0.9rem; font-weight: 600;
-               color: #ffe2a3; background: rgba(3,61,79,0.82); border: 1px solid rgba(238,172,40,0.55);
-               cursor: pointer; }
-#drawer-pill.unset { color: #d4d4d8; border-color: rgba(255,255,255,0.22); }
-.topbar { flex-direction: column; align-items: center; }
-.drawer-btn { display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
-              min-width: 74px; padding: 9px 10px; border-radius: 14px; font-size: 0.8rem; font-weight: 600;
-              color: #1b1f24; background: #eeac28; border: 1px solid rgba(255,255,255,0.25); cursor: pointer; }
-.drawer-btn:disabled { opacity: 0.5; }
-#drawer-sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 9; padding: 16px 16px calc(env(safe-area-inset-bottom, 12px) + 16px);
-                background: rgba(20,20,22,0.96); border-top: 1px solid rgba(255,255,255,0.18); border-radius: 16px 16px 0 0; }
-#drawer-sheet[hidden] { display: none; }
-#drawer-sheet label { display: block; font-size: 0.9rem; color: #d4d4d8; margin-bottom: 8px; }
-#drawer-sheet .row { display: flex; gap: 8px; }
-#drawer-input { flex: 1; min-width: 0; font-size: 1.1rem; padding: 10px 12px; border-radius: 10px; border: 1px solid #555; background: #0f0f11; color: #fff; }
-#drawer-set { padding: 10px 16px; border-radius: 10px; border: 0; background: #eeac28; color: #1b1f24; font-weight: 700; }
-#drawer-cancel { padding: 10px 12px; border-radius: 10px; border: 1px solid #555; background: transparent; color: #fff; }
-#fb-drawer { margin-top: 18px; color: #ffe2a3; font-weight: 600; }
-input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-</style>
-</head>
-<body>
-<div id="live">
-  <video id="viewfinder" autoplay playsinline muted></video>
-  <div id="guide" aria-hidden="true"></div>
-  <div id="flash" aria-hidden="true"></div>
-  <div class="topbar">
-    <div id="pill"><span class="dot"></span><span id="pill-text">Starting camera…</span></div>
-    <button type="button" id="drawer-pill" class="unset" aria-label="Active drawer, tap to edit">Drawer: Not set</button>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+#app{display:flex;flex-direction:column;height:100dvh;position:relative;border:4px solid transparent;transition:border-color .15s}
+#app.flash-matched{border-color:#22c55e}
+#app.flash-variant{border-color:#EEAC28}
+#app.flash-nomatch{border-color:#ef4444}
+#app.flash-drawer{border-color:#38bdf8}
+.top{display:flex;align-items:center;gap:6px;padding:8px 10px;background:#161b22;border-bottom:1px solid #30363d;z-index:5}
+.pill{background:#21262d;border:1px solid #373e47;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:700;color:#e6edf3;white-space:nowrap}
+.pill.drawer{background:#2b2416;border-color:#EEAC28;color:#EEAC28}
+.pill.pending{background:#0b5b75;border-color:#38bdf8;color:#fff;display:none}
+.pill.pending.show{display:inline-block}
+.spacer{flex:1}
+#banner{margin:6px 10px 0;padding:8px 10px;border-radius:10px;background:#161b22;border:1px solid #30363d;font-size:13px;display:flex;align-items:center;gap:8px;min-height:38px}
+#banner .dot{width:14px;height:14px;border-radius:4px;border:1px solid rgba(255,255,255,.35);flex:0 0 auto;background:#475569}
+#banner .txt{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+#banner.matched{border-color:#22c55e;background:#11261b}
+#banner.variant{border-color:#EEAC28;background:#2b2416;color:#fde68a}
+#banner.nomatch{border-color:#ef4444;background:#2a1416;color:#fca5a5}
+#banner.drawer{border-color:#38bdf8;background:#0e2533;color:#bae6fd}
+.stage{flex:1;position:relative;overflow:hidden;background:#000;margin:6px 10px;border-radius:12px;touch-action:none}
+#video{width:100%;height:100%;object-fit:cover}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .12s}
+#flash.on{opacity:.55}
+.zoombar{display:flex;align-items:center;gap:6px;padding:4px 10px;background:#161b22}
+.zbtn{background:#21262d;color:#c9d1d9;border:1px solid #373e47;border-radius:6px;padding:4px 9px;font-size:12px;font-weight:700}
+.zbtn.active{background:#0b5b75;color:#fff;border-color:#38bdf8}
+#zslider{flex:1;accent-color:#EEAC28}
+.actions{display:flex;gap:6px;padding:6px 10px;background:#161b22;border-top:1px solid #30363d}
+.abtn{flex:1;background:#21262d;color:#e6edf3;border:1px solid #373e47;border-radius:8px;padding:8px 6px;font-size:12px;font-weight:700}
+.abtn.on{background:#0b5b75;border-color:#38bdf8;color:#fff}
+.controls{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px calc(12px + env(safe-area-inset-bottom));background:#161b22}
+#shutter{width:72px;height:72px;border-radius:50%;border:4px solid #fff;background:#EEAC28;box-shadow:0 0 0 3px #161b22,0 4px 16px rgba(0,0,0,.5)}
+#shutter:active{transform:scale(.93)}
+.sidebtn{background:#21262d;color:#e6edf3;border:1px solid #373e47;border-radius:10px;padding:10px 12px;font-size:12px;font-weight:700;min-width:86px;text-align:center}
+#fallback{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;text-align:center;background:#0d1117}
+#fallback[hidden]{display:none}
+</style></head><body>
+<div id="app">
+  <div class="top">
+    <span class="pill drawer" id="drawerPill">Drawer: —</span>
+    <span class="pill pending" id="pendingPill">0 queued</span>
+    <span class="spacer"></span>
+    <button class="zbtn" id="torchBtn" style="display:none">Torch</button>
+    <button class="zbtn" id="bcBtn">Barcode: OFF</button>
+  </div>
+  <div id="banner"><span class="dot" id="bDot"></span><span class="txt" id="bTxt">Ready — tap shutter to scan</span></div>
+  <div class="stage" id="stage">
+    <video id="video" playsinline autoplay muted></video>
+    <div id="flash"></div>
+    <div id="fallback" hidden>
+      <div id="fbMsg">Tap Take Photo to scan a part.</div>
+      <label class="sidebtn" for="fileInput">Take Photo</label>
+      <input id="fileInput" type="file" accept="image/*" capture="environment" style="display:none">
+    </div>
+  </div>
+  <div class="zoombar" id="zoomBar">
+    <button class="zbtn active" data-z="1">1&times;</button>
+    <button class="zbtn" data-z="2">2&times;</button>
+    <button class="zbtn" data-z="3">3&times;</button>
+    <input id="zslider" type="range" min="1" max="4" step="0.1" value="1">
+  </div>
+  <div class="actions">
+    <button class="abtn" id="actPlus">+1 Qty</button>
+    <button class="abtn" id="actUndo">Undo</button>
+    <button class="abtn" id="actNext">Next Drawer</button>
   </div>
   <div class="controls">
-    <div class="slot-left">
-      <img id="thumb" alt="Last capture" hidden>
-      <button id="scan-drawer" class="drawer-btn" type="button" aria-label="Scan drawer label barcode">Scan<br>Drawer</button>
-    </div>
-    <button id="shutter" type="button" aria-label="Capture part photo" disabled></button>
-    <div class="slot-right">
-      <label class="alt-btn" for="photo">Photo</label>
-    </div>
+    <button class="sidebtn" id="drawerScanBtn">Scan Drawer</button>
+    <button id="shutter" aria-label="Capture part"></button>
+    <button class="sidebtn" id="manualDrawerBtn">Set Drawer</button>
   </div>
 </div>
+)HTML";
 
-<div id="fallback" hidden>
-  <h1>BrickStore Phone Camera</h1>
-  <p class="hint" id="fb-hint">Take a photo of the part. It is sent to BrickStore on your computer.</p>
-  <label class="pick" id="pick" for="photo">Take photo</label>
-  <div id="fb-status">Ready</div>
-  <div id="fb-drawer">Drawer: Not set</div>
-  <button type="button" class="alt-btn" id="fb-edit-drawer">Set drawer code</button>
-  <img id="fb-preview" alt="" hidden>
-</div>
+    static const char kPart2[] = R"HTML(<script>
+(function(){
+  var T = "__TOKEN__";
+  var app = document.getElementById("app"), video = document.getElementById("video"),
+      stage = document.getElementById("stage"), flash = document.getElementById("flash"),
+      shutter = document.getElementById("shutter"), fileInput = document.getElementById("fileInput"),
+      fallback = document.getElementById("fallback"), fbMsg = document.getElementById("fbMsg"),
+      drawerPill = document.getElementById("drawerPill"), pendingPill = document.getElementById("pendingPill"),
+      banner = document.getElementById("banner"), bDot = document.getElementById("bDot"), bTxt = document.getElementById("bTxt"),
+      zslider = document.getElementById("zslider"), torchBtn = document.getElementById("torchBtn"), bcBtn = document.getElementById("bcBtn");
+  var stream = null, track = null, inFlight = 0, lastSeq = 0, zoomMin = 1, zoomMax = 4, curZoom = 1, torchOn = false, autoBc = false, bcBusy = false, lastBc = "", lastBcAt = 0;
+  var audioCtx = null;
 
-<input type="file" id="photo" accept="image/*" capture="environment">
-
-<div id="drawer-sheet" hidden role="dialog" aria-label="Set drawer code">
-  <label for="drawer-input">Drawer code (check it, then tap Set)</label>
-  <div class="row">
-    <input id="drawer-input" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
-    <button type="button" id="drawer-set">Set</button>
-    <button type="button" id="drawer-cancel">Cancel</button>
-  </div>
-</div>
-
-<script>
-(function () {
-  var token = "__TOKEN__";
-  var maxSide = 2000;
-
-  var liveEl = document.getElementById("live");
-  var video = document.getElementById("viewfinder");
-  var flashEl = document.getElementById("flash");
-  var pill = document.getElementById("pill");
-  var pillText = document.getElementById("pill-text");
-  var shutter = document.getElementById("shutter");
-  var thumb = document.getElementById("thumb");
-
-  var fallbackEl = document.getElementById("fallback");
-  var fbHint = document.getElementById("fb-hint");
-  var fbStatus = document.getElementById("fb-status");
-  var fbPreview = document.getElementById("fb-preview");
-  var pick = document.getElementById("pick");
-  var input = document.getElementById("photo");
-
-  var stream = null;
-  var inFlight = 0;
-  var thumbUrl = null;
-  var fbPreviewUrl = null;
-  var liveActive = false;
-
-  var drawerPill = document.getElementById("drawer-pill");
-  var fbDrawer = document.getElementById("fb-drawer");
-  var scanDrawerBtn = document.getElementById("scan-drawer");
-  var sheet = document.getElementById("drawer-sheet");
-  var drawerInput = document.getElementById("drawer-input");
-  var activeDrawer = "";
-  var drawerScanning = false;
-
-  function showDrawer(code) {
-    activeDrawer = code || "";
-    var text = activeDrawer ? ("Drawer: " + activeDrawer) : "Drawer: Not set";
-    drawerPill.textContent = text;
-    drawerPill.className = activeDrawer ? "" : "unset";
-    fbDrawer.textContent = text;
+  function beep(freqs, dur, type) {
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      var now = audioCtx.currentTime;
+      freqs.forEach(function(f, idx) {
+        var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        o.type = type || "sine"; o.frequency.value = f;
+        g.gain.setValueAtTime(0.001, now + idx * (dur + 0.03));
+        g.gain.linearRampToValueAtTime(0.18, now + idx * (dur + 0.03) + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.001, now + idx * (dur + 0.03) + dur);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(now + idx * (dur + 0.03)); o.stop(now + idx * (dur + 0.03) + dur + 0.01);
+      });
+    } catch (e) {}
   }
 
-  function pollStatus() {
-    fetch("/s/" + token + "/status", { cache: "no-store" })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (j) { if (j && typeof j.drawer === "string" && !drawerScanning) showDrawer(j.drawer); })
-      .catch(function () {});
+  function edgeFlash(cls, dbl) {
+    app.className = "flash-" + cls;
+    setTimeout(function() {
+      app.className = "";
+      if (dbl) { setTimeout(function() { app.className = "flash-" + cls; setTimeout(function(){ app.className = ""; }, 180); }, 90); }
+    }, 180);
   }
 
-  function openDrawerSheet(prefill) {
-    drawerInput.value = prefill || activeDrawer || "";
-    sheet.hidden = false;
-    setTimeout(function () { drawerInput.focus(); drawerInput.select(); }, 50);
+  function setPending(n) {
+    inFlight = Math.max(0, n);
+    pendingPill.textContent = inFlight + " queued";
+    pendingPill.className = inFlight > 0 ? "pill pending show" : "pill pending";
   }
 
-  function submitDrawer(code) {
-    code = (code || "").trim();
-    if (!code) return;
-    fetch("/s/" + token + "/set-drawer", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ drawer: code })
-    }).then(function (r) { return r.json(); })
-      .then(function (j) {
-        if (j && j.ok) setStatus("Drawer " + code + " sent — confirm on BrickStore", "ok");
-        else setStatus("Could not set drawer.", "error");
+  function applyZoom(z) {
+    curZoom = Math.max(zoomMin, Math.min(zoomMax, z));
+    zslider.value = curZoom.toFixed(1);
+    document.querySelectorAll(".zoombar .zbtn").forEach(function(b) {
+      b.classList.toggle("active", Math.abs(parseFloat(b.dataset.z) - curZoom) < 0.25);
+    });
+    if (track && track.applyConstraints) {
+      try { track.applyConstraints({ advanced: [{ zoom: curZoom }] }); } catch (e) {}
+    }
+  }
+
+  function sendUpload(blob, endpoint) {
+    setPending(inFlight + 1);
+    fetch("/s/" + T + endpoint, { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: blob })
+      .then(function(r) { return r.json(); })
+      .then(function(j) {
+        if (endpoint === "/drawer-scan" && j && !j.ok && j.error) {
+          banner.className = "nomatch"; bTxt.textContent = j.error;
+        }
       })
-      .catch(function () { setStatus("Could not reach BrickStore.", "error"); });
+      .catch(function() { banner.className = "nomatch"; bTxt.textContent = "Upload failed — check Wi-Fi"; })
+      .then(function() { setPending(inFlight - 1); });
+  }
+
+  function capture(endpoint) {
+    if (!video.videoWidth) return;
+    flash.classList.add("on"); setTimeout(function(){ flash.classList.remove("on"); }, 110);
+    var w = video.videoWidth, h = video.videoHeight, sc = Math.min(1, 1600 / Math.max(w, h));
+    var c = document.createElement("canvas"); c.width = Math.round(w * sc); c.height = Math.round(h * sc);
+    c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+    c.toBlob(function(b){ if (b) sendUpload(b, endpoint); }, "image/jpeg", 0.88);
+  }
+
+  function sendAction(act) {
+    fetch("/s/" + T + "/api/action", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: act })
+    }).then(function(r){ return r.json(); }).then(function(j){
+      if (j && j.activeDrawer) drawerPill.textContent = "Drawer: " + j.activeDrawer;
+      if (navigator.vibrate) navigator.vibrate(25);
+    }).catch(function(){});
   }
 )HTML";
-    html += R"HTML(
-  function postDrawerImage(blob) {
-    setStatus("Reading drawer barcode…", "sending");
-    fetch("/s/" + token + "/drawer-scan", {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: blob
-    }).then(function (r) { return r.json(); })
-      .then(function (j) {
-        drawerScanning = false;
-        if (j && j.ok && j.drawer) {
-          setStatus("Drawer barcode: " + j.drawer, "ok");
-          openDrawerSheet(j.drawer);
+
+    static const char kPart3[] = R"HTML(
+  function pollLastScan() {
+    fetch("/s/" + T + "/api/last-scan").then(function(r){ return r.json(); }).then(function(d){
+      if (!d || !d.ok) return;
+      if (d.activeDrawer) drawerPill.textContent = "Drawer: " + d.activeDrawer;
+      if (d.seq && d.seq !== lastSeq) {
+        lastSeq = d.seq;
+        var st = d.status || "matched";
+        banner.className = st;
+        bDot.style.background = d.colorHex || "#475569";
+        if (st === "nomatch") {
+          bTxt.textContent = "No LEGO part recognized — try again";
+          edgeFlash("nomatch", false); beep([210, 155], 0.11, "sawtooth");
+          if (navigator.vibrate) navigator.vibrate(140);
+        } else if (st === "drawer") {
+          bTxt.textContent = "Active Drawer: " + (d.activeDrawer || "—");
+          edgeFlash("drawer", false); beep([523, 659, 784], 0.06, "sine");
+          if (navigator.vibrate) navigator.vibrate([25, 30, 25]);
+        } else if (st === "variant") {
+          var pct = d.confidence ? (" " + Math.round(d.confidence * 100) + "%") : "";
+          bTxt.textContent = "Check variant: " + (d.itemId || "") + " " + (d.colorName || "") + pct;
+          edgeFlash("variant", true); beep([784, 523], 0.12, "triangle");
+          if (navigator.vibrate) navigator.vibrate([45, 45, 60]);
         } else {
-          setStatus((j && j.error) ? j.error : "No barcode detected — hold label steady and closer", "error");
+          bTxt.textContent = (d.itemId || "") + " " + (d.itemName || "") + (d.colorName ? (" · " + d.colorName) : "") + (d.qty ? (" · ×" + d.qty) : "");
+          edgeFlash("matched", false); beep([1046], 0.07, "sine");
+          if (navigator.vibrate) navigator.vibrate(35);
         }
-      })
-      .catch(function () {
-        drawerScanning = false;
-        setStatus("Could not reach BrickStore.", "error");
-      });
-  }
-
-  function scanDrawer() {
-    if (!video.videoWidth || !video.videoHeight) return;
-    drawerScanning = true;
-    triggerFlash();
-    // Keep full resolution for crisp bars (no downscale).
-    var canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    canvas.getContext("2d").drawImage(video, 0, 0);
-    var fallback = function () {
-      canvas.toBlob(function (blob) {
-        if (!blob) { drawerScanning = false; setStatus("Could not capture frame.", "error"); return; }
-        postDrawerImage(blob);
-      }, "image/png");
-    };
-    if (typeof window.BarcodeDetector === "function") {
-      try {
-        var det = new window.BarcodeDetector({ formats: ["code_128", "code_39"] });
-        det.detect(canvas).then(function (codes) {
-          if (codes && codes.length && codes[0].rawValue) {
-            drawerScanning = false;
-            setStatus("Drawer barcode: " + codes[0].rawValue, "ok");
-            openDrawerSheet(codes[0].rawValue);
-          } else {
-            fallback();
-          }
-        }).catch(fallback);
-        return;
-      } catch (e) { /* fall through */ }
-    }
-    fallback();
-  }
-
-  scanDrawerBtn.addEventListener("click", scanDrawer);
-  drawerPill.addEventListener("click", function () { openDrawerSheet(""); });
-  var fbEdit = document.getElementById("fb-edit-drawer");
-  if (fbEdit) fbEdit.addEventListener("click", function () { openDrawerSheet(""); });
-  document.getElementById("drawer-set").addEventListener("click", function () {
-    sheet.hidden = true;
-    submitDrawer(drawerInput.value);
-  });
-  document.getElementById("drawer-cancel").addEventListener("click", function () { sheet.hidden = true; });
-  drawerInput.addEventListener("keydown", function (e) {
-    if (e.key === "Enter") { sheet.hidden = true; submitDrawer(drawerInput.value); }
-  });
-  pollStatus();
-  setInterval(pollStatus, 2000);
-
-  function setStatus(text, state) {
-    pillText.textContent = text;
-    pill.className = state || "";
-    fbStatus.textContent = text;
-    fbStatus.className = (state === "error") ? "error" : "";
-  }
-
-  function showFallback(reason) {
-    liveActive = false;
-    liveEl.hidden = true;
-    fallbackEl.hidden = false;
-    if (reason) fbHint.textContent = reason;
-    setStatus("Ready", "");
-  }
-
-  function setThumb(blob) {
-    if (thumbUrl) URL.revokeObjectURL(thumbUrl);
-    thumbUrl = URL.createObjectURL(blob);
-    thumb.src = thumbUrl;
-    thumb.hidden = false;
-
-    if (fbPreviewUrl) URL.revokeObjectURL(fbPreviewUrl);
-    fbPreviewUrl = URL.createObjectURL(blob);
-    fbPreview.src = fbPreviewUrl;
-    fbPreview.hidden = false;
-  }
-
-  function triggerFlash() {
-    flashEl.classList.add("on");
-    requestAnimationFrame(function () {
-      requestAnimationFrame(function () {
-        flashEl.classList.remove("on");
-      });
-    });
-  }
-
-  function sendBlob(blob) {
-    inFlight += 1;
-    setStatus("Sending…", "sending");
-    pick.classList.add("busy");
-
-    var controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
-    var timer = controller ? setTimeout(function () { controller.abort(); }, 12000) : null;
-    var opts = {
-      method: "POST",
-      body: blob,
-      headers: { "Content-Type": "application/octet-stream" }
-    };
-    if (controller)
-      opts.signal = controller.signal;
-
-    fetch("/s/" + token + "/upload", opts)
-      .then(function (r) {
-        if (r.ok) {
-          setStatus(liveActive ? "Sent to BrickStore! Tap for next part" : "Sent to BrickStore! Take another.", "ok");
-        } else if (r.status === 403) {
-          setStatus("Session expired. Scan the QR code in BrickStore again.", "error");
-        } else {
-          setStatus("BrickStore could not read this photo (" + r.status + "). Try again.", "error");
-        }
-      })
-      .catch(function (err) {
-        if (err && err.name === "AbortError") {
-          setStatus("Upload timed out. Re-scan the QR code in BrickStore.", "error");
-        } else {
-          setStatus("Could not reach BrickStore. Re-scan the QR code or check Wi-Fi.", "error");
-        }
-      })
-      .then(function () {
-        if (timer)
-          clearTimeout(timer);
-        inFlight = Math.max(0, inFlight - 1);
-        if (inFlight === 0)
-          pick.classList.remove("busy");
-        input.value = "";
-      });
-  }
-
-  function captureFrame() {
-    if (!video.videoWidth || !video.videoHeight)
-      return;
-    triggerFlash();
-    var w = video.videoWidth;
-    var h = video.videoHeight;
-    var scale = Math.min(1, maxSide / Math.max(w, h));
-    var canvas = document.createElement("canvas");
-    canvas.width = Math.round(w * scale);
-    canvas.height = Math.round(h * scale);
-    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-    canvas.toBlob(function (blob) {
-      if (!blob) {
-        setStatus("Could not capture photo. Try again.", "error");
-        return;
       }
-      setThumb(blob);
-      sendBlob(blob);
-    }, "image/jpeg", 0.9);
+    }).catch(function(){});
   }
 
-  function shrinkFile(file, done) {
-    var url = URL.createObjectURL(file);
-    var img = new Image();
-    img.onload = function () {
-      var w = img.naturalWidth, h = img.naturalHeight;
-      var scale = Math.min(1, maxSide / Math.max(w, h));
-      if (scale === 1 && file.type === "image/jpeg" && file.size < 4 * 1024 * 1024) {
-        URL.revokeObjectURL(url);
-        done(file);
-        return;
-      }
-      var canvas = document.createElement("canvas");
-      canvas.width = Math.round(w * scale);
-      canvas.height = Math.round(h * scale);
-      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-      URL.revokeObjectURL(url);
-      canvas.toBlob(function (b) { done(b || file); }, "image/jpeg", 0.9);
-    };
-    img.onerror = function () { URL.revokeObjectURL(url); done(file); };
-    img.src = url;
-  }
-
-  function startCamera() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showFallback("Live camera requires HTTPS. Tap Take photo below to scan.");
-      return;
+  // Pinch-to-zoom on viewfinder
+  var pinchDist = 0, pinchStartZoom = 1;
+  stage.addEventListener("touchstart", function(e) {
+    if (e.touches.length === 2) {
+      pinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+      pinchStartZoom = curZoom;
     }
-    setStatus("Starting camera…", "sending");
-    navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { ideal: "environment" },
-        width: { ideal: 1920 },
-        height: { ideal: 1080 }
-      },
-      audio: false
-    }).then(function (s) {
-      stream = s;
-      video.srcObject = s;
-      return video.play();
-    }).then(function () {
-      liveActive = true;
-      liveEl.hidden = false;
-      fallbackEl.hidden = true;
-      shutter.disabled = false;
-      setStatus("Ready — tap to scan", "");
-    }).catch(function (err) {
-      var msg = (err && err.name === "NotAllowedError")
-        ? "Camera permission was denied. Allow camera access or tap Take photo below."
-        : "Live camera unavailable. Tap Take photo below to scan.";
-      showFallback(msg);
-    });
+  }, { passive: true });
+  stage.addEventListener("touchmove", function(e) {
+    if (e.touches.length === 2 && pinchDist > 0) {
+      var d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+      applyZoom(pinchStartZoom * (d / pinchDist));
+    }
+  }, { passive: true });
+
+  document.querySelectorAll(".zoombar .zbtn").forEach(function(b) {
+    b.addEventListener("click", function(){ applyZoom(parseFloat(b.dataset.z)); });
+  });
+  zslider.addEventListener("input", function(){ applyZoom(parseFloat(zslider.value)); });
+  shutter.addEventListener("click", function(){ capture("/upload"); });
+  document.getElementById("drawerScanBtn").addEventListener("click", function(){ capture("/drawer-scan"); });
+  document.getElementById("manualDrawerBtn").addEventListener("click", function(){
+    var code = prompt("Enter drawer code (e.g. a0001-1a):");
+    if (code && code.trim()) {
+      fetch("/s/" + T + "/set-drawer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ drawer: code.trim() }) });
+    }
+  });
+  document.getElementById("actPlus").addEventListener("click", function(){ sendAction("plus1"); });
+  document.getElementById("actUndo").addEventListener("click", function(){ sendAction("undo"); });
+  document.getElementById("actNext").addEventListener("click", function(){ sendAction("nextDrawer"); });
+
+  torchBtn.addEventListener("click", function(){
+    torchOn = !torchOn;
+    torchBtn.classList.toggle("active", torchOn);
+    if (track && track.applyConstraints) {
+      try { track.applyConstraints({ advanced: [{ torch: torchOn }] }); } catch (e) {}
+    }
+  });
+
+  // Continuous drawer BarcodeDetector (optional toggle; NEVER auto-snaps parts)
+  var detector = ("BarcodeDetector" in window) ? new window.BarcodeDetector({ formats: ["code_128", "code_39", "qr_code"] }) : null;
+  if (!detector) bcBtn.style.display = "none";
+  bcBtn.addEventListener("click", function(){
+    autoBc = !autoBc;
+    bcBtn.textContent = autoBc ? "Barcode: ON" : "Barcode: OFF";
+    bcBtn.classList.toggle("active", autoBc);
+  });
+  setInterval(function(){
+    if (!autoBc || !detector || bcBusy || !video.videoWidth) return;
+    bcBusy = true;
+    detector.detect(video).then(function(codes){
+      if (codes && codes.length && codes[0].rawValue) {
+        var val = codes[0].rawValue.trim(), now = Date.now();
+        if (val && (val !== lastBc || (now - lastBcAt) > 2500)) {
+          lastBc = val; lastBcAt = now;
+          fetch("/s/" + T + "/set-drawer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ drawer: val }) });
+        }
+      }
+    }).catch(function(){}).then(function(){ bcBusy = false; });
+  }, 600);
+
+  // Bluetooth / volume-key shutter
+  window.addEventListener("keydown", function(e){
+    if (e.key === "Enter" || e.key === " " || e.key === "AudioVolumeUp" || e.key === "VolumeUp") {
+      e.preventDefault();
+      capture("/upload");
+    }
+  });
+
+  fileInput.addEventListener("change", function(){
+    var f = fileInput.files && fileInput.files[0];
+    if (f) sendUpload(f, "/upload");
+    fileInput.value = "";
+  });
+
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false })
+      .then(function(s){
+        stream = s; video.srcObject = s; track = s.getVideoTracks()[0] || null;
+        if (track && track.getCapabilities) {
+          var cap = track.getCapabilities();
+          if (cap.zoom) { zoomMin = cap.zoom.min || 1; zoomMax = Math.min(8, cap.zoom.max || 4); zslider.min = zoomMin; zslider.max = zoomMax; }
+          if (cap.torch) torchBtn.style.display = "inline-block";
+        }
+        return video.play();
+      })
+      .catch(function(){ fallback.hidden = false; fbMsg.textContent = "Live camera unavailable. Tap Take Photo below."; });
+  } else {
+    fallback.hidden = false;
   }
-
-  shutter.addEventListener("click", captureFrame);
-
-  input.addEventListener("change", function () {
-    var file = input.files && input.files[0];
-    if (!file) return;
-    setThumb(file);
-    shrinkFile(file, sendBlob);
-  });
-
-  document.addEventListener("visibilitychange", function () {
-    if (document.visibilityState !== "visible" || !liveActive)
-      return;
-    var tracks = stream ? stream.getVideoTracks() : [];
-    if (!tracks.length || tracks[0].readyState !== "live")
-      startCamera();
-  });
-
-  startCamera();
+  setInterval(pollLastScan, 450);
 })();
-</script>
-</body>
-</html>
+<\/script></body></html>
 )HTML";
+
+    QByteArray html;
+    html.reserve(sizeof(kPart1) + sizeof(kPart2) + sizeof(kPart3));
+    html.append(kPart1);
+    html.append(kPart2);
+    html.append(kPart3);
     html.replace("__TOKEN__", token.toLatin1());
     return html;
 }
@@ -896,9 +732,13 @@ public:
     QHttpServerResponse handleStatus(const QString &requestToken);
     QHttpServerResponse handleSetDrawer(const QString &requestToken, const QHttpServerRequest &request);
     QHttpServerResponse handleDrawerScan(const QString &requestToken, const QHttpServerRequest &request);
+    QHttpServerResponse handleLastScan(const QString &requestToken);
+    QHttpServerResponse handleAction(const QString &requestToken, const QHttpServerRequest &request);
     bool tokenOk(const QString &requestToken) const { return !token.isEmpty() && (requestToken == token); }
 
     QString activeDrawer;
+    QJsonObject lastScan;
+    qint64 lastScanSeq = 0;
 
     PhoneCameraServer *q;
     QHttpServer *http = nullptr;
@@ -976,6 +816,34 @@ QHttpServerResponse PhoneCameraServerPrivate::handleStatus(const QString &reques
     if (!tokenOk(requestToken))
         return jsonError(QHttpServerResponder::StatusCode::Forbidden, "invalid session");
     return jsonObject({ { u"ok"_qs, true }, { u"drawer"_qs, activeDrawer } });
+}
+
+QHttpServerResponse PhoneCameraServerPrivate::handleLastScan(const QString &requestToken)
+{
+    if (!tokenOk(requestToken))
+        return jsonError(QHttpServerResponder::StatusCode::Forbidden, "invalid session");
+    QJsonObject obj = lastScan;
+    obj.insert(u"ok"_qs, true);
+    obj.insert(u"seq"_qs, lastScanSeq);
+    obj.insert(u"activeDrawer"_qs, activeDrawer);
+    return jsonObject(obj);
+}
+
+QHttpServerResponse PhoneCameraServerPrivate::handleAction(const QString &requestToken,
+                                                           const QHttpServerRequest &request)
+{
+    if (!tokenOk(requestToken))
+        return jsonError(QHttpServerResponder::StatusCode::Forbidden, "invalid session");
+    if (request.body().size() > 4096)
+        return jsonError(QHttpServerResponder::StatusCode::PayloadTooLarge, "too large");
+    const QJsonDocument doc = QJsonDocument::fromJson(request.body());
+    const QString act = doc.object().value(u"action"_qs).toString().trimmed();
+    if (act != u"plus1"_qs && act != u"undo"_qs && act != u"nextDrawer"_qs)
+        return jsonError(QHttpServerResponder::StatusCode::BadRequest, "invalid action");
+    QMetaObject::invokeMethod(q, [server = q, act]() {
+        emit server->actionRequested(act);
+    }, Qt::QueuedConnection);
+    return jsonObject({ { u"ok"_qs, true }, { u"action"_qs, act }, { u"activeDrawer"_qs, activeDrawer } });
 }
 
 QHttpServerResponse PhoneCameraServerPrivate::handleSetDrawer(const QString &requestToken,
@@ -1114,6 +982,14 @@ bool PhoneCameraServer::start()
                    [this](const QString &token, const QHttpServerRequest &request) {
         return d->handleDrawerScan(token, request);
     });
+    d->http->route(u"/s/<arg>/api/last-scan"_s, QHttpServerRequest::Method::Get,
+                   [this](const QString &token, const QHttpServerRequest &) {
+        return d->handleLastScan(token);
+    });
+    d->http->route(u"/s/<arg>/api/action"_s, QHttpServerRequest::Method::Post,
+                   [this](const QString &token, const QHttpServerRequest &request) {
+        return d->handleAction(token, request);
+    });
 
     newSessionToken();
     return true;
@@ -1186,6 +1062,20 @@ void PhoneCameraServer::setActiveDrawer(const QString &drawer)
         return;
     d->activeDrawer = trimmed;
     emit activeDrawerChanged(d->activeDrawer);
+}
+
+void PhoneCameraServer::setLastScanFeedback(const QJsonObject &feedback)
+{
+    d->lastScan = feedback;
+    ++d->lastScanSeq;
+}
+
+QJsonObject PhoneCameraServer::lastScanFeedback() const
+{
+    QJsonObject obj = d->lastScan;
+    obj.insert(u"seq"_qs, d->lastScanSeq);
+    obj.insert(u"activeDrawer"_qs, d->activeDrawer);
+    return obj;
 }
 
 QString PhoneCameraServer::lastError() const
