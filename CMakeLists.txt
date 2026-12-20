@@ -335,7 +335,7 @@ qt_add_resources(${PROJECT_NAME} bs_translations_qrc
     BASE "${CMAKE_CURRENT_BINARY_DIR}/qm"
     FILES ${QM_FILES}
 )
-qt_add_resources(${PROJECT_NAME} cockpit_sounds_qrc PREFIX /cockpit-sounds FILES
+qt_add_resources(${PROJECT_NAME} cockpit_sounds_qrc PREFIX /cockpit-sounds BASE src/desktop/sounds FILES
     src/desktop/sounds/alert_descent.wav
     src/desktop/sounds/bell_ding.wav
     src/desktop/sounds/bright_rise.wav
