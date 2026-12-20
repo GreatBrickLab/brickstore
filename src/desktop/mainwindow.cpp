@@ -1,3 +1,9 @@
+#include <QMouseEvent>
+#include <QTreeView>
+#include <QDropEvent>
+#include <QDragEnterEvent>
+#include <QMimeData>
+#include <QDrag>
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -157,6 +163,180 @@ QCoro::Task<> MainWindow::shutdown()
     }
 }
 
+
+// v2.5.3: drag items from the Cockpit "Comes In" panel onto the lot table, and route its
+// "Add Item..." action to a direct add into the active drawer while in Sorting Cockpit mode.
+class ComesInDragDropFilter : public QObject
+{
+public:
+    static constexpr const char *MimeType = "application/x-brickstore-comesin-item";
+
+    explicit ComesInDragDropFilter(MainWindow *mw)
+        : QObject(mw)
+        , m_mw(mw)
+    { }
+
+    void watchComesIn(TaskInventoryWidget *comesIn)
+    {
+        m_comesIn = comesIn;
+        if (!comesIn)
+            return;
+        for (auto *tv : comesIn->findChildren<QTreeView *>()) {
+            tv->viewport()->installEventFilter(this);
+            m_trees.append(tv);
+        }
+        m_addAction = comesIn->findChild<QAction *>(u"comesInAddItem"_qs);
+        // languageChange() resets the text to "Add Item...", so re-apply the Cockpit label afterwards.
+        comesIn->installEventFilter(this);
+    }
+
+    void watchView(View *view)
+    {
+        if (!view || !view->tableView())
+            return;
+        auto *vp = view->tableView()->viewport();
+        if (m_viewports.contains(vp))
+            return;
+        vp->setAcceptDrops(true);
+        vp->installEventFilter(this);
+        m_viewports.append(vp);
+        m_viewportViews.insert(vp, view);
+    }
+
+    void updateAddActionLabel()
+    {
+        if (!m_addAction)
+            return;
+        if (m_classicAddText.isNull())
+            m_classicAddText = m_addAction->text();
+        m_addAction->setText(m_mw->isSortingCockpitMode() ? QObject::tr("Add to Active Drawer") : m_classicAddText);
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (m_comesIn && (watched == m_comesIn) && (event->type() == QEvent::LanguageChange)) {
+            QTimer::singleShot(0, this, [this]() { updateAddActionLabel(); });
+            return QObject::eventFilter(watched, event);
+        }
+        auto *w = qobject_cast<QWidget *>(watched);
+        if (!w)
+            return QObject::eventFilter(watched, event);
+
+        const bool fromComesIn = std::any_of(m_trees.cbegin(), m_trees.cend(), [w](QTreeView *tv) {
+            return tv && tv->viewport() == w;
+        });
+        if (fromComesIn && m_mw->isSortingCockpitMode()) {
+            if (event->type() == QEvent::MouseButtonPress) {
+                auto *me = static_cast<QMouseEvent *>(event);
+                m_pressPos = me->pos();
+                m_pressValid = (me->button() == Qt::LeftButton);
+            } else if (event->type() == QEvent::MouseMove && m_pressValid) {
+                auto *me = static_cast<QMouseEvent *>(event);
+                if ((me->buttons() & Qt::LeftButton)
+                    && (me->pos() - m_pressPos).manhattanLength() >= QApplication::startDragDistance()) {
+                    m_pressValid = false;
+                    startDrag(w);
+                    return true;
+                }
+            } else if (event->type() == QEvent::MouseButtonRelease) {
+                m_pressValid = false;
+            }
+            return QObject::eventFilter(watched, event);
+        }
+
+        if (m_viewports.contains(w) && m_mw->isSortingCockpitMode()) {
+            switch (event->type()) {
+            case QEvent::DragEnter:
+            case QEvent::DragMove: {
+                auto *de = static_cast<QDragMoveEvent *>(event);
+                if (de->mimeData()->hasFormat(QLatin1String(MimeType))) {
+                    de->setDropAction(Qt::CopyAction);
+                    de->accept();
+                    return true;
+                }
+                break;
+            }
+            case QEvent::Drop: {
+                auto *de = static_cast<QDropEvent *>(event);
+                if (de->mimeData()->hasFormat(QLatin1String(MimeType))) {
+                    const QByteArray payload = de->mimeData()->data(QLatin1String(MimeType));
+                    const QList<QByteArray> parts = payload.split('|');
+                    if (parts.size() >= 3 && !parts.at(0).isEmpty()) {
+                        const auto *item = BrickLink::core()->item(parts.at(0).at(0), parts.at(1));
+                        const auto *color = BrickLink::core()->color(parts.at(2).toUInt());
+                        if (item && addItem(item, color)) {
+                            de->setDropAction(Qt::CopyAction);
+                            de->accept();
+                            return true;
+                        }
+                    }
+                    de->ignore();
+                    return true;
+                }
+                break;
+            }
+            default:
+                break;
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+public:
+    BrickLink::Lot *addItem(const BrickLink::Item *item, const BrickLink::Color *color)
+    {
+        View *view = m_mw->activeView();
+        if (!view || !item)
+            return nullptr;
+        BrickLink::Condition cond = BrickLink::Condition::Used;
+        if (m_mw->quickAddBar() && m_mw->quickAddBar()->conditionCombo()) {
+            cond = static_cast<BrickLink::Condition>(m_mw->quickAddBar()->conditionCombo()->currentData().toInt());
+        }
+        BrickLink::Lot *lot = view->addComesInItem(item, color, cond);
+        if (lot) {
+            const QModelIndex idx = view->model()->index(lot);
+            if (idx.isValid()) {
+                view->tableView()->setCurrentIndex(idx);
+                view->tableView()->scrollTo(idx);
+            }
+        }
+        return lot;
+    }
+
+private:
+    void startDrag(QWidget *viewport)
+    {
+        if (!m_comesIn)
+            return;
+        const auto sel = m_comesIn->selected();
+        if (!sel.m_item)
+            return;
+        auto *mime = new QMimeData();
+        const QByteArray payload = QByteArray(1, sel.m_item->itemTypeId()) + '|'
+                                   + sel.m_item->id() + '|'
+                                   + QByteArray::number(sel.m_color ? sel.m_color->id() : 0);
+        mime->setData(QLatin1String(MimeType), payload);
+        auto *drag = new QDrag(viewport);
+        drag->setMimeData(mime);
+        if (auto pic = BrickLink::core()->pictureCache()->picture(sel.m_item, sel.m_color, false);
+            pic && pic->isValid() && !pic->image().isNull()) {
+            drag->setPixmap(QPixmap::fromImage(pic->image().scaled(48, 48, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+        }
+        drag->exec(Qt::CopyAction);
+    }
+
+    MainWindow *m_mw;
+    QPointer<TaskInventoryWidget> m_comesIn;
+    QVector<QPointer<QTreeView>> m_trees;
+    QVector<QPointer<QWidget>> m_viewports;
+    QHash<QWidget *, QPointer<View>> m_viewportViews;
+    QAction *m_addAction = nullptr;
+    QString m_classicAddText;
+    QPoint m_pressPos;
+    bool m_pressValid = false;
+};
+
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , m_favoriteFilters(new QStringListModel(this))
@@ -281,6 +461,8 @@ MainWindow::MainWindow(QWidget *parent)
         Q_ASSERT(m_activeViewPane);
         goHome(false);
         m_activeViewPane->activateDocument(document);
+        enforceModeChrome();
+        QTimer::singleShot(0, this, [this]() { enforceModeChrome(); });
 
         connect(document, &Document::requestActivation,
                 this, [this]() {
@@ -288,6 +470,8 @@ MainWindow::MainWindow(QWidget *parent)
             if (auto *doc = qobject_cast<Document *>(sender())) {
                 goHome(false);
                 m_activeViewPane->activateDocument(doc);
+                enforceModeChrome();
+                QTimer::singleShot(0, this, [this]() { enforceModeChrome(); });
             }
         });
     });
@@ -548,6 +732,9 @@ void MainWindow::createCentralWidget()
     // "Comes In" uses the same TaskInventoryWidget as Classic view; it follows the active document/selection.
     m_cockpitComesInWidget = new TaskInventoryWidget(m_cockpitMainWindow);
     m_dockComesIn = makeCockpitDock(tr("Comes In"), u"CockpitDockComesIn"_qs, m_cockpitComesInWidget);
+    m_comesInDragDrop = new ComesInDragDropFilter(this);
+    m_comesInDragDrop->watchComesIn(m_cockpitComesInWidget);
+    m_comesInDragDrop->updateAddActionLabel();
 
     m_cockpitMainWindow->addDockWidget(Qt::LeftDockWidgetArea, m_dockDrawers);
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockColors);
@@ -1668,6 +1855,8 @@ void MainWindow::setSortingCockpitMode(bool enabled)
             m_toolbar->setVisible(m_savedClassicToolbarVisible);
     }
 
+    enforceModeChrome();
+    QTimer::singleShot(0, this, [this]() { enforceModeChrome(); });
     repositionHomeWidget();
 }
 
@@ -1790,6 +1979,8 @@ void MainWindow::connectView(View *view)
         m_activeView->setGroupControlBarHidden(m_sortingCockpitMode);
         m_activeView->setCockpitMode(m_sortingCockpitMode);
     }
+    if (m_comesInDragDrop && m_activeView)
+        m_comesInDragDrop->watchView(m_activeView);
 
     if (m_quickAddBar) {
         m_quickAddBar->attach(m_activeView);
@@ -1880,6 +2071,37 @@ void MainWindow::connectView(View *view)
     setWindowModified(m_activeView ? m_activeView->document()->model()->isModified() : false);
 
     emit documentActivated(m_activeView ? m_activeView->document() : nullptr);
+    enforceModeChrome();
+}
+
+// v2.5.3: keep the window chrome consistent with the current mode whenever a document/view
+// becomes active (e.g. Part Out Item... -> Import creates a new document) or the mode toggles.
+void MainWindow::enforceModeChrome()
+{
+    if (menuBar() && !menuBar()->isVisible())
+        menuBar()->setVisible(true);
+    if (m_sortingCockpitMode) {
+        if (m_cockpitTopBar && !m_cockpitTopBar->isVisible())
+            m_cockpitTopBar->setVisible(true);
+        if (m_tableActionStrip && !m_tableActionStrip->isVisible())
+            m_tableActionStrip->setVisible(true);
+        if (m_toolbar && m_toolbar->isVisible())
+            m_toolbar->hide();
+        if (m_activeView) {
+            if (!m_activeView->isCockpitMode())
+                m_activeView->setCockpitMode(true);
+            m_activeView->setGroupControlBarHidden(true);
+        }
+    } else {
+        if (m_cockpitTopBar && m_cockpitTopBar->isVisible())
+            m_cockpitTopBar->setVisible(false);
+        if (m_toolbar && !m_savedClassicState.isEmpty() && (m_toolbar->isVisible() != m_savedClassicToolbarVisible))
+            m_toolbar->setVisible(m_savedClassicToolbarVisible);
+        if (m_activeView && m_activeView->isCockpitMode())
+            m_activeView->setCockpitMode(false);
+    }
+    if (m_comesInDragDrop)
+        m_comesInDragDrop->updateAddActionLabel();
 }
 
 QMenu *MainWindow::createPopupMenu()

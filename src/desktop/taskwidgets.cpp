@@ -25,6 +25,10 @@
 #include "mainwindow.h"
 
 #include "taskwidgets.h"
+#include "view.h"
+#include "view_p.h"
+#include <QComboBox>
+#include "quickaddbar.h"
 
 using namespace std::chrono_literals;
 
@@ -303,11 +307,28 @@ TaskInventoryWidget::TaskInventoryWidget(QWidget *parent)
     });
 
     m_invGoToAction = new QAction(this);
+    m_invGoToAction->setObjectName(u"comesInAddItem"_qs);
     m_invGoToAction->setIcon(QIcon::fromTheme(u"edit-additems"_qs));
     connect(m_invGoToAction, &QAction::triggered, this, [this]() {
         const auto sel = selected();
-        if (sel.m_item)
-            MainWindow::inst()->showAddItemDialog(sel.m_item, sel.m_color);
+        if (!sel.m_item)
+            return;
+        auto *mw = MainWindow::inst();
+        // Sorting Cockpit: add straight into the active drawer instead of opening the Catalog panel.
+        if (mw->isSortingCockpitMode() && mw->activeView()) {
+            BrickLink::Condition cond = BrickLink::Condition::Used;
+            if (mw->quickAddBar() && mw->quickAddBar()->conditionCombo())
+                cond = static_cast<BrickLink::Condition>(mw->quickAddBar()->conditionCombo()->currentData().toInt());
+            if (BrickLink::Lot *lot = mw->activeView()->addComesInItem(sel.m_item, sel.m_color, cond)) {
+                const QModelIndex idx = mw->activeView()->model()->index(lot);
+                if (idx.isValid()) {
+                    mw->activeView()->tableView()->setCurrentIndex(idx);
+                    mw->activeView()->tableView()->scrollTo(idx);
+                }
+            }
+            return;
+        }
+        mw->showAddItemDialog(sel.m_item, sel.m_color);
     });
     addAction(m_invGoToAction);
     setActivateAction(m_invGoToAction);

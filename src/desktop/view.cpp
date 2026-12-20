@@ -1134,6 +1134,35 @@ QString View::suggestNextDrawer(const QString &previous)
     return { };
 }
 
+BrickLink::Lot *View::addComesInItem(const BrickLink::Item *item, const BrickLink::Color *color,
+                                    BrickLink::Condition condition)
+{
+    if (!item || !m_model)
+        return nullptr;
+    const BrickLink::Color *useColor = color;
+    if (View::itemUsesNotApplicableColor(item) || !item->itemType() || !item->itemType()->hasColors()) {
+        useColor = BrickLink::core()->color(0);
+    } else {
+        const auto known = item->knownColors();
+        if (known.size() == 1) {
+            useColor = known.constFirst();
+        } else if (!useColor || useColor->id() == 0) {
+            if (isColorLockEnabled() && lockedColor())
+                useColor = lockedColor();
+            else
+                useColor = item->defaultColor() ? item->defaultColor() : BrickLink::core()->color(0);
+        }
+    }
+    auto *lot = new BrickLink::Lot(item, useColor);
+    lot->setQuantity(1);
+    lot->setCondition(condition);
+    if (item->itemType() && item->itemType()->hasSubConditions())
+        lot->setSubCondition(BrickLink::SubCondition::Complete);
+    if (!addLotWithDrawer(lot, true))
+        return nullptr; // lot deleted by the empty-drawer guard
+    return lastAddedLot();
+}
+
 bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
 {
     if (!lot || !m_model)

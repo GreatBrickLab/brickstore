@@ -1,3 +1,10 @@
+#include <QMenuBar>
+#include <QTreeView>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QTimer>
+#include "desktop/inventorywidget.h"
+#include <QToolBar>
 #include <QScrollBar>
 #include <QListWidget>
 #include <QPainter>
@@ -4965,6 +4972,266 @@ private slots:
             model->removeLot(model->lot(model->index(0, 0)));
         model->undoStack()->clear();
     }
+
+
+    // ---- v2.5.3: Comes In panel ----
+    const BrickLink::Item *v253Minifig() const
+    {
+        for (const auto &item : BrickLink::core()->items()) {
+            if (item.itemTypeId() == 'M' && item.hasInventory() && !item.consistsOf().empty())
+                return &item;
+        }
+        return nullptr;
+    }
+
+    void testComesInDragDrop()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        waitMs(150);
+        View *view = mw->activeView();
+        QVERIFY(view);
+        QVERIFY(view->isCockpitMode());
+        auto *model = view->model();
+        view->setActiveDrawer(u"v253-1a"_qs);
+
+        auto *qab = mw->quickAddBar();
+        QVERIFY(qab && qab->conditionCombo());
+        const int usedIdx = qab->conditionCombo()->findData(int(BrickLink::Condition::Used));
+        QVERIFY(usedIdx >= 0);
+        qab->conditionCombo()->setCurrentIndex(usedIdx);
+
+        const BrickLink::Item *mf = v253Minifig();
+        QVERIFY(mf);
+        const BrickLink::Item *part = findPart("3001");
+        QVERIFY(part);
+
+        auto *vp = view->tableView()->viewport();
+        QVERIFY(vp->acceptDrops());
+
+        auto drop = [&](const BrickLink::Item *item, uint colorId) {
+            QMimeData mime;
+            mime.setData(u"application/x-brickstore-comesin-item"_qs,
+                         QByteArray(1, item->itemTypeId()) + '|' + item->id() + '|' + QByteArray::number(colorId));
+            const QPointF pos(vp->width() / 2.0, vp->height() / 2.0);
+            QDragEnterEvent enter(pos.toPoint(), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(vp, &enter);
+            const bool accepted = enter.isAccepted();
+            QDropEvent de(pos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(vp, &de);
+            return accepted && de.isAccepted();
+        };
+
+        // Minifig: (Not Applicable) color 0, current Cockpit condition (Used), active drawer.
+        int before = model->rowCount();
+        QVERIFY(drop(mf, 0));
+        waitMs(80);
+        QCOMPARE(model->rowCount(), before + 1);
+        BrickLink::Lot *added = view->lastAddedLot();
+        QVERIFY(added);
+        QCOMPARE(added->item(), mf);
+        QVERIFY(added->color());
+        QCOMPARE(added->color()->id(), 0u);
+        QCOMPARE(added->condition(), BrickLink::Condition::Used);
+        QCOMPARE(added->remarks().trimmed(), u"v253-1a"_qs);
+
+        // Plain part dropped with a known color keeps that color; condition follows Quick-Add (New).
+        const int newIdx = qab->conditionCombo()->findData(int(BrickLink::Condition::New));
+        QVERIFY(newIdx >= 0);
+        qab->conditionCombo()->setCurrentIndex(newIdx);
+        const BrickLink::Color *red = BrickLink::core()->color(5);
+        QVERIFY(red);
+        before = model->rowCount();
+        QVERIFY(drop(part, red->id()));
+        waitMs(80);
+        QCOMPARE(model->rowCount(), before + 1);
+        added = view->lastAddedLot();
+        QVERIFY(added);
+        QCOMPARE(added->item(), part);
+        QCOMPARE(added->color(), red);
+        QCOMPARE(added->condition(), BrickLink::Condition::New);
+        QCOMPARE(added->remarks().trimmed(), u"v253-1a"_qs);
+
+        // Foreign MIME data is not accepted by the Cockpit drop handler.
+        {
+            QMimeData other;
+            other.setText(u"hello"_qs);
+            QDropEvent de(QPointF(10, 10), Qt::CopyAction, &other, Qt::LeftButton, Qt::NoModifier);
+            de.setAccepted(false);
+            QApplication::sendEvent(vp, &de);
+            QCOMPARE(model->rowCount(), before + 1);
+        }
+
+        qab->conditionCombo()->setCurrentIndex(usedIdx);
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testComesInAddAction()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(false);
+        waitMs(100);
+        auto *dock = mw->cockpitDock(u"CockpitDockComesIn"_qs);
+        QVERIFY(dock);
+        auto *iw = qobject_cast<InventoryWidget *>(dock->widget());
+        QVERIFY(iw);
+        QAction *addAct = nullptr;
+        for (QAction *a : iw->actions()) {
+            if (a->text() == u"Add Item..."_qs || a->text() == u"Add to Active Drawer"_qs)
+                addAct = a;
+        }
+        QVERIFY(addAct);
+        QCOMPARE(addAct->text(), u"Add Item..."_qs);
+
+        mw->setSortingCockpitMode(true);
+        waitMs(150);
+        QCOMPARE(addAct->text(), u"Add to Active Drawer"_qs);
+        dock->setVisible(true);
+        waitMs(80);
+
+        View *view = mw->activeView();
+        QVERIFY(view);
+        auto *model = view->model();
+        view->setActiveDrawer(u"v253-2b"_qs);
+        auto *qab = mw->quickAddBar();
+        const int usedIdx = qab->conditionCombo()->findData(int(BrickLink::Condition::Used));
+        qab->conditionCombo()->setCurrentIndex(usedIdx);
+
+        const BrickLink::Item *mf = v253Minifig();
+        QVERIFY(mf);
+        iw->setItem(mf, nullptr, 1);
+        waitMs(150);
+        auto *tv = iw->findChild<QTreeView *>();
+        QVERIFY(tv && tv->model());
+        QVERIFY(tv->model()->rowCount() > 0);
+        tv->setCurrentIndex(tv->model()->index(0, 0));
+        const BrickLink::Item *selItem = iw->selected().m_item;
+        QVERIFY(selItem);
+        
+        auto *catalog = mw->cockpitDock(u"CockpitDockCatalog"_qs);
+        const bool catalogBefore = catalog && catalog->isVisible();
+        const int before = model->rowCount();
+        addAct->trigger();
+        waitMs(150);
+        QCOMPARE(model->rowCount(), before + 1);
+        BrickLink::Lot *added = view->lastAddedLot();
+        QVERIFY(added);
+        QCOMPARE(added->item(), selItem);
+        if (View::itemUsesNotApplicableColor(selItem))
+            QCOMPARE(added->color()->id(), 0u);
+        QCOMPARE(added->condition(), BrickLink::Condition::Used);
+        QCOMPARE(added->remarks().trimmed(), u"v253-2b"_qs);
+        if (catalog)
+            QCOMPARE(catalog->isVisible(), catalogBefore);
+
+        dock->setVisible(false);
+        mw->setSortingCockpitMode(false);
+        waitMs(100);
+        QCOMPARE(addAct->text(), u"Add Item..."_qs);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testComesInPartOutKeepsChrome()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        auto *dock = mw->cockpitDock(u"CockpitDockComesIn"_qs);
+        QVERIFY(dock);
+        dock->setVisible(true);
+        waitMs(200);
+        auto *iw = qobject_cast<InventoryWidget *>(dock->widget());
+        QVERIFY(iw);
+        const BrickLink::Item *mf = v253Minifig();
+        QVERIFY(mf);
+        iw->setItem(mf, nullptr, 1);
+        waitMs(150);
+        auto *tv = iw->findChild<QTreeView *>();
+        QVERIFY(tv && tv->model() && tv->model()->rowCount() > 0);
+        tv->setCurrentIndex(tv->model()->index(0, 0));
+        auto *po = iw->findChild<QAction *>(u"appearsin_partoutitems"_qs);
+        QVERIFY(po && po->isEnabled());
+
+        QVERIFY(mw->menuBar()->isVisible());
+        QVERIFY(mw->cockpitTopBar()->isVisible());
+        const int before = DocumentList::inst()->count();
+        Document *orig = mw->activeView() ? mw->activeView()->document() : nullptr;
+
+        bool sawDialog = false;
+        QTimer::singleShot(600, mw, [&]() {
+            for (QWidget *w : QApplication::topLevelWidgets()) {
+                if (auto *d = qobject_cast<QDialog *>(w); d && d->isVisible()) {
+                    if (auto *bb = d->findChild<QDialogButtonBox *>()) {
+                        if (auto *ok = bb->button(QDialogButtonBox::Ok)) {
+                            sawDialog = true;
+                            ok->click();
+                        }
+                    }
+                }
+            }
+        });
+        po->trigger();
+        waitMs(1500);
+        QVERIFY(sawDialog);
+        QCOMPARE(DocumentList::inst()->count(), before + 1);
+
+        QVERIFY(mw->isSortingCockpitMode());
+        QVERIFY(mw->activeView());
+        QVERIFY(mw->activeView()->document() != orig);
+        QVERIFY(mw->activeView()->isCockpitMode());
+        QVERIFY(mw->menuBar()->isVisible());
+        QVERIFY(mw->menuBar()->height() > 0);
+        QVERIFY(mw->cockpitTopBar()->isVisible());
+        QVERIFY(mw->cockpitTopBar()->height() > 0);
+        for (auto *t : mw->findChildren<QToolBar *>()) {
+            if (t->objectName() == u"toolbar"_qs)
+                QVERIFY(!t->isVisible());
+        }
+
+        // Back to the original document: chrome must still be Cockpit.
+        if (orig) {
+            emit orig->requestActivation();
+            waitMs(300);
+            QCOMPARE(mw->activeView()->document(), orig);
+            QVERIFY(mw->activeView()->isCockpitMode());
+            QVERIFY(mw->menuBar()->isVisible());
+            QVERIFY(mw->cockpitTopBar()->isVisible());
+        }
+
+        mw->setSortingCockpitMode(false);
+        waitMs(300);
+        QVERIFY(mw->menuBar()->isVisible());
+        QVERIFY(mw->menuBar()->height() > 0);
+        QVERIFY(!mw->cockpitTopBar()->isVisible());
+        bool classicToolbarVisible = false;
+        for (auto *t : mw->findChildren<QToolBar *>()) {
+            if (t->objectName() == u"toolbar"_qs)
+                classicToolbarVisible = t->isVisible();
+        }
+        QVERIFY(classicToolbarVisible);
+        QVERIFY(!mw->activeView()->isCockpitMode());
+
+        mw->setSortingCockpitMode(true);
+        waitMs(200);
+        QVERIFY(mw->menuBar()->isVisible());
+        QVERIFY(mw->cockpitTopBar()->isVisible());
+        mw->setSortingCockpitMode(false);
+        waitMs(100);
+
+        // Close the parted-out document.
+        const auto docs = DocumentList::inst()->documents();
+        for (Document *d : docs) {
+            if (d != m_doc && d != orig)
+                d->close();
+        }
+        waitMs(200);
+        dock->setVisible(false);
+    }
+
 
     void cleanupTestCase()
     {

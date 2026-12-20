@@ -31,6 +31,7 @@ class TaskInfoWidget;
 class TaskPriceGuideWidget;
 class TaskLinksWidget;
 class TaskInventoryWidget;
+class ComesInDragDropFilter;
 class DocumentModel;
 class AddItemDialog;
 class QuickAddBar;
@@ -133,6 +134,7 @@ private slots:
 
     void goHome(bool home);
     void repositionHomeWidget();
+    void enforceModeChrome();
 
 protected:
    void dragEnterEvent(QDragEnterEvent *e) override;
@@ -192,6 +194,7 @@ private:
     QDockWidget *m_dockCatalog = nullptr;
     QDockWidget *m_dockComesIn = nullptr;
     TaskInventoryWidget *m_cockpitComesInWidget = nullptr;
+    ComesInDragDropFilter *m_comesInDragDrop = nullptr;
     QDockWidget *m_dockColors = nullptr;
     QDockWidget *m_dockWebcam = nullptr;
     CockpitColorPickerWidget *m_colorPickerWidget = nullptr;
