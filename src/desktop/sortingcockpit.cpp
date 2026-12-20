@@ -630,7 +630,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     hLayout->setContentsMargins(8, 5, 8, 5);
     hLayout->setSpacing(5);
 
-    m_brandBadge = new QLabel(tr("SORTING COCKPIT"), m_headerBar);
+    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.5"), m_headerBar);
     m_brandBadge->setObjectName(u"CockpitBrandBadge"_qs);
 
     m_docTitleEdit = new QLineEdit(tr("Untitled"), m_headerBar);
@@ -1170,6 +1170,40 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
     row->addWidget(m_textSizeValueLabel, 0);
     row->addWidget(m_flashBadge, 0);
 
+    m_colorLockBar = new QFrame(this);
+    m_colorLockBar->setObjectName(u"CockpitColorLockBar"_qs);
+    m_colorLockBar->setVisible(false);
+    auto *lockLay = new QHBoxLayout(m_colorLockBar);
+    lockLay->setContentsMargins(8, 2, 6, 2);
+    lockLay->setSpacing(6);
+    m_colorLockLabel = new QLabel(m_colorLockBar);
+    m_colorLockLabel->setObjectName(u"CockpitColorLockLabel"_qs);
+    m_colorLockUnlock = new QToolButton(m_colorLockBar);
+    m_colorLockUnlock->setObjectName(u"CockpitColorLockUnlock"_qs);
+    m_colorLockUnlock->setText(tr("Unlock"));
+    m_colorLockUnlock->setCursor(Qt::PointingHandCursor);
+    m_colorLockDismiss = new QToolButton(m_colorLockBar);
+    m_colorLockDismiss->setObjectName(u"CockpitColorLockDismiss"_qs);
+    m_colorLockDismiss->setText(u"×"_qs);
+    m_colorLockDismiss->setToolTip(tr("Hide this reminder. The color stays locked."));
+    m_colorLockDismiss->setCursor(Qt::PointingHandCursor);
+    lockLay->addWidget(m_colorLockLabel);
+    lockLay->addWidget(m_colorLockUnlock);
+    lockLay->addWidget(m_colorLockDismiss);
+    m_colorLockBar->setStyleSheet(u"QFrame#CockpitColorLockBar { background: #143627; border: 1px solid #22c55e; border-radius: 8px; }"
+                                  u"QLabel#CockpitColorLockLabel { color: #4ade80; font-weight: 700; font-size: 11px; }"
+                                  u"QToolButton { background: transparent; color: #bbf7d0; border: 1px solid #22c55e; border-radius: 5px; padding: 1px 6px; font-size: 11px; font-weight: 700; }"_qs);
+    connect(m_colorLockUnlock, &QToolButton::clicked, this, [this]() {
+        if (m_view)
+            m_view->setColorLock(false);
+    });
+    connect(m_colorLockDismiss, &QToolButton::clicked, this, [this]() {
+        m_colorLockDismissed = true;
+        if (m_colorLockBar)
+            m_colorLockBar->setVisible(false);
+    });
+    row->addWidget(m_colorLockBar, 0);
+
     setStickyCondition(m_stickyCondition);
     applyTheme();
 }
@@ -1273,6 +1307,11 @@ void CockpitTableActionStrip::attach(View *view, QuickAddBar *quickAddBar)
     if (m_view) {
         m_model = m_view->model();
         connect(m_view, &View::activeDrawerChanged, this, [this]() { refreshState(); });
+        connect(m_view, &View::colorLockChanged, this, [this](bool locked, const BrickLink::Color *) {
+            if (locked)
+                m_colorLockDismissed = false;
+            refreshColorLockBar();
+        });
         connect(m_view, &View::autoPriceChanged, this, [this](bool enabled) {
             if (m_autoPriceBtn && m_autoPriceBtn->isChecked() != enabled) {
                 const QSignalBlocker b(m_autoPriceBtn);
@@ -1312,8 +1351,22 @@ void CockpitTableActionStrip::attach(View *view, QuickAddBar *quickAddBar)
     refreshState();
 }
 
+void CockpitTableActionStrip::refreshColorLockBar()
+{
+    if (!m_colorLockBar)
+        return;
+    const bool locked = m_view && m_view->isColorLockEnabled() && m_view->lockedColor();
+    if (!locked) {
+        m_colorLockBar->setVisible(false);
+        return;
+    }
+    m_colorLockLabel->setText(tr("🔒 Color Lock ON: %1").arg(m_view->lockedColor()->name()));
+    m_colorLockBar->setVisible(!m_colorLockDismissed);
+}
+
 void CockpitTableActionStrip::refreshState()
 {
+    refreshColorLockBar();
     const QString activeDr = m_view ? m_view->activeDrawer() : QString();
     m_drawerChip->setText(activeDr.isEmpty() ? tr("Drawer: Not Set") : tr("Drawer: %1").arg(activeDr));
     if (m_view) {

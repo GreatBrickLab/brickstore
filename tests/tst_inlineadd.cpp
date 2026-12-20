@@ -6,6 +6,8 @@
 
 #include <QtTest/QtTest>
 #include <QComboBox>
+#include <QCheckBox>
+#include <QAction>
 #include <QDockWidget>
 #include <QGuiApplication>
 #include <QLabel>
@@ -3584,6 +3586,276 @@ private slots:
 #endif
 
         view->clearDrawerFilter();
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+
+    void testV25SmartColorsQuickAddKnownFilterAndObserved()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *qab = mw->quickAddBar();
+        QVERIFY(mw && view && qab);
+
+        // Shorthand aliases
+        QCOMPARE(View::resolveColorShorthand(u"lbg"_qs)->id(), 86u);
+        QCOMPARE(View::resolveColorShorthand(u"DBG"_qs)->id(), 85u);
+        QCOMPARE(View::resolveColorShorthand(u"rb"_qs)->id(), 88u);
+        QCOMPARE(View::resolveColorShorthand(u"tan"_qs)->id(), 2u);
+        QCOMPARE(View::resolveColorShorthand(u"blo"_qs)->id(), 110u);
+        QCOMPARE(View::resolveColorShorthand(u"blk"_qs)->id(), 11u);
+        QCOMPARE(View::resolveColorShorthand(u"dg2"_qs)->id(), 80u);
+        QCOMPARE(View::resolveColorShorthand(u"not-a-color"_qs), nullptr);
+        QCOMPARE(View::colorShortName(BrickLink::core()->color(86)), u"LBG"_qs);
+
+        // Lab matching: a sample close to Light Bluish Gray should rank it first among known colors of 3001
+        const auto *p3001 = findPart("3001");
+        QVERIFY(p3001);
+        const auto *lbg = BrickLink::core()->color(86);
+        QVERIFY(lbg);
+        QImage patch(96, 96, QImage::Format_RGB32);
+        patch.fill(lbg->color());
+        const QColor sample = View::samplePhotoPatchColor(patch);
+        QVERIFY(sample.isValid());
+        QVERIFY(View::labDeltaE(sample, lbg->color()) < 2.0);
+        const auto top = View::photoMatchTopColors(p3001, patch, 3);
+        QVERIFY(!top.isEmpty());
+        QCOMPARE(top.constFirst()->id(), 86u);
+        const auto fallback = View::photoMatchTopColors(p3001, QImage(), 3);
+        QCOMPARE(fallback.size(), 3);
+
+        // Look-alike pairs: both sides vs only one
+        const auto pairs3001 = View::lookAlikePairsForItem(p3001);
+        for (const auto &pair : pairs3001) {
+            QVERIFY(pair.olderSets > 0);
+            QVERIFY(pair.newerSets > 0);
+        }
+        bool sawBoth = !pairs3001.isEmpty();
+        QVERIFY2(sawBoth, "3001 should have at least one look-alike pair with both colors");
+
+        const BrickLink::Item *onlyOne = nullptr;
+        for (const auto &item : BrickLink::core()->items()) {
+            if (item.itemTypeId() != 'P')
+                continue;
+            const int a = View::colorSetCount(&item, BrickLink::core()->color(9));
+            const int b = View::colorSetCount(&item, BrickLink::core()->color(86));
+            if ((a > 0) != (b > 0)) {
+                const auto pairs = View::lookAlikePairsForItem(&item);
+                bool hasLg = false;
+                for (const auto &pair : pairs) {
+                    if (pair.older && pair.older->id() == 9)
+                        hasLg = true;
+                }
+                QVERIFY(!hasLg);
+                onlyOne = &item;
+                break;
+            }
+        }
+        QVERIFY(onlyOne);
+
+        // Color lock state
+        mw->setSortingCockpitMode(true);
+        view->setColorLock(false);
+        QVERIFY(!view->isColorLockEnabled());
+        view->setColorLock(true, lbg);
+        QVERIFY(view->isColorLockEnabled());
+        QCOMPARE(view->lockedColor()->id(), 86u);
+        view->setColorLock(false);
+        QVERIFY(!view->isColorLockEnabled());
+
+        // Lock auto-applies to a newly added lot
+        auto *model = view->model();
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        view->setColorLock(true, lbg);
+        auto *lot = new BrickLink::Lot(p3001, BrickLink::core()->color(5));
+        lot->setQuantity(1);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(40);
+        QVERIFY(model->rowCount() >= 1);
+        QCOMPARE(model->lot(model->index(0, 0))->color()->id(), 86u);
+        view->setColorLock(false);
+
+        // Customize persistence
+        const QString photoKey = u"MainWindow/SortingCockpit/ColorsPanel/ShowPhotoMatch"_qs;
+        Config::inst()->setValue(photoKey, false);
+        QCOMPARE(Config::inst()->value(photoKey, true).toBool(), false);
+        Config::inst()->setValue(photoKey, true);
+        mw->cockpitColorsDock()->setVisible(true);
+        waitMs(40);
+        auto *reset = mw->cockpitColorPickerWidget()->findChild<QAction *>(u"CockpitColorResetDefaults"_qs);
+        auto *photoToggle = mw->cockpitColorPickerWidget()->findChild<QAction *>(u"CockpitColorTogglePhotoMatch"_qs);
+        QVERIFY(reset && photoToggle);
+        photoToggle->setChecked(false);
+        QCOMPARE(Config::inst()->value(photoKey, true).toBool(), false);
+        reset->trigger();
+        QCOMPARE(Config::inst()->value(photoKey, true).toBool(), true);
+        QVERIFY(photoToggle->isChecked());
+        QVERIFY(mw->cockpitColorPickerWidget()->findChild<QLineEdit *>(u"CockpitColorShorthandEdit"_qs));
+        QVERIFY(mw->cockpitColorPickerWidget()->findChild<QToolButton *>(u"CockpitColorCustomizeBtn"_qs));
+
+        // Quick-Add known-color filtering in cockpit
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/CustomKnownColors"_qs, QString());
+        const auto *tiara = findPart("3305");
+        const BrickLink::Item *qaItem = tiara ? tiara : p3001;
+        qab->selectItem(qaItem);
+        waitMs(30);
+        auto *combo = qab->colorCombo();
+        QVERIFY(combo->count() > 1);
+        bool sawShowAll = false;
+        int colorRows = 0;
+        int prevSets = 1 << 30;
+        bool sorted = true;
+        for (int i = 0; i < combo->count(); ++i) {
+            const QString action = combo->itemData(i, Qt::UserRole + 2).toString();
+            if (action == u"showAll"_qs) {
+                sawShowAll = true;
+                continue;
+            }
+            const QVariant idv = combo->itemData(i, Qt::UserRole + 1);
+            if (!idv.isValid())
+                continue;
+            const auto *col = BrickLink::core()->color(idv.toUInt());
+            QVERIFY(col);
+            const int sets = View::colorSetCount(qaItem, col);
+            QVERIFY2(sets > 0 || View::isObservedColor(qaItem, col), qPrintable(combo->itemText(i)));
+            if (sets > 0) {
+                QVERIFY(combo->itemText(i).contains(u"set"_qs));
+                if (sets > prevSets)
+                    sorted = false;
+                prevSets = sets;
+            }
+            ++colorRows;
+        }
+        QVERIFY(sawShowAll);
+        QVERIFY(sorted);
+        QVERIFY(colorRows > 0);
+        QVERIFY(colorRows < 80);
+
+        int showAllIdx = -1;
+        for (int i = 0; i < combo->count(); ++i) {
+            if (combo->itemData(i, Qt::UserRole + 2).toString() == u"showAll"_qs)
+                showAllIdx = i;
+        }
+        QVERIFY(showAllIdx >= 0);
+        const int knownCount = colorRows;
+        QVERIFY(QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, showAllIdx)));
+        waitMs(20);
+        int allRows = 0;
+        bool sawKnownOnly = false;
+        bool sawUnrecorded = false;
+        for (int i = 0; i < combo->count(); ++i) {
+            if (combo->itemData(i, Qt::UserRole + 2).toString() == u"showKnown"_qs)
+                sawKnownOnly = true;
+            if (combo->itemData(i, Qt::UserRole + 1).isValid()) {
+                ++allRows;
+                if (combo->itemText(i).contains(u"unrecorded"_qs))
+                    sawUnrecorded = true;
+            }
+        }
+        QVERIFY(sawKnownOnly);
+        QVERIFY(allRows > knownCount);
+        QVERIFY(sawUnrecorded);
+
+        // Observe an unrecorded color and recall it in Known
+        const BrickLink::Color *unrecorded = nullptr;
+        for (const auto &c : BrickLink::core()->colors()) {
+            if (c.id() != 0 && View::colorSetCount(qaItem, &c) == 0) {
+                unrecorded = &c;
+                break;
+            }
+        }
+        QVERIFY(unrecorded);
+        View::noteObservedColor(qaItem, unrecorded);
+        QVERIFY(View::isObservedColor(qaItem, unrecorded));
+        qab->selectItem(p3001);
+        qab->selectItem(qaItem);
+        waitMs(20);
+        bool recalled = false;
+        for (int i = 0; i < combo->count(); ++i) {
+            if (combo->itemData(i, Qt::UserRole + 1).toUInt() == unrecorded->id()
+                && combo->itemText(i).contains(u"Custom"_qs))
+                recalled = true;
+        }
+        QVERIFY(recalled);
+
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/CustomKnownColors"_qs, QString());
+        mw->cockpitColorsDock()->setVisible(false);
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+
+    void testV25InteractiveMinifigBreakdown()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        QVERIFY(mw && view && model);
+        mw->setSortingCockpitMode(true);
+
+        const BrickLink::Item *minifig = nullptr;
+        for (const auto &item : BrickLink::core()->items()) {
+            if (item.itemTypeId() == 'M' && item.hasInventory()) {
+                minifig = &item;
+                break;
+            }
+        }
+        QVERIFY(minifig);
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        auto *fig = new BrickLink::Lot(minifig, BrickLink::core()->color(0));
+        fig->setQuantity(1);
+        model->addLots({ fig }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(30);
+        view->toggleMinifigBreakdown(fig);
+        waitMs(40);
+        QWidget *panel = view->minifigBreakdownPanel();
+        QVERIFY(panel);
+        QVERIFY(panel->findChild<QLabel *>(u"CockpitMinifigReadOnly"_qs) == nullptr);
+        QVERIFY(panel->findChild<QToolButton *>(u"CockpitMinifigPartOutBtn"_qs));
+        QVERIFY(panel->findChild<QLabel *>(u"CockpitMinifigPriceCompare"_qs));
+        const auto checks = panel->findChildren<QCheckBox *>(u"CockpitMinifigPartCheck"_qs);
+        QVERIFY(!checks.isEmpty());
+        for (auto *c : checks)
+            QVERIFY(c->isChecked());
+        QVERIFY(!panel->findChildren<QToolButton *>(u"CockpitMinifigPartAdd"_qs).isEmpty());
+
+        int expected = 0;
+        for (const auto &c : minifig->consistsOf()) {
+            if (!c.isAlternate() && c.item())
+                ++expected;
+        }
+        const int before = model->rowCount();
+        auto *addBtn = panel->findChild<QToolButton *>(u"CockpitMinifigPartAdd"_qs);
+        addBtn->click();
+        waitMs(30);
+        QCOMPARE(model->rowCount(), before + 1);
+
+        view->closeMinifigBreakdown();
+        view->toggleMinifigBreakdown(fig);
+        waitMs(30);
+        panel = view->minifigBreakdownPanel();
+        QVERIFY(panel);
+        const int beforePart = model->rowCount();
+        auto *partOut = panel->findChild<QToolButton *>(u"CockpitMinifigPartOutBtn"_qs);
+        partOut->click();
+        waitMs(40);
+        QCOMPARE(model->rowCount(), beforePart + expected);
+
+        view->setAutoPriceResolverForTesting([](const BrickLink::Item *, const BrickLink::Color *, BrickLink::Condition) {
+            return 1.25;
+        });
+        QCOMPARE(view->priceGuideValueFor(minifig, BrickLink::core()->color(0), BrickLink::Condition::Used), 1.25);
+        view->setAutoPriceResolverForTesting({});
+
+        view->closeMinifigBreakdown();
         mw->setSortingCockpitMode(false);
         while (model->rowCount() > 0)
             model->removeLot(model->lot(model->index(0, 0)));

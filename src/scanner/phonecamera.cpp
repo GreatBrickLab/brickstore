@@ -38,6 +38,8 @@
 
 #include "phonecamera.h"
 #include <QJsonDocument>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QJsonObject>
 
 #include "barcodedecoder.h"
@@ -426,6 +428,16 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
 .pill.pending{background:#0b5b75;border-color:#38bdf8;color:#fff;display:none}
 .pill.pending.show{display:inline-block}
 .spacer{flex:1}
+.pill.lock{display:none;background:#143627;border-color:#22c55e;color:#4ade80}
+.pill.lock.on{display:inline-block}
+#colorBar{display:none;align-items:center;gap:6px;margin:6px 10px 0;min-width:0}
+#colorBar.on{display:flex}
+#colorBar .clbl{flex:0 0 auto;font-size:10px;font-weight:800;color:#8b949e;letter-spacing:.04em}
+#colorPills{display:flex;gap:6px;flex:1;min-width:0}
+.cpill{flex:1 1 0;min-width:0;min-height:42px;border-radius:10px;border:1px solid #373e47;background:#161b22;color:#e6edf3;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:5px;padding:4px 4px;overflow:hidden}
+.cpill .cdot{width:16px;height:16px;border-radius:50%;border:1px solid rgba(255,255,255,.4);flex:0 0 auto}
+.cpill .cn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cpill.active{border-color:#22c55e;box-shadow:0 0 0 1px #22c55e inset;background:#11261b}
 #banner{margin:6px 10px 0;padding:8px 10px;border-radius:10px;background:#161b22;border:1px solid #30363d;font-size:13px;display:flex;align-items:center;gap:8px;min-height:38px}
 #banner .dot{width:14px;height:14px;border-radius:4px;border:1px solid rgba(255,255,255,.35);flex:0 0 auto;background:#475569}
 #banner .txt{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
@@ -463,11 +475,13 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
   <div class="top">
     <span class="pill drawer" id="drawerPill">Drawer: —</span>
     <span class="pill pending" id="pendingPill">0 queued</span>
+    <span class="pill lock" id="lockBadge"></span>
     <span class="spacer"></span>
     <button class="zbtn" id="torchBtn" style="display:none">Torch</button>
     <button class="zbtn" id="bcBtn">Barcode: OFF</button>
   </div>
   <div id="banner"><span class="dot" id="bDot"></span><span class="txt" id="bTxt">Ready — tap shutter to scan</span></div>
+  <div id="colorBar"><span class="clbl">COLOR</span><div id="colorPills"></div></div>
   <div class="stage" id="stage">
     <video id="video" playsinline autoplay muted></video>
     <div id="flash"></div>
@@ -576,6 +590,7 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
     fetch("/s/" + T + endpoint, { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: blob })
       .then(function(r) { if (!r.ok) throw new Error("http"); return r.json(); })
       .then(function(j) {
+        renderColorSync(j);
         if (endpoint === "/drawer-scan" && j && !j.ok && j.error) {
           banner.className = "nomatch"; bTxt.textContent = j.error;
         }
@@ -622,6 +637,8 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
     fetch("/s/" + T + "/api/last-scan").then(function(r){ return r.json(); }).then(function(d){
       if (!d || !d.ok) return;
       if (d.activeDrawer) drawerPill.textContent = "Drawer: " + d.activeDrawer;
+      if (d.colorName && d.colorId !== undefined) activeColorId = d.colorId;
+      renderColorSync(d);
       if (d.seq && d.seq !== lastSeq) {
         lastSeq = d.seq;
         var st = d.status || "matched";
@@ -821,6 +838,46 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
   document.addEventListener("visibilitychange", function(){ if (!document.hidden) setTimeout(ensureCameraLive, 150); });
   window.addEventListener("focus", function(){ setTimeout(ensureCameraLive, 150); });
   window.addEventListener("pageshow", function(){ setTimeout(ensureCameraLive, 150); });
+
+  var colorBar = document.getElementById("colorBar"), colorPills = document.getElementById("colorPills"), lockBadge = document.getElementById("lockBadge");
+  var activeColorId = -1;
+  function renderColorSync(d) {
+    if (!d) return;
+    if (lockBadge) {
+      var lk = d.lockedColor;
+      if (lk && lk.shortName) { lockBadge.textContent = "\uD83D\uDD12 " + lk.shortName; lockBadge.classList.add("on"); }
+      else { lockBadge.textContent = ""; lockBadge.classList.remove("on"); }
+    }
+    if (!colorBar || !colorPills || !d.topColors) return;
+    var tops = d.topColors.slice(0, 4);
+    colorPills.innerHTML = "";
+    tops.forEach(function(c) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "cpill" + ((c.id === activeColorId) ? " active" : "");
+      var dot = document.createElement("span"); dot.className = "cdot"; dot.style.background = c.hex || "#475569";
+      var nm = document.createElement("span"); nm.className = "cn"; nm.textContent = c.shortName || c.name || "";
+      b.appendChild(dot); b.appendChild(nm);
+      b.addEventListener("click", function() { setPhoneColor(c.id); });
+      colorPills.appendChild(b);
+    });
+    colorBar.classList.toggle("on", tops.length > 0);
+  }
+  function setPhoneColor(id) {
+    fetch("/s/" + T + "/api/action", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "set_color", colorId: id })
+    }).then(function(r){ if (!r.ok) throw new Error("http"); return r.json(); }).then(function(j){
+      if (!j || !j.ok) throw new Error("bad");
+      activeColorId = j.colorId;
+      if (j.colorHex) bDot.style.background = j.colorHex;
+      if (j.bannerText) { banner.className = "matched"; bTxt.textContent = j.bannerText; }
+      renderColorSync(j);
+      if (navigator.vibrate) navigator.vibrate(20);
+    }).catch(function(){
+      banner.className = "nomatch"; bTxt.textContent = "Color not applied - retry";
+    });
+  }
   startCamera();
   setInterval(pollLastScan, 450);
 })();
@@ -865,6 +922,7 @@ public:
     QString activeDrawer;
     QJsonObject lastScan;
     qint64 lastScanSeq = 0;
+    QJsonObject colorSync;
 
     PhoneCameraServer *q;
     QHttpServer *http = nullptr;
@@ -887,6 +945,9 @@ QHttpServerResponse PhoneCameraServerPrivate::handlePage(const QString &requestT
     emit q->clientConnected();
     return QHttpServerResponse("text/html; charset=utf-8", pageHtml(this->token));
 }
+
+static QHttpServerResponse jsonObject(const QJsonObject &obj);
+static void mergeColorSync(QJsonObject &obj, const QJsonObject &sync);
 
 QHttpServerResponse PhoneCameraServerPrivate::handleUpload(const QString &requestToken,
                                                            const QHttpServerRequest &request)
@@ -916,7 +977,9 @@ QHttpServerResponse PhoneCameraServerPrivate::handleUpload(const QString &reques
     QMetaObject::invokeMethod(q, [server = q, img = image]() {
         emit server->imageReceived(img);
     }, Qt::QueuedConnection);
-    return QHttpServerResponse("application/json", QByteArray("{\"ok\": true}"));
+    QJsonObject obj { { u"ok"_qs, true } };
+    mergeColorSync(obj, colorSync);
+    return jsonObject(obj);
 }
 
 static QString cleanDrawerCode(QString code)
@@ -937,11 +1000,25 @@ static QHttpServerResponse jsonObject(const QJsonObject &obj)
     return QHttpServerResponse("application/json", QJsonDocument(obj).toJson(QJsonDocument::Compact));
 }
 
+
+static void mergeColorSync(QJsonObject &obj, const QJsonObject &sync)
+{
+    obj.insert(u"topColors"_qs, sync.value(u"topColors"_qs).toArray());
+    if (sync.contains(u"lockedColor"_qs))
+        obj.insert(u"lockedColor"_qs, sync.value(u"lockedColor"_qs));
+    else
+        obj.insert(u"lockedColor"_qs, QJsonValue::Null);
+    if (sync.contains(u"colorId"_qs))
+        obj.insert(u"colorId"_qs, sync.value(u"colorId"_qs));
+}
+
 QHttpServerResponse PhoneCameraServerPrivate::handleStatus(const QString &requestToken)
 {
     if (!tokenOk(requestToken))
         return jsonError(QHttpServerResponder::StatusCode::Forbidden, "invalid session");
-    return jsonObject({ { u"ok"_qs, true }, { u"drawer"_qs, activeDrawer } });
+    QJsonObject obj { { u"ok"_qs, true }, { u"drawer"_qs, activeDrawer } };
+    mergeColorSync(obj, colorSync);
+    return jsonObject(obj);
 }
 
 QHttpServerResponse PhoneCameraServerPrivate::handleLastScan(const QString &requestToken)
@@ -952,6 +1029,7 @@ QHttpServerResponse PhoneCameraServerPrivate::handleLastScan(const QString &requ
     obj.insert(u"ok"_qs, true);
     obj.insert(u"seq"_qs, lastScanSeq);
     obj.insert(u"activeDrawer"_qs, activeDrawer);
+    mergeColorSync(obj, colorSync);
     return jsonObject(obj);
 }
 
@@ -964,16 +1042,37 @@ QHttpServerResponse PhoneCameraServerPrivate::handleAction(const QString &reques
         return jsonError(QHttpServerResponder::StatusCode::PayloadTooLarge, "too large");
     const QJsonDocument doc = QJsonDocument::fromJson(request.body());
     const QString act = doc.object().value(u"action"_qs).toString().trimmed();
-    if (act != u"plus1"_qs && act != u"undo"_qs && act != u"nextDrawer"_qs)
+    const int colorId = doc.object().value(u"colorId"_qs).toInt(-1);
+    if (act != u"plus1"_qs && act != u"undo"_qs && act != u"nextDrawer"_qs && act != u"set_color"_qs)
         return jsonError(QHttpServerResponder::StatusCode::BadRequest, "invalid action");
+    if ((act == u"set_color"_qs) && (colorId < 0))
+        return jsonError(QHttpServerResponder::StatusCode::BadRequest, "missing colorId");
     if (q->thread() == QThread::currentThread()) {
-        emit q->actionRequested(act);
+        emit q->actionRequested(act, colorId);
     } else {
-        QMetaObject::invokeMethod(q, [server = q, act]() {
-            emit server->actionRequested(act);
+        QMetaObject::invokeMethod(q, [server = q, act, colorId]() {
+            emit server->actionRequested(act, colorId);
         }, Qt::BlockingQueuedConnection);
     }
-    return jsonObject({ { u"ok"_qs, true }, { u"action"_qs, act }, { u"activeDrawer"_qs, activeDrawer } });
+    QJsonObject obj { { u"ok"_qs, true }, { u"action"_qs, act }, { u"activeDrawer"_qs, activeDrawer } };
+    mergeColorSync(obj, colorSync);
+    if (act == u"set_color"_qs) {
+        obj.insert(u"colorId"_qs, colorSync.value(u"colorId"_qs).toInt(colorId));
+        obj.insert(u"colorName"_qs, colorSync.value(u"colorName"_qs));
+        obj.insert(u"colorHex"_qs, colorSync.value(u"colorHex"_qs));
+        obj.insert(u"bannerText"_qs, colorSync.value(u"bannerText"_qs));
+        const QJsonValue locked = colorSync.value(u"lockedColor"_qs);
+        if (locked.isObject()) {
+            obj.insert(u"lockedColorId"_qs, locked.toObject().value(u"id"_qs));
+            obj.insert(u"lockedColorName"_qs, locked.toObject().value(u"name"_qs));
+        } else {
+            obj.insert(u"lockedColorId"_qs, QJsonValue::Null);
+            obj.insert(u"lockedColorName"_qs, QJsonValue::Null);
+        }
+        if (colorSync.contains(u"ok"_qs))
+            obj.insert(u"ok"_qs, colorSync.value(u"ok"_qs));
+    }
+    return jsonObject(obj);
 }
 
 QHttpServerResponse PhoneCameraServerPrivate::handleSetDrawer(const QString &requestToken,
@@ -1197,6 +1296,16 @@ void PhoneCameraServer::setActiveDrawer(const QString &drawer)
         return;
     d->activeDrawer = trimmed;
     emit activeDrawerChanged(d->activeDrawer);
+}
+
+void PhoneCameraServer::setColorSync(const QJsonObject &sync)
+{
+    d->colorSync = sync;
+}
+
+QJsonObject PhoneCameraServer::colorSync() const
+{
+    return d->colorSync;
 }
 
 void PhoneCameraServer::setLastScanFeedback(const QJsonObject &feedback)

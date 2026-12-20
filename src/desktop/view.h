@@ -143,8 +143,46 @@ public:
     using AutoPriceResolver = std::function<double(const BrickLink::Item *, const BrickLink::Color *, BrickLink::Condition)>;
     void setAutoPriceResolverForTesting(AutoPriceResolver resolver) { m_autoPriceResolverForTesting = std::move(resolver); }
 
+    // v2.5 Smart Colors
+    static const BrickLink::Color *resolveColorShorthand(const QString &text);
+    static QString colorShortName(const BrickLink::Color *color);
+    static QColor samplePhotoPatchColor(const QImage &photo);
+    static double labDeltaE(const QColor &a, const QColor &b);
+    static QVector<const BrickLink::Color *> photoMatchTopColors(const BrickLink::Item *item,
+                                                                const QImage &photo, int count = 3);
+    struct LookAlikePair {
+        const BrickLink::Color *older = nullptr;
+        const BrickLink::Color *newer = nullptr;
+        int olderSets = 0;
+        int newerSets = 0;
+    };
+    static QVector<LookAlikePair> lookAlikePairsForItem(const BrickLink::Item *item);
+    QImage photoPatchForLot(const BrickLink::Lot *lot) const;
+
+    void setColorLock(bool locked, const BrickLink::Color *color = nullptr);
+    bool isColorLockEnabled() const { return m_colorLockEnabled && m_lockedColor; }
+    const BrickLink::Color *lockedColor() const { return m_lockedColor; }
+    void noteRecentColor(const BrickLink::Color *color);
+    static QVector<uint> recentColorIds();
+    void requestColorSearch();
+    BrickLink::Lot *lastPhoneScanLot() const { return m_lastPhoneScanLot; }
+    void setLastPhoneScanLot(BrickLink::Lot *lot) { m_lastPhoneScanLot = lot; }
+    bool applyColorToLot(BrickLink::Lot *lot, const BrickLink::Color *color);
+
+    // v2.5 locally observed (unrecorded) part-color discoveries
+    static void noteObservedColor(const BrickLink::Item *item, const BrickLink::Color *color);
+    static bool isObservedColor(const BrickLink::Item *item, const BrickLink::Color *color);
+    static QVector<const BrickLink::Color *> observedColorsForItem(const BrickLink::Item *item);
+    static int colorSetCount(const BrickLink::Item *item, const BrickLink::Color *color);
+
     void toggleMinifigBreakdown(BrickLink::Lot *lot);
     void closeMinifigBreakdown();
+    // v2.5 interactive minifig breakdown
+    BrickLink::Lot *addMinifigComponent(BrickLink::Lot *fig, const BrickLink::Item *item,
+                                       const BrickLink::Color *color, int quantity);
+    int partOutMinifig(BrickLink::Lot *fig, bool removeFig);
+    double priceGuideValueFor(const BrickLink::Item *item, const BrickLink::Color *color,
+                              BrickLink::Condition condition);
     const BrickLink::Lot *expandedMinifigLot() const { return m_expandedMinifigLot; }
     QWidget *minifigBreakdownPanel() const { return m_minifigBreakdownPanel; }
 
@@ -222,6 +260,9 @@ signals:
     void cockpitZoomChanged(double factor);
     void cockpitTextSizeChanged(int pt);
     void autoPriceChanged(bool enabled);
+    void colorLockChanged(bool locked, const BrickLink::Color *color);
+    void colorSearchRequested();
+    void recentColorsChanged();
     void minifigBreakdownChanged(const BrickLink::Lot *lot);
     void lotScanMetaRestored(const BrickLink::Lot *lot);
 
@@ -289,6 +330,12 @@ private:
     double               m_cockpitZoomFactor = 1.0;
     int                  m_cockpitTextSizePt = 10;
     bool                 m_autoPriceEnabled = true;
+    bool                 m_colorLockEnabled = false;
+    bool                 m_applyingColorLock = false;
+    bool                 m_addingMinifigParts = false;
+    const BrickLink::Color *m_lockedColor = nullptr;
+    BrickLink::Lot *     m_lastPhoneScanLot = nullptr;
+    void applyColorLockToLot(BrickLink::Lot *lot);
     bool                 m_applyingAutoPrice = false;
     QSet<const BrickLink::Lot *> m_manualPriceLots;
     QHash<const BrickLink::Lot *, double> m_lastAutoPrices;
@@ -347,6 +394,12 @@ public:
     void setTarget(View *view, BrickLink::Lot *lot);
     void setCloseOnPick(bool closeOnPick);
     void handleTypeToFilter(const QString &text);
+    void focusColorSearch();
+    bool applyPhotoMatchIndex(int index);
+    void refreshSmartSections();
+
+protected:
+    void keyPressEvent(QKeyEvent *event) override;
 
 signals:
     void colorPicked(const BrickLink::Color *color);

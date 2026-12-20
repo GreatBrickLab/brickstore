@@ -52,6 +52,10 @@ public:
     void setLastScanFeedback(const QJsonObject &feedback);
     QJsonObject lastScanFeedback() const;
 
+    // v2.5 color sync shared by /upload, /status, /api/last-scan and set_color.
+    void setColorSync(const QJsonObject &sync);
+    QJsonObject colorSync() const;
+
 signals:
     void imageReceived(const QImage &image);
     void clientConnected();
@@ -59,7 +63,7 @@ signals:
     // decides whether to accept it (after the verify prompt) and calls setActiveDrawer().
     void drawerCodeReceived(const QString &code);
     void activeDrawerChanged(const QString &drawer);
-    void actionRequested(const QString &action);
+    void actionRequested(const QString &action, int colorId = -1);
 
 private:
     std::unique_ptr<PhoneCameraServerPrivate> d;

@@ -1819,6 +1819,32 @@ void MainWindow::connectView(View *view)
             m_colorPickerViewConns.append(connect(m_activeView, &View::lotScanMetaChanged, this, [syncColorsDock](const BrickLink::Lot *) {
                 syncColorsDock();
             }));
+            m_colorPickerViewConns.append(connect(m_activeView, &View::recentColorsChanged, this, [this]() {
+                if (m_colorPickerWidget)
+                    m_colorPickerWidget->refreshSmartSections();
+            }));
+            m_colorPickerViewConns.append(connect(m_activeView, &View::colorLockChanged, this, [this](bool, const BrickLink::Color *) {
+                if (m_colorPickerWidget)
+                    m_colorPickerWidget->refreshSmartSections();
+            }));
+            m_colorPickerViewConns.append(connect(m_activeView, &View::colorSearchRequested, this, [this]() {
+                if (!m_sortingCockpitMode || !m_colorPickerWidget)
+                    return;
+                if (m_dockColors && m_dockColors->isVisible()) {
+                    m_dockColors->raise();
+                    m_colorPickerWidget->focusColorSearch();
+                    return;
+                }
+                if (!m_activeView || !m_activeView->tableView())
+                    return;
+                const QModelIndex idx = m_activeView->tableView()->currentIndex();
+                if (idx.isValid())
+                    m_activeView->showQuickColorPopup(idx);
+                if (auto *popup = m_activeView->findChild<QWidget *>(u"CockpitColorWheelPopup"_qs)) {
+                    if (auto *picker = popup->findChild<CockpitColorPickerWidget *>())
+                        picker->focusColorSearch();
+                }
+            }));
             if (m_activeView->tableView() && m_activeView->tableView()->selectionModel()) {
                 m_colorPickerViewConns.append(connect(m_activeView->tableView()->selectionModel(),
                     &QItemSelectionModel::selectionChanged, this, [syncColorsDock]() { syncColorsDock(); }));

@@ -132,6 +132,7 @@ private slots:
 private:
     void languageChange();
     void populateColorsForItem(const BrickLink::Item *item);
+    void publishPhoneColorSync(bool ok = true, const QString &bannerText = QString());
     void updateAddEnabled();
     void showStatus(const QString &text, int durationMs = 3500);
 #if defined(BS_HAS_PHONE_CAMERA)
@@ -143,6 +144,7 @@ private:
     QPointer<View> m_view;
     const BrickLink::Item *m_currentItem = nullptr;
     uint m_lastColorId = 11; // Black default
+    bool m_quickAddShowAllColors = false;
 
     QLineEdit *m_drawerEdit = nullptr;
     QToolButton *m_newDrawerButton = nullptr;

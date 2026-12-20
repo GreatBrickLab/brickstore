@@ -8,6 +8,8 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QCompleter>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -46,6 +48,7 @@ namespace {
 
 constexpr int ItemFullIdRole = Qt::UserRole + 1;
 constexpr int ColorIdRole = Qt::UserRole + 1;
+constexpr int ColorActionRole = Qt::UserRole + 2;
 
 QIcon colorSwatchIcon(const BrickLink::Color *col)
 {
@@ -223,8 +226,30 @@ QuickAddBar::QuickAddBar(QWidget *parent)
             this, &QuickAddBar::onCompletionActivated);
     connect(m_addButton, &QPushButton::clicked, this, &QuickAddBar::onAddClicked);
 
+    connect(m_colorCombo, &QComboBox::activated, this, [this](int idx) {
+        const QString action = m_colorCombo->itemData(idx, ColorActionRole).toString();
+        if (action == u"showAll"_qs || action == u"showKnown"_qs) {
+            const uint keep = m_lastColorId;
+            m_quickAddShowAllColors = (action == u"showAll"_qs);
+            populateColorsForItem(m_currentItem);
+            const int keepIdx = m_colorCombo->findData(keep, ColorIdRole);
+            if (keepIdx >= 0)
+                m_colorCombo->setCurrentIndex(keepIdx);
+            m_colorCombo->showPopup();
+            return;
+        }
+        const QVariant v = m_colorCombo->itemData(idx, ColorIdRole);
+        if (v.isValid() && m_currentItem && (m_compactCockpitMode || (m_view && m_view->isCockpitMode()))) {
+            if (const auto *col = BrickLink::core()->color(v.toUInt())) {
+                if (View::colorSetCount(m_currentItem, col) == 0)
+                    View::noteObservedColor(m_currentItem, col);
+            }
+        }
+    });
     connect(m_colorCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (idx >= 0) {
+            if (!m_colorCombo->itemData(idx, ColorActionRole).toString().isEmpty())
+                return;
             const QVariant v = m_colorCombo->itemData(idx, ColorIdRole);
             if (v.isValid())
                 m_lastColorId = v.toUInt();
@@ -362,6 +387,7 @@ void QuickAddBar::selectItem(const BrickLink::Item *item)
         m_searchEdit->clear();
     m_updatingSearchText = false;
 
+    m_quickAddShowAllColors = false;
     populateColorsForItem(item);
     updateAddEnabled();
 }
@@ -520,6 +546,7 @@ void QuickAddBar::languageChange()
 void QuickAddBar::populateColorsForItem(const BrickLink::Item *item)
 {
     const uint preferredColorId = m_lastColorId;
+    const bool cockpit = m_compactCockpitMode || (m_view && m_view->isCockpitMode());
 
     m_colorCombo->blockSignals(true);
     m_colorCombo->clear();
@@ -543,49 +570,166 @@ void QuickAddBar::populateColorsForItem(const BrickLink::Item *item)
 
     m_colorCombo->setEnabled(true);
 
-    QVector<const BrickLink::Color *> known;
-    if (item) {
-        known = item->knownColors();
-        std::sort(known.begin(), known.end(), [](const BrickLink::Color *a, const BrickLink::Color *b) {
+    auto setCount = [](const BrickLink::Item *it, const BrickLink::Color *c) {
+        return View::colorSetCount(it, c);
+    };
+    auto setsLabel = [](int cnt) -> QString {
+        if (cnt == 1)
+            return QStringLiteral("1 set");
+        return QString::number(cnt) + QStringLiteral(" sets"); // fixed below
+    };
+
+    if (!cockpit || !item) {
+        QVector<const BrickLink::Color *> known;
+        if (item) {
+            known = item->knownColors();
+            std::sort(known.begin(), known.end(), [](const BrickLink::Color *a, const BrickLink::Color *b) {
+                return a->name().compare(b->name(), Qt::CaseInsensitive) < 0;
+            });
+        }
+
+        QVector<const BrickLink::Color *> others;
+        const auto &allColors = BrickLink::core()->colors();
+        others.reserve(static_cast<qsizetype>(allColors.size()));
+        for (const auto &c : allColors) {
+            if (c.id() == 0)
+                continue;
+            if (!known.contains(&c))
+                others.append(&c);
+        }
+        std::sort(others.begin(), others.end(), [](const BrickLink::Color *a, const BrickLink::Color *b) {
             return a->name().compare(b->name(), Qt::CaseInsensitive) < 0;
         });
+
+        for (const auto *c : std::as_const(known)) {
+            const int row = m_colorCombo->count();
+            m_colorCombo->addItem(colorSwatchIcon(c), c->name());
+            m_colorCombo->setItemData(row, c->id(), ColorIdRole);
+        }
+        if (!known.isEmpty() && !others.isEmpty())
+            m_colorCombo->insertSeparator(m_colorCombo->count());
+        for (const auto *c : std::as_const(others)) {
+            const int row = m_colorCombo->count();
+            m_colorCombo->addItem(colorSwatchIcon(c), c->name());
+            m_colorCombo->setItemData(row, c->id(), ColorIdRole);
+        }
+
+        int targetIdx = m_colorCombo->findData(preferredColorId, ColorIdRole);
+        if (targetIdx < 0 && item && item->defaultColor())
+            targetIdx = m_colorCombo->findData(item->defaultColor()->id(), ColorIdRole);
+        if (targetIdx < 0 && m_colorCombo->count() > 0)
+            targetIdx = 0;
+        if (targetIdx >= 0)
+            m_colorCombo->setCurrentIndex(targetIdx);
+        m_colorCombo->blockSignals(false);
+        return;
     }
 
-    QVector<const BrickLink::Color *> others;
-    const auto &allColors = BrickLink::core()->colors();
-    others.reserve(static_cast<qsizetype>(allColors.size()));
-    for (const auto &c : allColors) {
-        if (c.id() == 0)
+    // Cockpit: known (>0 sets) plus locally observed custom colors, most common first.
+    struct Row { const BrickLink::Color *col; int sets; bool custom; };
+    QVector<Row> knownRows;
+    const auto appears = item->appearsIn();
+    for (auto it = appears.cbegin(); it != appears.cend(); ++it) {
+        if (!it.key() || it.key()->id() == 0)
             continue;
-        if (!known.contains(&c))
-            others.append(&c);
+        const int cnt = static_cast<int>(it.value().size());
+        if (cnt > 0)
+            knownRows.append(Row { it.key(), cnt, false });
     }
-    std::sort(others.begin(), others.end(), [](const BrickLink::Color *a, const BrickLink::Color *b) {
-        return a->name().compare(b->name(), Qt::CaseInsensitive) < 0;
+    for (const auto *obs : View::observedColorsForItem(item)) {
+        bool present = false;
+        for (const auto &r : knownRows) {
+            if (r.col == obs) { present = true; break; }
+        }
+        if (!present)
+            knownRows.append(Row { obs, setCount(item, obs), true });
+    }
+    std::sort(knownRows.begin(), knownRows.end(), [](const Row &a, const Row &b) {
+        if (a.sets != b.sets)
+            return a.sets > b.sets;
+        return a.col->name().compare(b.col->name(), Qt::CaseInsensitive) < 0;
     });
 
-    for (const auto *c : std::as_const(known)) {
+    auto addColorRow = [&](const BrickLink::Color *c, int sets, bool custom) {
         const int row = m_colorCombo->count();
-        m_colorCombo->addItem(colorSwatchIcon(c), c->name());
+        QString label = c->name();
+        if (sets > 0)
+            label += u" ("_qs + setsLabel(sets) + u")"_qs;
+        else if (custom)
+            label += u" (★ Custom)"_qs;
+        else
+            label += u" (unrecorded)"_qs;
+        m_colorCombo->addItem(colorSwatchIcon(c), label);
         m_colorCombo->setItemData(row, c->id(), ColorIdRole);
-    }
-    if (!known.isEmpty() && !others.isEmpty())
+    };
+
+    if (m_quickAddShowAllColors) {
+        const int knownRow = m_colorCombo->count();
+        m_colorCombo->addItem(tr("Show known colors only"));
+        m_colorCombo->setItemData(knownRow, QStringLiteral("showKnown"), ColorActionRole);
         m_colorCombo->insertSeparator(m_colorCombo->count());
-    for (const auto *c : std::as_const(others)) {
-        const int row = m_colorCombo->count();
-        m_colorCombo->addItem(colorSwatchIcon(c), c->name());
-        m_colorCombo->setItemData(row, c->id(), ColorIdRole);
     }
 
-    int targetIdx = m_colorCombo->findData(preferredColorId, ColorIdRole);
-    if (targetIdx < 0 && item && item->defaultColor())
+    for (const auto &r : std::as_const(knownRows))
+        addColorRow(r.col, r.sets, r.custom);
+
+    if (m_quickAddShowAllColors) {
+        QVector<const BrickLink::Color *> others;
+        for (const auto &c : BrickLink::core()->colors()) {
+            if (c.id() == 0)
+                continue;
+            bool present = false;
+            for (const auto &r : knownRows) {
+                if (r.col == &c) { present = true; break; }
+            }
+            if (!present)
+                others.append(&c);
+        }
+        std::sort(others.begin(), others.end(), [](const BrickLink::Color *a, const BrickLink::Color *b) {
+            return a->name().compare(b->name(), Qt::CaseInsensitive) < 0;
+        });
+        if (!others.isEmpty())
+            m_colorCombo->insertSeparator(m_colorCombo->count());
+        for (const auto *c : std::as_const(others))
+            addColorRow(c, 0, false);
+    } else if (!knownRows.isEmpty()) {
+        m_colorCombo->insertSeparator(m_colorCombo->count());
+        const int allRow = m_colorCombo->count();
+        m_colorCombo->addItem(tr("Show all colors…"));
+        m_colorCombo->setItemData(allRow, QStringLiteral("showAll"), ColorActionRole);
+    } else {
+        // No known colors: show everything so the dropdown is never empty.
+        for (const auto &c : BrickLink::core()->colors()) {
+            if (c.id() == 0)
+                continue;
+            addColorRow(&c, 0, false);
+        }
+    }
+
+    int targetIdx = -1;
+    const BrickLink::Color *locked = (m_view && m_view->isColorLockEnabled()) ? m_view->lockedColor() : nullptr;
+    if (locked)
+        targetIdx = m_colorCombo->findData(locked->id(), ColorIdRole);
+    if (targetIdx < 0 && !knownRows.isEmpty())
+        targetIdx = m_colorCombo->findData(knownRows.constFirst().col->id(), ColorIdRole);
+    if (targetIdx < 0)
+        targetIdx = m_colorCombo->findData(preferredColorId, ColorIdRole);
+    if (targetIdx < 0 && item->defaultColor())
         targetIdx = m_colorCombo->findData(item->defaultColor()->id(), ColorIdRole);
-    if (targetIdx < 0 && m_colorCombo->count() > 0)
-        targetIdx = 0;
-
-    if (targetIdx >= 0)
+    if (targetIdx < 0) {
+        for (int i = 0; i < m_colorCombo->count(); ++i) {
+            if (m_colorCombo->itemData(i, ColorIdRole).isValid()) {
+                targetIdx = i;
+                break;
+            }
+        }
+    }
+    if (targetIdx >= 0) {
         m_colorCombo->setCurrentIndex(targetIdx);
-
+        const QVariant v = m_colorCombo->itemData(targetIdx, ColorIdRole);
+        if (v.isValid())
+            m_lastColorId = v.toUInt();
+    }
     m_colorCombo->blockSignals(false);
 }
 
@@ -867,6 +1011,8 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
     if (m_autoAddOnScan && m_view && m_view->model()) {
         if (addCurrentItem()) {
             m_lastAutoAddedLot = m_view->lastAddedLot();
+            if (m_view)
+                m_view->setLastPhoneScanLot(m_lastAutoAddedLot);
             if (m_lastAutoAddedLot) {
                 QVector<View::LotScanCandidate> viewCands;
                 viewCands.reserve(m_lastCandidates.size());
@@ -901,6 +1047,7 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
                         { u"qty"_qs, m_lastAutoAddedLot->quantity() },
                         { u"activeDrawer"_qs, m_view->activeDrawer() },
                     });
+                    publishPhoneColorSync();
                 }
             }
             QString msg = (best.score > 0.0)
@@ -1030,10 +1177,32 @@ bool QuickAddBar::startPhoneCameraServer()
                 });
             }
         });
+        if (m_view) {
+            connect(m_view, &View::colorLockChanged, this, [this](bool, const BrickLink::Color *) {
+                publishPhoneColorSync();
+            });
+        }
         connect(m_phoneCamera, &Scanner::PhoneCameraServer::actionRequested, this,
-                [this](const QString &action) {
+                [this](const QString &action, int colorId) {
             if (!m_view)
                 return;
+            if (action == u"set_color"_qs) {
+                BrickLink::Lot *lot = nullptr;
+                if (hasAutoAddedLot())
+                    lot = m_lastAutoAddedLot;
+                else if (m_view->lastPhoneScanLot() && m_view->model()
+                         && m_view->model()->index(m_view->lastPhoneScanLot()).isValid())
+                    lot = m_view->lastPhoneScanLot();
+                const auto *col = (colorId >= 0) ? BrickLink::core()->color(uint(colorId)) : nullptr;
+                const bool applied = lot && col && m_view->applyColorToLot(lot, col);
+                QString banner;
+                if (applied && col)
+                    banner = tr("Color set: %1").arg(col->name());
+                else
+                    banner = tr("No scanned part to recolor");
+                publishPhoneColorSync(applied, banner);
+                return;
+            }
             if (action == u"plus1"_qs) {
                 m_view->stepSelectedLotQuantity(1);
             } else if (action == u"undo"_qs) {
@@ -1226,3 +1395,58 @@ QString QuickAddBar::verifyDrawerCode(const QString &proposed, const QString &ti
         return QString();
     return edit->text().trimmed();
 }
+
+void QuickAddBar::publishPhoneColorSync(bool ok, const QString &bannerText)
+{
+#if defined(BS_HAS_PHONE_CAMERA)
+    if (!m_phoneCamera)
+        return;
+    QJsonObject sync;
+    sync.insert(u"ok"_qs, ok);
+    BrickLink::Lot *lot = nullptr;
+    if (hasAutoAddedLot())
+        lot = m_lastAutoAddedLot;
+    else if (m_view && m_view->lastPhoneScanLot() && m_view->model()
+             && m_view->model()->index(m_view->lastPhoneScanLot()).isValid())
+        lot = m_view->lastPhoneScanLot();
+
+    QJsonArray tops;
+    if (lot && lot->item()) {
+        const QImage photo = m_view ? m_view->photoPatchForLot(lot) : QImage();
+        const auto colors = View::photoMatchTopColors(lot->item(), photo, 4);
+        for (const auto *c : colors) {
+            if (!c)
+                continue;
+            tops.append(QJsonObject {
+                { u"id"_qs, int(c->id()) },
+                { u"name"_qs, c->name() },
+                { u"shortName"_qs, View::colorShortName(c) },
+                { u"hex"_qs, c->color().name() },
+            });
+        }
+        if (lot->color() && lot->color()->id() != 0) {
+            sync.insert(u"colorId"_qs, int(lot->color()->id()));
+            sync.insert(u"colorName"_qs, lot->color()->name());
+            sync.insert(u"colorHex"_qs, lot->color()->color().name());
+        }
+    }
+    sync.insert(u"topColors"_qs, tops);
+    if (m_view && m_view->isColorLockEnabled() && m_view->lockedColor()) {
+        const auto *lc = m_view->lockedColor();
+        sync.insert(u"lockedColor"_qs, QJsonObject {
+            { u"id"_qs, int(lc->id()) },
+            { u"shortName"_qs, View::colorShortName(lc) },
+            { u"name"_qs, lc->name() },
+        });
+    } else {
+        sync.insert(u"lockedColor"_qs, QJsonValue::Null);
+    }
+    if (!bannerText.isEmpty())
+        sync.insert(u"bannerText"_qs, bannerText);
+    m_phoneCamera->setColorSync(sync);
+#else
+    Q_UNUSED(ok)
+    Q_UNUSED(bannerText)
+#endif
+}
+

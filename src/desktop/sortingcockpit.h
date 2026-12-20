@@ -190,6 +190,7 @@ public:
     BrickLink::Condition stickyCondition() const { return m_stickyCondition; }
     void setStickyCondition(BrickLink::Condition cond);
     void showFlashBadge(const QString &text);
+    void refreshColorLockBar();
 
     QLabel *drawerChipLabel() const { return m_drawerChip; }
     QToolButton *conditionButton() const { return m_condBtn; }
@@ -222,6 +223,11 @@ private:
     QSlider *m_textSizeSlider = nullptr;
     QLabel *m_textSizeValueLabel = nullptr;
     QLabel *m_flashBadge = nullptr;
+    QFrame *m_colorLockBar = nullptr;
+    QLabel *m_colorLockLabel = nullptr;
+    QToolButton *m_colorLockUnlock = nullptr;
+    QToolButton *m_colorLockDismiss = nullptr;
+    bool m_colorLockDismissed = false;
     QTimer *m_flashBadgeTimer = nullptr;
 };
 
