@@ -3328,6 +3328,17 @@ private slots:
         QVERIFY(view->minifigBreakdownPanel() == nullptr);
         QCOMPARE(model->rowCount(), rowsBefore);
 
+        // Re-open minifig breakdown and verify soft-deleting the minifig row auto-closes it cleanly
+        view->toggleMinifigBreakdown(mfLot);
+        waitMs(40);
+        QVERIFY(view->expandedMinifigLot() == mfLot);
+        QVERIFY(view->softDeleteLot(mfLot));
+        waitMs(40);
+        QVERIFY(view->expandedMinifigLot() == nullptr);
+        QVERIFY(view->minifigBreakdownPanel() == nullptr);
+        QVERIFY(view->restoreSoftDeletedLot(mfLot));
+        waitMs(30);
+
         // 3. Variant popout scroll-wheel stepping (grid steps variants; zoom slider scrolls slider only!)
         view->setLotScanCandidates(unpriced, { { p3001, red, 0.90 }, { p3003, red, 0.70 }, { p3004, red, 0.50 } }, QImage());
         const QModelIndex picIdx = model->index(unpriced, DocumentModel::Picture);

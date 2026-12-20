@@ -363,19 +363,7 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
     case DocumentModel::Description:
         if (cockpitMode && !isPrinting && lot->item()
             && lot->item()->itemTypeId() == 'M' && lot->item()->hasInventory()) {
-            const bool expanded = option.widget
-                && (option.widget->property("cockpitExpandedMinifigLot").value<quintptr>()
-                    == reinterpret_cast<quintptr>(lot));
-            tag.text = expanded ? u"−"_qs : u"+"_qs;
-            tag.bold = true;
-            const bool isDark = option.palette.color(QPalette::Window).lightness() < 128;
-            if (expanded) {
-                tag.foreground = QColor(u"#ffffff"_qs);
-                tag.background = QColor(u"#2563eb"_qs);
-            } else {
-                tag.foreground = isDark ? QColor(u"#79c0ff"_qs) : QColor(u"#1d4ed8"_qs);
-                tag.background = isDark ? QColor(u"#1f334d"_qs) : QColor(u"#dbeafe"_qs);
-            }
+            // Drawn as a dedicated right-aligned pill below so Description text elides cleanly before it
             break;
         }
         if (lot->item() && lot->item()->hasInventory()) {
@@ -558,6 +546,38 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
         DocumentModel::DateLastSold,
         DocumentModel::AlternateIds,
     };
+
+    const bool drawCockpitMinifigPill = cockpitMode && !isPrinting
+        && (idx.column() == DocumentModel::Description)
+        && lot->item() && (lot->item()->itemTypeId() == 'M') && lot->item()->hasInventory();
+    if (drawCockpitMinifigPill) {
+        const bool expanded = option.widget
+            && (option.widget->property("cockpitExpandedMinifigLot").value<quintptr>()
+                == reinterpret_cast<quintptr>(lot));
+        const bool isDark = option.palette.color(QPalette::Window).lightness() < 128;
+        const int pillW = 22;
+        const int pillH = std::clamp(h - 8, 18, 22);
+        const QRect pillRect(option.rect.right() - pillW - 5,
+                             option.rect.center().y() - pillH / 2,
+                             pillW, pillH);
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, true);
+        if (expanded) {
+            p->setBrush(QColor(u"#2563eb"_qs));
+            p->setPen(QPen(QColor(u"#60a5fa"_qs), 1.0));
+        } else {
+            p->setBrush(isDark ? QColor(u"#1f334d"_qs) : QColor(u"#dbeafe"_qs));
+            p->setPen(QPen(isDark ? QColor(u"#388bfd"_qs) : QColor(u"#93c5fd"_qs), 1.0));
+        }
+        p->drawRoundedRect(pillRect, 5, 5);
+        QFont pf = option.font;
+        pf.setBold(true);
+        p->setFont(pf);
+        p->setPen(expanded ? QColor(u"#ffffff"_qs) : (isDark ? QColor(u"#79c0ff"_qs) : QColor(u"#1d4ed8"_qs)));
+        p->drawText(pillRect, Qt::AlignCenter, expanded ? u"−"_qs : u"+"_qs);
+        p->restore();
+        w = std::max(0, w - (pillW + 10));
+    }
 
     if (!str.isEmpty()) {
         int rw = w - 2 * margin;

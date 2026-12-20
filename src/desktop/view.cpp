@@ -622,6 +622,8 @@ View::View(Document *document, QWidget *parent)
     });
     new EventFilter(m_table->viewport(), { QEvent::Wheel, QEvent::NativeGesture },
                     std::bind(&View::zoomFilter, this, _1, _2));
+    connect(m_table->verticalScrollBar(), &QScrollBar::valueChanged, this, [this]() { repositionMinifigBreakdownPanel(); });
+    connect(m_table->horizontalScrollBar(), &QScrollBar::valueChanged, this, [this]() { repositionMinifigBreakdownPanel(); });
 
     connect(m_model, &QAbstractItemModel::layoutAboutToBeChanged, this, [this]() { noteSelectionBeforeLayoutChange(); });
     auto scheduleRebuildGroups = [this]() {
@@ -1563,6 +1565,8 @@ bool View::softDeleteLot(BrickLink::Lot *lot)
 {
     if (!m_model || !lot || !m_model->index(lot).isValid())
         return false;
+    if (m_expandedMinifigLot == lot)
+        closeMinifigBreakdown();
     if (lot->status() == BrickLink::Status::Exclude)
         return false;
     BrickLink::Lot updated(*lot);
@@ -4666,7 +4670,10 @@ void View::repositionMinifigBreakdownPanel()
     const QRect cellVp = m_table->visualRect(idx);
     const QPoint topLeftInView = m_table->viewport()->mapTo(this, cellVp.bottomLeft());
     const int panelW = std::clamp(width() - 36, 360, 560);
-    const int panelH = std::min(340, std::max(180, height() / 2));
+    const int partCount = std::max(1, m_minifigBreakdownPanel->property("partCount").toInt());
+    const int idealH = 44 + partCount * 54 + 14;
+    const int maxH = std::min(380, std::max(180, height() - 40));
+    const int panelH = std::clamp(idealH, 110, maxH);
     int x = std::clamp(topLeftInView.x(), 12, std::max(12, width() - panelW - 12));
     int y = topLeftInView.y() + 2;
     if (y + panelH > height() - 12) {
@@ -4844,6 +4851,7 @@ void View::toggleMinifigBreakdown(BrickLink::Lot *lot)
     scroll->setWidget(listHost);
     root->addWidget(scroll, 1);
 
+    panel->setProperty("partCount", visibleCount);
     m_minifigBreakdownPanel = panel;
     repositionMinifigBreakdownPanel();
     panel->show();

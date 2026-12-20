@@ -801,7 +801,7 @@ void CockpitTopBar::applyTheme()
             border-color: #22c55e;
         }
     )").arg(p.surfaceBg, p.cardBg, p.cardHoverBg, p.border, p.textPrimary, p.textMuted,
-            p.navy, p.gold, p.goldSoftBg, p.navyHover, p.activeRowBg));
+            p.navy, p.gold));
 
     m_applyingTheme = false;
 }
@@ -1202,15 +1202,15 @@ void CockpitTableActionStrip::applyTheme()
             font-weight: 600;
         }
         QLabel#CockpitFlashBadge {
-            background: %12;
-            color: %13;
+            background: %10;
+            color: %11;
             border-radius: 8px;
             padding: 2px 9px;
             font-size: 11px;
             font-weight: 700;
         }
     )").arg(p.surfaceBg, p.cardBg, p.cardHoverBg, p.border, p.textPrimary, p.textMuted,
-            p.navy, p.gold, p.goldSoftBg, p.navyHover, p.activeRowBg, p.successBg, p.successFg));
+            p.navy, p.gold, p.goldSoftBg, p.successBg, p.successFg));
 
     m_applyingTheme = false;
 }

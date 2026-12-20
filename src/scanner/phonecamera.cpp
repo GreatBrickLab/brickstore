@@ -474,6 +474,7 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
     <div id="fallback" hidden>
       <div id="fbMsg">Tap Take Photo to scan a part.</div>
       <label class="sidebtn" for="fileInput">Take Photo</label>
+      <button class="zbtn" id="retryCamBtn" type="button" style="display:none">Retry Live Camera</button>
       <input id="fileInput" type="file" accept="image/*" capture="environment" style="display:none">
     </div>
   </div>
@@ -656,7 +657,8 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
     var code = (drawerInput.value || "").trim();
     closeDrawerModal();
     if (code) {
-      fetch("/s/" + T + "/set-drawer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ drawer: code }) });
+      drawerPill.textContent = "Drawer: " + code;
+      fetch("/s/" + T + "/set-drawer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ drawer: code }) }).catch(function(){});
     }
   }
   document.getElementById("manualDrawerBtn").addEventListener("click", function(){
@@ -721,7 +723,7 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
     fileInput.value = "";
   });
 
-  var camStarting = false;
+  var camStarting = false, camDenied = false, retryCamBtn = document.getElementById("retryCamBtn");
   function stopStream() {
     if (stream) {
       try { stream.getTracks().forEach(function(t){ t.stop(); }); } catch (e) {}
@@ -729,16 +731,22 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
     stream = null; track = null;
   }
   function startCamera() {
-    if (camStarting) return;
-    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) { fallback.hidden = false; return; }
+    if (camStarting || camDenied) return;
+    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
+      fallback.hidden = false;
+      fbMsg.textContent = "Live preview needs HTTPS — tap Take Photo or the gold shutter to scan.";
+      return;
+    }
     camStarting = true;
     stopStream();
     navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false })
       .then(function(s){
+        camDenied = false;
         stream = s; video.srcObject = s; track = s.getVideoTracks()[0] || null;
         fallback.hidden = true;
+        if (retryCamBtn) retryCamBtn.style.display = "none";
         if (track) {
-          track.onended = function(){ if (!document.hidden) setTimeout(ensureCameraLive, 150); };
+          track.onended = function(){ if (!document.hidden && !camDenied) setTimeout(ensureCameraLive, 150); };
           track.onunmute = function(){ video.play().catch(function(){}); };
           if (track.getCapabilities) {
             var cap = track.getCapabilities();
@@ -750,11 +758,27 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
         }
         return video.play();
       })
-      .catch(function(){ fallback.hidden = false; fbMsg.textContent = "Live camera unavailable. Tap Take Photo below."; })
+      .catch(function(err){
+        var name = err && err.name ? err.name : "";
+        if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "NotFoundError") {
+          camDenied = true;
+          fbMsg.textContent = (name === "NotFoundError")
+            ? "No live camera found — tap Take Photo below."
+            : "Camera permission denied — tap Take Photo below.";
+        } else {
+          fbMsg.textContent = "Live camera unavailable. Tap Take Photo below.";
+        }
+        fallback.hidden = false;
+        if (retryCamBtn && navigator.mediaDevices && navigator.mediaDevices.getUserMedia)
+          retryCamBtn.style.display = "inline-block";
+      })
       .then(function(){ camStarting = false; });
   }
+  if (retryCamBtn) {
+    retryCamBtn.addEventListener("click", function(){ camDenied = false; startCamera(); });
+  }
   function ensureCameraLive() {
-    if (document.hidden || !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return;
+    if (document.hidden || camDenied || !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return;
     if (!stream || !track || track.readyState !== "live") { startCamera(); return; }
     if (video.srcObject !== stream) video.srcObject = stream;
     if (video.paused || video.ended) { video.play().catch(function(){ startCamera(); }); }
