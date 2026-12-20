@@ -575,7 +575,7 @@ void MainWindow::createCentralWidget()
         if (m_quickAddBar)
             m_quickAddBar->promptNewDrawer();
     });
-    connect(m_tableActionStrip, &CockpitTableActionStrip::quickAddToggled, this, [this](bool expanded) {
+    connect(m_cockpitTopBar, &CockpitTopBar::quickAddToggled, this, [this](bool expanded) {
         setCockpitQuickAddExpanded(expanded);
     });
     auto *quickAddShortcut = new QShortcut(QKeySequence(u"Ctrl+K"_qs), centralContainer);
@@ -1436,8 +1436,8 @@ QDockWidget *MainWindow::cockpitDock(const QString &objectName) const
 void MainWindow::setCockpitQuickAddExpanded(bool expanded)
 {
     m_cockpitQuickAddExpanded = expanded;
-    if (m_tableActionStrip)
-        m_tableActionStrip->setQuickAddExpanded(expanded);
+    if (m_cockpitTopBar)
+        m_cockpitTopBar->setQuickAddExpanded(expanded);
     if (m_quickAddBar && m_sortingCockpitMode) {
         const bool hasDoc = (m_activeView != nullptr);
         m_quickAddBar->setVisible(hasDoc && expanded);
@@ -1576,7 +1576,6 @@ void MainWindow::setSortingCockpitMode(bool enabled)
             m_tableActionStrip->applyTheme();
             m_tableActionStrip->setVisible(true);
             m_tableActionStrip->refreshState();
-            m_tableActionStrip->refreshQuickColors();
         }
         if (m_drawerRail) {
             m_drawerRail->applyTheme();

@@ -842,6 +842,11 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
                 for (const auto &c : std::as_const(m_lastCandidates))
                     viewCands.append(View::LotScanCandidate { c.item, c.color, c.score });
                 m_view->setLotScanCandidates(m_lastAutoAddedLot, viewCands, m_lastScanPhoto);
+                const double secondScore = (m_lastCandidates.size() >= 2) ? m_lastCandidates.at(1).score : 0.0;
+                if (m_view->isCockpitMode()
+                    && m_view->shouldPlayVariantOrLowConfidenceCue(m_lastAutoAddedLot, best.score, secondScore)) {
+                    View::playFeedbackTone(View::FeedbackTone::VariantOrLowConfidence);
+                }
             }
             QString msg = (best.score > 0.0)
                     ? tr("Auto-added %1 (%2%)").arg(itemId).arg(pct)

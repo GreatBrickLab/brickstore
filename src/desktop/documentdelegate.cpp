@@ -162,8 +162,16 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
     const QFontMetrics &fm = option.fontMetrics;
     QPalette::ColorGroup cg = disabled ? QPalette::Disabled : (active ? QPalette::Active : QPalette::Inactive);
     QColor normalbg = Utility::premultiplyAlpha(option.palette.color(cg, (option.features & QStyleOptionViewItem::Alternate) ? QPalette::AlternateBase : QPalette::Base));
+    const bool cockpitMode = option.widget && option.widget->property("cockpitMode").toBool();
+    const bool cockpitExcluded = cockpitMode && (lot->status() == BrickLink::Status::Exclude);
+
     QColor bg = normalbg;
     QColor fg = option.palette.color(cg, QPalette::Text);
+    if (cockpitExcluded) {
+        const bool darkBg = bg.lightness() < 128;
+        bg = darkBg ? bg.darker(122) : bg.darker(106);
+        fg.setAlphaF(0.45f);
+    }
 
     if (selected) {
         bg = Utility::premultiplyAlpha(option.palette.color(QPalette::Active, QPalette::Highlight));
@@ -290,6 +298,35 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
         break;
     }
     case DocumentModel::Status: {
+        if (cockpitMode && !isPrinting) {
+            p->fillRect(option.rect, bg);
+            const bool isDark = option.palette.color(QPalette::Window).lightness() < 128;
+            p->setRenderHint(QPainter::Antialiasing, true);
+            if (cockpitExcluded) {
+                const QRect pill = option.rect.adjusted(4, std::max(3, (h - 22) / 2), -4, -std::max(3, (h - 22) / 2));
+                p->setBrush(isDark ? QColor(u"#2b2416"_qs) : QColor(u"#fef3c7"_qs));
+                p->setPen(QPen(QColor(u"#EEAC28"_qs), 1.2));
+                p->drawRoundedRect(pill, 6, 6);
+                QFont bf = option.font;
+                bf.setBold(true);
+                bf.setPointSizeF(std::max(8.0, option.font.pointSizeF() - 1.0));
+                p->setFont(bf);
+                p->setPen(isDark ? QColor(u"#EEAC28"_qs) : QColor(u"#92400e"_qs));
+                p->drawText(pill, Qt::AlignCenter, tr("Undo"));
+            } else {
+                const int sz = std::clamp(h - 8, 18, 24);
+                const QRect btn(option.rect.center().x() - sz / 2, option.rect.center().y() - sz / 2, sz, sz);
+                p->setBrush(isDark ? QColor(u"#262c34"_qs) : QColor(u"#f1f5f9"_qs));
+                p->setPen(QPen(isDark ? QColor(u"#3d444d"_qs) : QColor(u"#cbd5e1"_qs), 1.0));
+                p->drawRoundedRect(btn, 5, 5);
+                QFont xf = option.font;
+                xf.setBold(true);
+                p->setFont(xf);
+                p->setPen(isDark ? QColor(u"#8b949e"_qs) : QColor(u"#64748b"_qs));
+                p->drawText(btn, Qt::AlignCenter, u"✕"_qs);
+            }
+            return;
+        }
         int iconSize = std::min(fm.height() * 5 / 4, h * 3 / 4);
         QString key = u"dd_st_" + QString::number(quint32(lot->status())) + u"-"
                       + QString::number(iconSize);
@@ -507,6 +544,11 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
 
     if (!str.isEmpty()) {
         int rw = w - 2 * margin;
+        if (cockpitExcluded) {
+            QFont sf = p->font();
+            sf.setStrikeOut(true);
+            p->setFont(sf);
+        }
 
         if (!richTextColumns.contains(idx.column())) {
             p->drawText(x + margin, y, rw, h, int(align), str);
@@ -552,6 +594,13 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
             }
 
             if (tlp && tlp->lineCount()) {
+                if (cockpitExcluded) {
+                    const int cy = option.rect.center().y();
+                    p->save();
+                    p->setPen(QPen(fg, 1.0));
+                    p->drawLine(x + margin, cy, x + std::min(rw, int(tlp->maximumWidth())) + margin, cy);
+                    p->restore();
+                }
                 const auto lastLine = tlp->lineAt(tlp->lineCount() - 1);
                 int height = tlp->lineCount() * (fm.leading() + int(lastLine.height()));
 
@@ -673,6 +722,8 @@ bool DocumentDelegate::nonInlineEdit(QEvent *e, const QStyleOptionViewItem &opti
         break;
     }
     case DocumentModel::Status: {
+        if (option.widget && option.widget->property("cockpitMode").toBool())
+            return false;
         bool includeKey = (QKeySequence(key) == QKeySequence(tr("I", "set status to include")));
         bool excludeKey = (QKeySequence(key) == QKeySequence(tr("E", "set status to exclude")));
         bool extraKey = (QKeySequence(key) == QKeySequence(tr("X", "set status to extra")));

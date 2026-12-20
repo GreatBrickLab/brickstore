@@ -1,3 +1,4 @@
+#include <QPainter>
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -1439,17 +1440,16 @@ private slots:
             QTest::mouseClick(tv->viewport(), Qt::LeftButton, Qt::NoModifier, tv->visualRect(cidx).center());
         }
         waitMs(120);
-        QMenu *colorMenu = nullptr;
-        for (auto *m : QApplication::topLevelWidgets()) {
-            if (auto *menu = qobject_cast<QMenu *>(m); menu && menu->isVisible())
-                colorMenu = menu;
+        QFrame *colorPopup = nullptr;
+        for (auto *w : QApplication::topLevelWidgets()) {
+            if (auto *f = qobject_cast<QFrame *>(w); f && f->objectName() == u"CockpitColorWheelPopup"_qs && f->isVisible())
+                colorPopup = f;
         }
-        QVERIFY2(colorMenu != nullptr, "Color dropdown must open on a single click");
-        QVERIFY(!colorMenu->actions().isEmpty());
-        QVERIFY2(colorMenu->actions().constFirst()->text().contains(u"(Suggested)"_qs),
-                 qPrintable(colorMenu->actions().constFirst()->text()));
-        QVERIFY(colorMenu->actions().constFirst()->text().startsWith(red->name()));
-        colorMenu->close();
+        QVERIFY2(colorPopup != nullptr, "Dynamic Color Wheel popup must open on a single click");
+        auto *suggChip = colorPopup->findChild<QToolButton *>(u"CockpitColorSuggestedChip"_qs);
+        QVERIFY2(suggChip != nullptr, "Suggested color chip must be restored after Undo");
+        QVERIFY(suggChip->text().contains(red->name()));
+        colorPopup->close();
         waitMs(40);
 
         mw->setSortingCockpitMode(false);
@@ -1574,7 +1574,6 @@ private slots:
         mw->cockpitTopBar()->refreshSummary();
         if (auto *strip = mw->cockpitTableActionStrip()) {
             strip->refreshState();
-            strip->refreshQuickColors();
         }
         waitMs(400);
         QVERIFY(mw->grab().save(u"/home/box/sorting_cockpit_v6_dark.png"_qs));
@@ -2153,13 +2152,13 @@ private slots:
         model->addLots({ l1, l2 }, DocumentModel::AddLotMode::AddAsNew);
         waitMs(80);
 
-        // Remember Classic visibility of Status column (hidden in Cockpit, visible in Classic)
-        const bool classicStatusHidden = view->headerView()->isSectionHidden(DocumentModel::Status);
+        // Remember Classic visibility of Category column (hidden in Cockpit, restored in Classic)
+        const bool classicCatHidden = view->headerView()->isSectionHidden(DocumentModel::Category);
 
         mw->setSortingCockpitMode(true);
         waitMs(120);
 
-        // Built-in Sorting Cockpit column layout applied automatically
+        // Built-in Sorting Cockpit column layout applied automatically (includes Status for per-row X/Undo)
         const auto *hdr = view->headerView();
         QVERIFY(!hdr->isSectionHidden(DocumentModel::Picture));
         QVERIFY(!hdr->isSectionHidden(DocumentModel::PartNo));
@@ -2169,7 +2168,7 @@ private slots:
         QVERIFY(!hdr->isSectionHidden(DocumentModel::Quantity));
         QVERIFY(!hdr->isSectionHidden(DocumentModel::Remarks));
         QVERIFY(!hdr->isSectionHidden(DocumentModel::Price));
-        QVERIFY(hdr->isSectionHidden(DocumentModel::Status));
+        QVERIFY(!hdr->isSectionHidden(DocumentModel::Status));
         QVERIFY(hdr->isSectionHidden(DocumentModel::Category));
 
         // Cursor on table & viewport is normal ArrowCursor (never SizeAllCursor)
@@ -2189,7 +2188,7 @@ private slots:
         // Switching back to Classic View restores Classic column layout untouched
         mw->setSortingCockpitMode(false);
         waitMs(100);
-        QCOMPARE(view->headerView()->isSectionHidden(DocumentModel::Status), classicStatusHidden);
+        QCOMPARE(view->headerView()->isSectionHidden(DocumentModel::Category), classicCatHidden);
 
         while (model->rowCount() > 0)
             model->removeLot(model->lot(model->index(0, 0)));
@@ -2202,8 +2201,10 @@ private slots:
         auto *view = mw->activeView();
         auto *model = view->model();
         auto *qab = mw->quickAddBar();
+        auto *topBar = mw->cockpitTopBar();
         auto *strip = mw->cockpitTableActionStrip();
         auto *insp = mw->cockpitInspector();
+        QVERIFY(topBar != nullptr);
         QVERIFY(strip != nullptr);
 
         while (model->rowCount() > 0)
@@ -2220,14 +2221,20 @@ private slots:
         mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
         waitMs(120);
 
-        // Quick-Add bar is collapsed by default in Cockpit mode; + Add toggles it
+        // v2.1 Top Bar has + Add and Columns (without duplicate literal ▾)
+        QVERIFY(topBar->quickAddToggleButton() != nullptr);
+        QVERIFY(topBar->columnsButton() != nullptr);
+        QCOMPARE(topBar->columnsButton()->text(), u"Columns"_qs);
+        QVERIFY(!topBar->columnsButton()->text().contains(u"▾"_qs));
+
+        // Quick-Add bar is collapsed by default in Cockpit mode; + Add in Top Bar toggles it
         QVERIFY(!qab->isVisible());
         QVERIFY(!mw->isCockpitQuickAddExpanded());
-        strip->quickAddToggleButton()->click();
+        topBar->quickAddToggleButton()->click();
         waitMs(60);
         QVERIFY(mw->isCockpitQuickAddExpanded());
         QVERIFY(qab->isVisible());
-        strip->quickAddToggleButton()->click();
+        topBar->quickAddToggleButton()->click();
         waitMs(60);
         QVERIFY(!qab->isVisible());
 
@@ -2240,7 +2247,7 @@ private slots:
         waitMs(40);
         QCOMPARE(strip->conditionButton()->text(), u"Used"_qs);
 
-        // Add a lot & test 1-click Quick Color chips (6 chips)
+        // Add a lot & test Zoom & Text Size sliders + persistence
         auto *lot = new BrickLink::Lot(p3001, red);
         lot->setQuantity(2);
         lot->setRemarks(u"a0001-1a"_qs);
@@ -2250,33 +2257,24 @@ private slots:
         view->selectLot(lot);
         waitMs(120);
 
-        strip->refreshQuickColors();
-        const auto chips = strip->quickColorButtons();
-        QCOMPARE(chips.size(), 6);
-        // First chip is AI suggested (Red)
-        QCOMPARE(chips.constFirst()->property("colorId").toUInt(), red->id());
-        // Click Black chip -> 1-click color change!
-        QToolButton *blackChip = nullptr;
-        for (auto *b : chips) {
-            if (b->property("colorId").toUInt() == black->id())
-                blackChip = b;
-        }
-        QVERIFY(blackChip != nullptr);
-        blackChip->click();
-        waitMs(60);
-        QCOMPARE(lot->color(), black);
+        const int baseH = view->tableView()->verticalHeader()->defaultSectionSize();
+        strip->zoomSlider()->setValue(180);
+        waitMs(50);
+        QVERIFY(qAbs(view->cockpitZoomFactor() - 1.80) < 0.02);
+        QVERIFY(view->tableView()->verticalHeader()->defaultSectionSize() > baseH);
+        QVERIFY(qAbs(Config::inst()->value(u"MainWindow/SortingCockpit/ZoomFactor"_qs).toDouble() - 1.80) < 0.02);
 
-        // Large Thumbs toggle
-        const int compactH = view->tableView()->verticalHeader()->defaultSectionSize();
-        strip->largeThumbsButton()->click();
+        strip->textSizeSlider()->setValue(14);
+        waitMs(50);
+        QCOMPARE(view->cockpitTextSizePt(), 14);
+        QCOMPARE(view->tableView()->font().pointSize(), 14);
+        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/TextSizePt"_qs).toInt(), 14);
+        // Reset back to defaults
+        strip->zoomSlider()->setValue(100);
+        strip->textSizeSlider()->setValue(10);
         waitMs(40);
-        QVERIFY(view->isLargeThumbs());
-        QVERIFY(view->tableView()->verticalHeader()->defaultSectionSize() > compactH);
-        strip->largeThumbsButton()->click();
-        waitMs(40);
-        QVERIFY(!view->isLargeThumbs());
 
-        // Fast keyboard stepping: + bumps Qty, - decrements (min 1), Enter commits 3D preview, Delete deletes
+        // Fast keyboard stepping: + bumps Qty, - decrements (min 1), Enter commits 3D preview, Delete soft-deletes
         view->tableView()->setFocus();
         waitMs(40);
         QTest::keyClick(view->tableView(), Qt::Key_Plus);
@@ -2307,14 +2305,330 @@ private slots:
         QCOMPARE(lot->item(), p3003);
         QVERIFY(!insp->isPreviewingVariant());
 
-        // Delete Row in table action strip (undoable with Ctrl+Z)
-        strip->deleteRowButton()->click();
-        waitMs(80);
-        QCOMPARE(model->rowCount(), 0);
-        model->undoStack()->undo();
+        // Delete key soft-deletes row (Status::Exclude), Ctrl+Z undoes it
+        QTest::keyClick(view->tableView(), Qt::Key_Delete);
         waitMs(80);
         QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(lot->status(), BrickLink::Status::Exclude);
+        model->undoStack()->undo();
+        waitMs(80);
+        QCOMPARE(lot->status(), BrickLink::Status::Include);
 
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testV21PerRowSoftDeleteUndoAndAnalyticsExclusion()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *blue = BrickLink::core()->color(7);
+        QVERIFY(p3001 && p3003 && red && blue);
+
+        mw->setSortingCockpitMode(true);
+        waitMs(100);
+
+        auto *lotA = new BrickLink::Lot(p3001, red);
+        lotA->setQuantity(4);
+        lotA->setRemarks(u"a0001-1a"_qs);
+        auto *lotB = new BrickLink::Lot(p3003, blue);
+        lotB->setQuantity(3);
+        lotB->setRemarks(u"a0001-1a"_qs);
+        model->addLots({ lotA, lotB }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(60);
+
+        auto statsBefore = CockpitAnalytics::compute(model);
+        QCOMPARE(statsBefore.totalLots, 2);
+        QCOMPARE(statsBefore.totalPieces, 7);
+
+        // Soft-delete lotA -> Status::Exclude, remains visible in model, excluded from analytics & drawer counts
+        QVERIFY(view->toggleSoftDeleteLot(lotA));
+        QCOMPARE(lotA->status(), BrickLink::Status::Exclude);
+        QCOMPARE(model->rowCount(), 2);
+
+        auto statsExcluded = CockpitAnalytics::compute(model);
+        QCOMPARE(statsExcluded.totalLots, 1);
+        QCOMPARE(statsExcluded.totalPieces, 3);
+        QCOMPARE(statsExcluded.drawers.size(), 1);
+        QCOMPARE(statsExcluded.drawers.constFirst().pieces, 3);
+
+        // Scan/add another part in a different drawer and switch drawers
+        auto *lotC = new BrickLink::Lot(p3001, blue);
+        lotC->setQuantity(2);
+        lotC->setRemarks(u"b0002-2b"_qs);
+        model->addLots({ lotC }, DocumentModel::AddLotMode::AddAsNew);
+        view->setActiveDrawer(u"b0002-2b"_qs);
+        waitMs(60);
+
+        // Per-row Undo on lotA still restores lotA to Include immediately!
+        QVERIFY(view->toggleSoftDeleteLot(lotA));
+        QCOMPARE(lotA->status(), BrickLink::Status::Include);
+
+        auto statsRestored = CockpitAnalytics::compute(model);
+        QCOMPARE(statsRestored.totalLots, 3);
+        QCOMPARE(statsRestored.totalPieces, 9);
+
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testV21DynamicColorWheelRealCatalogCountsAndListToggle()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *blue = BrickLink::core()->color(7);
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3001 && blue && red);
+
+        // Verify real catalog set counts via BrickLink::Item::appearsIn()
+        const auto appears = p3001->appearsIn();
+        const int blueSets = static_cast<int>(appears.value(blue).size());
+        QVERIFY(blueSets > 0);
+
+        mw->setSortingCockpitMode(true);
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, u"wheel"_qs);
+        waitMs(100);
+
+        auto *lot = new BrickLink::Lot(p3001, blue);
+        lot->setQuantity(1);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        view->setLotScanCandidates(lot, { { p3001, red, 0.85 } }, QImage());
+        waitMs(80);
+
+        const QModelIndex colorIdx = model->index(0, DocumentModel::Color);
+        view->showQuickColorPopup(colorIdx);
+        waitMs(80);
+
+        auto *popup = view->findChild<QFrame *>(u"CockpitColorWheelPopup"_qs);
+        QVERIFY(popup != nullptr);
+        QVERIFY(popup->isVisible());
+        QVERIFY(popup->width() >= 380 && popup->width() <= 420);
+
+        // Suggested chip present
+        auto *suggChip = popup->findChild<QToolButton *>(u"CockpitColorSuggestedChip"_qs);
+        QVERIFY(suggChip != nullptr);
+        QVERIFY(suggChip->text().contains(red->name()));
+
+        // Swatches carry real per-color set counts and NO color names in button text
+        auto *blueSwatch = popup->findChild<QToolButton *>(u"CockpitColorSwatch_7"_qs);
+        QVERIFY(blueSwatch != nullptr);
+        QCOMPARE(blueSwatch->property("setCount").toInt(), blueSets);
+        QVERIFY(blueSwatch->text().isEmpty());
+
+        // Hover readout bar exists and displays current color name + set count
+        auto *readout = popup->findChild<QLabel *>(u"CockpitColorHoverReadout"_qs);
+        QVERIFY(readout != nullptr);
+        QVERIFY(readout->text().contains(blue->name()));
+        QVERIFY(readout->text().contains(QString::number(blueSets)));
+
+        // Wheel | List toggle persists in Config
+        auto *listBtn = popup->findChild<QToolButton *>(u"CockpitColorListBtn"_qs);
+        auto *wheelBtn = popup->findChild<QToolButton *>(u"CockpitColorWheelBtn"_qs);
+        QVERIFY(listBtn && wheelBtn);
+        listBtn->click();
+        waitMs(40);
+        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs).toString(), u"list"_qs);
+        wheelBtn->click();
+        waitMs(40);
+        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs).toString(), u"wheel"_qs);
+
+        // 1-click Suggested chip picks Red undoably and closes popout
+        QVERIFY(popup->isVisible());
+        QVERIFY(suggChip->isEnabled());
+        suggChip->click();
+        waitMs(60);
+        QCOMPARE(lot->color(), red);
+        model->undoStack()->undo();
+        waitMs(40);
+        QCOMPARE(lot->color(), blue);
+
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testV21DoubleBeepAudioCueForVariantsOrLowConfidence()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3001 && p3003 && red);
+
+        // O(1) lookup for a part with no built-in BrickLink mold variants (alternateItemsForLot <= 1)
+        const BrickLink::Item *cleanPart = nullptr;
+        for (const char *pid : { "3005", "3020", "3021", "3022", "3023", "3024", "3004", "3002", "2456", "3010" }) {
+            if (const auto *it = findPart(pid)) {
+                BrickLink::Lot probe(it, red);
+                if (view->alternateItemsForLot(&probe).size() <= 1) {
+                    cleanPart = it;
+                    break;
+                }
+            }
+        }
+        QVERIFY(cleanPart != nullptr);
+        auto *lot = new BrickLink::Lot(cleanPart, red);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+
+        // Single high-confidence candidate with no mold variants -> NO double-beep
+        view->setLotScanCandidates(lot, { { cleanPart, red, 0.92 } }, QImage());
+        QVERIFY(!view->shouldPlayVariantOrLowConfidenceCue(lot, 0.92, 0.0));
+
+        // Low confidence (< 0.70) -> YES double-beep
+        QVERIFY(view->shouldPlayVariantOrLowConfidenceCue(lot, 0.62, 0.0));
+
+        // Close top-2 scores (gap <= 0.10) -> YES double-beep
+        QVERIFY(view->shouldPlayVariantOrLowConfidenceCue(lot, 0.84, 0.78));
+
+        // Multiple mold variants (alternateItemsForLot > 1) -> YES double-beep even with high top score
+        view->setLotScanCandidates(lot, { { p3001, red, 0.95 }, { p3003, red, 0.40 } }, QImage());
+        QVERIFY(view->shouldPlayVariantOrLowConfidenceCue(lot, 0.95, 0.40));
+
+        // Mute-safe playback counter verification
+        const bool wasMuted = View::isAudioMuted();
+        View::setAudioMuted(false);
+        View::resetFeedbackToneCounts();
+        View::playFeedbackTone(View::FeedbackTone::VariantOrLowConfidence);
+        QCOMPARE(View::feedbackToneCount(View::FeedbackTone::VariantOrLowConfidence), 1);
+
+        View::setAudioMuted(true);
+        View::playFeedbackTone(View::FeedbackTone::VariantOrLowConfidence);
+        QCOMPARE(View::feedbackToneCount(View::FeedbackTone::VariantOrLowConfidence), 1); // muted: no beep
+        View::setAudioMuted(wasMuted);
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testCaptureV21DarkModeScreenshots()
+    {
+        if (!qEnvironmentVariableIsSet("BS_CAPTURE_V21_SCREENSHOTS"))
+            return;
+
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *strip = mw->cockpitTableActionStrip();
+
+        // Dark palette matching Windows/macOS dark mode
+        QPalette dark;
+        dark.setColor(QPalette::Window, QColor(u"#161b22"_qs));
+        dark.setColor(QPalette::WindowText, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::Base, QColor(u"#0d1117"_qs));
+        dark.setColor(QPalette::AlternateBase, QColor(u"#161b22"_qs));
+        dark.setColor(QPalette::ToolTipBase, QColor(u"#22272e"_qs));
+        dark.setColor(QPalette::ToolTipText, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::Text, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::Button, QColor(u"#21262d"_qs));
+        dark.setColor(QPalette::ButtonText, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::BrightText, QColor(u"#ffffff"_qs));
+        dark.setColor(QPalette::Highlight, QColor(u"#0b5b75"_qs));
+        dark.setColor(QPalette::HighlightedText, QColor(u"#ffffff"_qs));
+        QApplication::setPalette(dark);
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *p3004 = findPart("3004");
+        const auto *p3020 = findPart("3020");
+        const auto *p3023 = findPart("3023");
+        const auto *blue = BrickLink::core()->color(7);
+        const auto *medAzure = BrickLink::core()->color(156);
+        const auto *dkTurq = BrickLink::core()->color(39);
+        const auto *red = BrickLink::core()->color(5);
+        const auto *yellow = BrickLink::core()->color(3);
+        const auto *lbg = BrickLink::core()->color(86);
+
+        mw->setSortingCockpitMode(true);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        mw->resize(1520, 920);
+        mw->show();
+        waitMs(150);
+
+        auto addRow = [&](const BrickLink::Item *it, const BrickLink::Color *c, int qty, const QString &dr, double price) {
+            auto *l = new BrickLink::Lot(it, c);
+            l->setQuantity(qty);
+            l->setRemarks(dr);
+            l->setPrice(price);
+            l->setCondition(BrickLink::Condition::Used);
+            model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+            return l;
+        };
+
+        auto *r1 = addRow(p3001, medAzure ? medAzure : blue, 4, u"a0001-1a"_qs, 0.14);
+        auto *r2 = addRow(p3003, red, 2, u"a0001-1a"_qs, 0.09);
+        auto *r3 = addRow(p3004, yellow, 6, u"a0001-1a"_qs, 0.06);
+        auto *r4 = addRow(p3020, lbg ? lbg : blue, 3, u"a0001-1b"_qs, 0.08);
+        auto *r5 = addRow(p3023, dkTurq ? dkTurq : blue, 5, u"a0001-1b"_qs, 0.05);
+        Q_UNUSED(r3); Q_UNUSED(r4); Q_UNUSED(r5);
+
+        view->setActiveDrawer(u"a0001-1a"_qs);
+        view->setLotScanCandidates(r1, { { p3001, dkTurq ? dkTurq : blue, 0.91 }, { p3003, blue, 0.45 } }, QImage());
+        // Soft-delete row 2 so Screenshot 1 clearly shows a dimmed row with its gold Undo pill alongside active rows with X!
+        view->softDeleteLot(r2);
+        view->selectLot(r1);
+        if (strip && strip->zoomSlider() && strip->textSizeSlider()) {
+            strip->zoomSlider()->setValue(115);
+            strip->textSizeSlider()->setValue(10);
+        }
+        waitMs(650);
+
+        // Screenshot 1: Sorting Cockpit v2.1 Dark Mode
+        mw->grab().save(u"/home/box/sorting_cockpit_v2_1_dark.png"_qs);
+
+        // Screenshot 2: Dynamic Color Wheel open over row 1's Color cell
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, u"wheel"_qs);
+        const QModelIndex colorIdx = model->index(r1, DocumentModel::Color);
+        view->showQuickColorPopup(colorIdx);
+        waitMs(200);
+        if (auto *popup = view->findChild<QFrame *>(u"CockpitColorWheelPopup"_qs)) {
+            // Composite the popup onto MainWindow's grab so Qt::Popup renders cleanly in Xvfb
+            QPixmap base = mw->grab();
+            QPixmap popPix = popup->grab();
+            QPainter p(&base);
+            const QPoint rel = mw->mapFromGlobal(popup->pos());
+            p.drawPixmap(rel, popPix);
+            p.end();
+            base.save(u"/home/box/sorting_cockpit_v2_1_colorwheel.png"_qs);
+            popup->close();
+        }
+        waitMs(80);
+        if (strip && strip->zoomSlider() && strip->textSizeSlider()) {
+            strip->zoomSlider()->setValue(100);
+            strip->textSizeSlider()->setValue(10);
+        }
         mw->setSortingCockpitMode(false);
         while (model->rowCount() > 0)
             model->removeLot(model->lot(model->index(0, 0)));

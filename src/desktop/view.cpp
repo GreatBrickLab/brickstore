@@ -14,6 +14,9 @@
 #include <QClipboard>
 #include <QCursor>
 #include <QTableView>
+#include <QStackedWidget>
+#include <QListWidget>
+#include <QLineEdit>
 #include <QScrollArea>
 #include <QSizeGrip>
 #include <QSlider>
@@ -275,7 +278,7 @@ void TableView::keyPressEvent(QKeyEvent *e)
                 return;
             }
         } else if (key == Qt::Key_Delete) {
-            if (m_view->deleteSelectedLotsUndoable()) {
+            if (m_view->softDeleteSelectedLots()) {
                 e->accept();
                 return;
             }
@@ -633,6 +636,10 @@ View::View(Document *document, QWidget *parent)
             showQuickColorPopup(idx);
         else if (idx.column() == DocumentModel::Picture)
             showAlternatePartPopup(idx);
+        else if (idx.column() == DocumentModel::Status) {
+            if (auto *lot = m_model->lot(idx))
+                toggleSoftDeleteLot(lot);
+        }
     });
     connect(m_model, &QAbstractItemModel::rowsInserted, this, scheduleRebuildGroups);
     connect(m_model, &QAbstractItemModel::rowsRemoved, this, scheduleRebuildGroups);
@@ -1188,9 +1195,15 @@ void View::setCockpitMode(bool enabled)
     if (m_cockpitMode == enabled)
         return;
     m_cockpitMode = enabled;
+    if (m_table)
+        m_table->setProperty("cockpitMode", enabled);
 
     if (m_header && m_document) {
         if (enabled) {
+            if (m_table && !m_hasSavedClassicFont) {
+                m_savedClassicTableFont = m_table->font();
+                m_hasSavedClassicFont = true;
+            }
             m_savedClassicColumnState = m_document->saveColumnsState();
             const QString customLayoutId = Config::inst()->value(u"MainWindow/SortingCockpit/ColumnLayoutId"_qs).toString();
             if (!customLayoutId.isEmpty() && (customLayoutId != u"@@sorting-cockpit"_qs)) {
@@ -1198,9 +1211,13 @@ void View::setCockpitMode(bool enabled)
             } else {
                 applySortingCockpitColumnLayout();
             }
-            const bool savedLarge = Config::inst()->value(u"MainWindow/SortingCockpit/LargeThumbs"_qs, false).toBool();
-            setLargeThumbs(savedLarge);
+            const double savedZoom = Config::inst()->value(u"MainWindow/SortingCockpit/ZoomFactor"_qs, 1.0).toDouble();
+            const int savedTextPt = Config::inst()->value(u"MainWindow/SortingCockpit/TextSizePt"_qs, 10).toInt();
+            setCockpitTextSizePt(savedTextPt);
+            setCockpitZoomFactor(savedZoom);
         } else {
+            if (m_table && m_hasSavedClassicFont)
+                m_table->setFont(m_savedClassicTableFont);
             setLargeThumbs(false);
             if (!m_savedClassicColumnState.isEmpty()) {
                 try {
@@ -1382,10 +1399,132 @@ void View::setAudioMuted(bool muted)
     Config::inst()->setValue(u"MainWindow/SortingCockpit/AudioMuted"_qs, muted);
 }
 
+static int s_feedbackToneCounts[4] = { 0, 0, 0, 0 };
+
+int View::feedbackToneCount(FeedbackTone tone)
+{
+    const int idx = static_cast<int>(tone);
+    return (idx >= 0 && idx < 4) ? s_feedbackToneCounts[idx] : 0;
+}
+
+void View::resetFeedbackToneCounts()
+{
+    for (int &c : s_feedbackToneCounts)
+        c = 0;
+}
+
+bool View::shouldPlayVariantOrLowConfidenceCue(const BrickLink::Lot *lot,
+                                               double topScore,
+                                               double secondScore) const
+{
+    if (topScore < 0.70)
+        return true;
+    if (secondScore > 0.0 && (topScore - secondScore) <= 0.10)
+        return true;
+    if (lot && alternateItemsForLot(lot).size() > 1)
+        return true;
+    return false;
+}
+
+void View::setCockpitZoomFactor(double factor)
+{
+    factor = std::clamp(factor, 0.75, 2.20);
+    m_cockpitZoomFactor = factor;
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/ZoomFactor"_qs, factor);
+    m_rowHeightFactor = factor;
+    if (m_table) {
+        const int baseH = std::max(28, QFontMetrics(m_table->font()).height() + 14);
+        const int rowH = std::clamp(int(std::lround(baseH * factor)), 24, 120);
+        m_table->verticalHeader()->setDefaultSectionSize(rowH);
+        const int picW = std::clamp(int(std::lround(60.0 * factor)), 46, 136);
+        m_table->setColumnWidth(DocumentModel::Picture, picW);
+        m_table->viewport()->update();
+    }
+    emit cockpitZoomChanged(factor);
+}
+
+void View::setCockpitTextSizePt(int pt)
+{
+    pt = std::clamp(pt, 8, 16);
+    m_cockpitTextSizePt = pt;
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/TextSizePt"_qs, pt);
+    if (m_table) {
+        QFont f = m_table->font();
+        f.setPointSize(pt);
+        m_table->setFont(f);
+        const int baseH = std::max(28, QFontMetrics(f).height() + 14);
+        const int rowH = std::clamp(int(std::lround(baseH * m_cockpitZoomFactor)), 24, 120);
+        m_table->verticalHeader()->setDefaultSectionSize(rowH);
+        m_table->viewport()->update();
+    }
+    emit cockpitTextSizeChanged(pt);
+}
+
+bool View::softDeleteLot(BrickLink::Lot *lot)
+{
+    if (!m_model || !lot || !m_model->index(lot).isValid())
+        return false;
+    if (lot->status() == BrickLink::Status::Exclude)
+        return false;
+    BrickLink::Lot updated(*lot);
+    updated.setStatus(BrickLink::Status::Exclude);
+    m_model->changeLot(lot, updated);
+    if (m_table)
+        m_table->viewport()->update();
+    return true;
+}
+
+bool View::restoreSoftDeletedLot(BrickLink::Lot *lot)
+{
+    if (!m_model || !lot || !m_model->index(lot).isValid())
+        return false;
+    if (lot->status() != BrickLink::Status::Exclude)
+        return false;
+    BrickLink::Lot updated(*lot);
+    updated.setStatus(BrickLink::Status::Include);
+    m_model->changeLot(lot, updated);
+    if (m_table)
+        m_table->viewport()->update();
+    return true;
+}
+
+bool View::toggleSoftDeleteLot(BrickLink::Lot *lot)
+{
+    if (!lot)
+        return false;
+    return (lot->status() == BrickLink::Status::Exclude)
+        ? restoreSoftDeletedLot(lot)
+        : softDeleteLot(lot);
+}
+
+bool View::softDeleteSelectedLots()
+{
+    if (!m_model || !m_document)
+        return false;
+    const auto sel = selectedLots();
+    if (sel.isEmpty())
+        return false;
+    int changed = 0;
+    for (BrickLink::Lot *lot : sel) {
+        if (lot && lot->status() != BrickLink::Status::Exclude) {
+            BrickLink::Lot updated(*lot);
+            updated.setStatus(BrickLink::Status::Exclude);
+            m_model->changeLot(lot, updated);
+            ++changed;
+        }
+    }
+    if (changed > 0 && m_table)
+        m_table->viewport()->update();
+    return changed > 0;
+}
+
 void View::playFeedbackTone(FeedbackTone tone)
 {
     if (isAudioMuted())
         return;
+    const int toneIdx = static_cast<int>(tone);
+    if (toneIdx >= 0 && toneIdx < 4)
+        ++s_feedbackToneCounts[toneIdx];
     if (qEnvironmentVariableIsSet("BS_DISABLE_AUDIO")
         || QCoreApplication::applicationName().contains(u"tst_"_qs)
         || QGuiApplication::platformName() == u"offscreen"_qs) {
@@ -1415,6 +1554,10 @@ void View::playFeedbackTone(FeedbackTone tone)
         }
         return out;
     };
+    auto silence = [&](int ms) -> QByteArray {
+        const int samples = (fmt.sampleRate() * ms) / 1000;
+        return QByteArray(samples * int(sizeof(qint16)), char(0));
+    };
 
     QByteArray pcm;
     switch (tone) {
@@ -1426,6 +1569,9 @@ void View::playFeedbackTone(FeedbackTone tone)
         break;
     case FeedbackTone::DrawerSwitched:
         pcm = synth(520.0, 55, 0.12);
+        break;
+    case FeedbackTone::VariantOrLowConfidence:
+        pcm = synth(1046.5, 60, 0.16) + silence(65) + synth(1046.5, 60, 0.16);
         break;
     }
 
@@ -1511,6 +1657,535 @@ void View::applyCockpitTableStyle()
     }
 }
 
+namespace {
+
+enum class ColorTintFamily : int {
+    Blues = 0,
+    Teals,
+    Greens,
+    Limes,
+    Yellows,
+    Oranges,
+    Reds,
+    Purples,
+    Browns,
+    Tans,
+    Neutrals,
+    Count
+};
+
+struct TintFamilyMeta {
+    ColorTintFamily family;
+    const char *label;
+    const char *dotHex;
+};
+
+static const TintFamilyMeta kTintFamilies[] = {
+    { ColorTintFamily::Blues,    "Blues",    "#2B7DE9" },
+    { ColorTintFamily::Teals,    "Teals",    "#00A3A6" },
+    { ColorTintFamily::Greens,   "Greens",   "#2E7D32" },
+    { ColorTintFamily::Limes,    "Limes",    "#A5D610" },
+    { ColorTintFamily::Yellows,  "Yellows",  "#F4C430" },
+    { ColorTintFamily::Oranges,  "Oranges",  "#F57C00" },
+    { ColorTintFamily::Reds,     "Reds",     "#D32F2F" },
+    { ColorTintFamily::Purples,  "Purples",  "#8E24AA" },
+    { ColorTintFamily::Browns,   "Browns",   "#6D4C41" },
+    { ColorTintFamily::Tans,     "Tans",     "#D7B889" },
+    { ColorTintFamily::Neutrals, "Neutrals", "#94A3B8" },
+};
+
+static ColorTintFamily classifyColorFamily(const BrickLink::Color *col)
+{
+    if (!col)
+        return ColorTintFamily::Neutrals;
+    const QString name = col->name().toLower();
+    const QColor c = col->color();
+    int h = 0, sat = 0, l = 0;
+    c.getHsl(&h, &sat, &l);
+
+    if (col->isTransparent() && (sat < 35 || name.contains(u"clear"_qs) || name.contains(u"black"_qs)))
+        return ColorTintFamily::Neutrals;
+    if (sat < 26 || l < 24 || l > 240
+        || name.contains(u"gray"_qs) || name.contains(u"grey"_qs)
+        || name.contains(u"white"_qs) || name.contains(u"black"_qs)
+        || name.contains(u"silver"_qs) || name.contains(u"chrome"_qs))
+        return ColorTintFamily::Neutrals;
+
+    if (name.contains(u"tan"_qs) || name.contains(u"nougat"_qs) || name.contains(u"flesh"_qs)
+        || (name.contains(u"sand"_qs) && (h >= 20 && h <= 55)))
+        return ColorTintFamily::Tans;
+    if (name.contains(u"brown"_qs) || name.contains(u"sienna"_qs) || name.contains(u"umber"_qs))
+        return ColorTintFamily::Browns;
+    if (name.contains(u"turquoise"_qs) || name.contains(u"teal"_qs) || name.contains(u"aqua"_qs)
+        || (h >= 165 && h < 196))
+        return ColorTintFamily::Teals;
+    if (name.contains(u"lime"_qs) || name.contains(u"yellowish green"_qs) || name.contains(u"olive"_qs)
+        || (h >= 66 && h < 105))
+        return ColorTintFamily::Limes;
+
+    if (h >= 196 && h < 258)
+        return ColorTintFamily::Blues;
+    if (h >= 105 && h < 165)
+        return ColorTintFamily::Greens;
+    if (h >= 44 && h < 66)
+        return ColorTintFamily::Yellows;
+    if (h >= 18 && h < 44) {
+        if (l < 95)
+            return ColorTintFamily::Browns;
+        if (sat < 120 && l > 155)
+            return ColorTintFamily::Tans;
+        return ColorTintFamily::Oranges;
+    }
+    if (h >= 258 && h < 342)
+        return ColorTintFamily::Purples;
+    return ColorTintFamily::Reds;
+}
+
+class CockpitColorSwatchButton : public QToolButton
+{
+public:
+    CockpitColorSwatchButton(const BrickLink::Color *col, int setCount, bool isCurrent, QWidget *parent = nullptr)
+        : QToolButton(parent)
+        , m_color(col)
+        , m_setCount(setCount)
+        , m_isCurrent(isCurrent)
+    {
+        setObjectName(u"CockpitColorSwatch_"_qs + QString::number(col ? col->id() : 0));
+        setProperty("colorId", col ? col->id() : 0);
+        setProperty("setCount", setCount);
+        setCursor(Qt::PointingHandCursor);
+        setFixedSize(46, 36);
+        setAutoRaise(true);
+        setToolTip(QString()); // Hover readout bar handles display; keep swatches clean
+    }
+
+    const BrickLink::Color *brickColor() const { return m_color; }
+    int setCount() const { return m_setCount; }
+
+    std::function<void(const BrickLink::Color *, int)> onHover;
+
+protected:
+    void enterEvent(QEnterEvent *e) override
+    {
+        if (onHover && m_color)
+            onHover(m_color, m_setCount);
+        QToolButton::enterEvent(e);
+    }
+
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF r = QRectF(rect()).adjusted(2.0, 2.0, -2.0, -2.0);
+        QColor fill = m_color ? m_color->color() : QColor(u"#475569"_qs);
+        if (m_setCount == 0)
+            fill.setAlphaF(0.38f);
+
+        p.setBrush(fill);
+        if (m_isCurrent) {
+            p.setPen(QPen(QColor(u"#EEAC28"_qs), 2.2));
+        } else if (m_setCount == 0) {
+            QPen dashed(QColor(u"#6e7681"_qs), 1.1, Qt::DashLine);
+            p.setPen(dashed);
+        } else if (underMouse()) {
+            p.setPen(QPen(QColor(u"#ffffff"_qs), 1.8));
+        } else {
+            p.setPen(QPen(QColor(255, 255, 255, 45), 1.0));
+        }
+        p.drawRoundedRect(r, 7.0, 7.0);
+
+        // Per-part set count ONLY (no color name on swatches)
+        const double luma = 0.299 * fill.red() + 0.587 * fill.green() + 0.114 * fill.blue();
+        QColor txt = (m_setCount == 0)
+            ? QColor(u"#94a3b8"_qs)
+            : ((luma > 148.0) ? QColor(u"#0f172a"_qs) : QColor(u"#f8fafc"_qs));
+        QFont f = font();
+        f.setBold(true);
+        f.setPointSize(9);
+        p.setFont(f);
+        p.setPen(txt);
+        p.drawText(r, Qt::AlignCenter, QString::number(m_setCount));
+
+        // Gold rarity dot for rare colors (1..5 sets)
+        if (m_setCount >= 1 && m_setCount <= 5) {
+            p.setPen(QPen(QColor(u"#111827"_qs), 1.0));
+            p.setBrush(QColor(u"#EEAC28"_qs));
+            p.drawEllipse(QPointF(r.right() - 6.0, r.top() + 6.0), 3.4, 3.4);
+        }
+    }
+
+private:
+    const BrickLink::Color *m_color = nullptr;
+    int m_setCount = 0;
+    bool m_isCurrent = false;
+};
+
+class CockpitColorWheelPopup : public QFrame
+{
+public:
+    CockpitColorWheelPopup(View *view, BrickLink::Lot *lot, QWidget *parent = nullptr)
+        : QFrame(parent, Qt::Popup | Qt::FramelessWindowHint)
+        , m_view(view)
+        , m_lot(lot)
+    {
+        setObjectName(u"CockpitColorWheelPopup"_qs);
+        setAttribute(Qt::WA_DeleteOnClose);
+        setFixedWidth(408);
+
+        const BrickLink::Item *item = lot ? lot->item() : nullptr;
+        if (item) {
+            const auto appears = item->appearsIn();
+            for (auto it = appears.cbegin(); it != appears.cend(); ++it) {
+                if (it.key() && it.key()->id() != 0)
+                    m_setCounts.insert(it.key(), static_cast<int>(it.value().size()));
+            }
+            m_knownColors = item->knownColors();
+        }
+        for (const BrickLink::Color &col : BrickLink::core()->colors()) {
+            if (col.id() != 0)
+                m_allColors.append(&col);
+        }
+
+        m_suggested = view ? view->suggestedColorForLot(lot) : nullptr;
+        m_showAll = m_knownColors.isEmpty();
+
+        const BrickLink::Color *focusCol = (lot && lot->color() && lot->color()->id() != 0)
+            ? lot->color()
+            : m_suggested;
+        m_activeFamily = focusCol ? classifyColorFamily(focusCol) : ColorTintFamily::Blues;
+
+        setStyleSheet(
+            u"QFrame#CockpitColorWheelPopup { background: #1c2128; color: #e6edf3; border: 1px solid #373e47; border-radius: 10px; } "
+            "QToolButton { background: #262c34; color: #c9d1d9; border: 1px solid #373e47; border-radius: 6px; padding: 3px 6px; font-size: 11px; font-weight: 600; } "
+            "QToolButton:hover { background: #2f3640; color: #ffffff; } "
+            "QToolButton:checked { background: #0b5b75; color: #ffffff; border-color: #1f8fb3; } "
+            "QLineEdit { background: #161b22; color: #e6edf3; border: 1px solid #373e47; border-radius: 6px; padding: 4px 8px; font-size: 12px; } "
+            "QListWidget { background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; } "
+            "QListWidget::item { padding: 4px 6px; border-radius: 4px; } "
+            "QListWidget::item:selected, QListWidget::item:hover { background: #0b5b75; color: #ffffff; }"_qs);
+
+        auto *root = new QVBoxLayout(this);
+        root->setContentsMargins(10, 10, 10, 10);
+        root->setSpacing(8);
+
+        // Top bar: optional Suggested chip + Known/All toggle + Wheel | List toggle
+        auto *topBar = new QHBoxLayout();
+        topBar->setContentsMargins(0, 0, 0, 0);
+        topBar->setSpacing(6);
+
+        if (m_suggested && m_suggested->id() != 0) {
+            auto *suggBtn = new QToolButton(this);
+            suggBtn->setObjectName(u"CockpitColorSuggestedChip"_qs);
+            suggBtn->setText(u"★ "_qs + m_suggested->name());
+            suggBtn->setStyleSheet(
+                u"QToolButton { background: #2b2416; color: #EEAC28; border: 1px solid #EEAC28; border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 700; } "
+                "QToolButton:hover { background: #3b301c; }"_qs);
+            connect(suggBtn, &QToolButton::clicked, this, [this]() { pickColor(m_suggested); });
+            topBar->addWidget(suggBtn);
+        }
+
+        topBar->addStretch(1);
+
+        m_knownAllBtn = new QToolButton(this);
+        m_knownAllBtn->setObjectName(u"CockpitColorKnownAllBtn"_qs);
+        m_knownAllBtn->setCheckable(true);
+        m_knownAllBtn->setChecked(m_showAll);
+        m_knownAllBtn->setText(m_showAll ? tr("All") : tr("Known"));
+        connect(m_knownAllBtn, &QToolButton::toggled, this, [this](bool all) {
+            m_showAll = all;
+            m_knownAllBtn->setText(all ? tr("All") : tr("Known"));
+            rebuildWheelSwatches();
+            rebuildList();
+        });
+        topBar->addWidget(m_knownAllBtn);
+
+        m_wheelModeBtn = new QToolButton(this);
+        m_wheelModeBtn->setObjectName(u"CockpitColorWheelBtn"_qs);
+        m_wheelModeBtn->setText(tr("Wheel"));
+        m_wheelModeBtn->setCheckable(true);
+
+        m_listModeBtn = new QToolButton(this);
+        m_listModeBtn->setObjectName(u"CockpitColorListBtn"_qs);
+        m_listModeBtn->setText(tr("List"));
+        m_listModeBtn->setCheckable(true);
+
+        connect(m_wheelModeBtn, &QToolButton::clicked, this, [this]() { setMode(false); });
+        connect(m_listModeBtn, &QToolButton::clicked, this, [this]() { setMode(true); });
+        topBar->addWidget(m_wheelModeBtn);
+        topBar->addWidget(m_listModeBtn);
+        root->addLayout(topBar);
+
+        m_stack = new QStackedWidget(this);
+
+        // Page 0: Wheel View
+        auto *wheelPage = new QWidget(m_stack);
+        auto *wheelLay = new QVBoxLayout(wheelPage);
+        wheelLay->setContentsMargins(0, 0, 0, 0);
+        wheelLay->setSpacing(8);
+
+        // Compact tint-family ring/grid (2 rows of 6/5 pills)
+        auto *famGrid = new QGridLayout();
+        famGrid->setContentsMargins(0, 0, 0, 0);
+        famGrid->setHorizontalSpacing(4);
+        famGrid->setVerticalSpacing(4);
+        for (int i = 0; i < int(ColorTintFamily::Count); ++i) {
+            const auto &meta = kTintFamilies[i];
+            auto *fb = new QToolButton(wheelPage);
+            fb->setObjectName(u"CockpitColorFamily_"_qs + QString::fromLatin1(meta.label));
+            fb->setText(QString::fromLatin1(meta.label));
+            fb->setCheckable(true);
+            fb->setChecked(meta.family == m_activeFamily);
+            QPixmap dot(10, 10);
+            dot.fill(Qt::transparent);
+            {
+                QPainter dp(&dot);
+                dp.setRenderHint(QPainter::Antialiasing, true);
+                dp.setPen(Qt::NoPen);
+                dp.setBrush(QColor(QString::fromLatin1(meta.dotHex)));
+                dp.drawEllipse(1, 1, 8, 8);
+            }
+            fb->setIcon(QIcon(dot));
+            fb->setIconSize(QSize(10, 10));
+            fb->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            fb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            connect(fb, &QToolButton::clicked, this, [this, fam = meta.family]() {
+                m_activeFamily = fam;
+                updateFamilyButtons();
+                rebuildWheelSwatches();
+            });
+            m_familyButtons.append(fb);
+            famGrid->addWidget(fb, i / 4, i % 4);
+        }
+        wheelLay->addLayout(famGrid);
+
+        // Swatch cluster container
+        m_swatchContainer = new QWidget(wheelPage);
+        m_swatchGrid = new QGridLayout(m_swatchContainer);
+        m_swatchGrid->setContentsMargins(0, 2, 0, 2);
+        m_swatchGrid->setHorizontalSpacing(6);
+        m_swatchGrid->setVerticalSpacing(6);
+        wheelLay->addWidget(m_swatchContainer);
+
+        // 1-line hover readout bar at bottom
+        m_hoverReadout = new QLabel(wheelPage);
+        m_hoverReadout->setObjectName(u"CockpitColorHoverReadout"_qs);
+        m_hoverReadout->setTextFormat(Qt::RichText);
+        m_hoverReadout->setFixedHeight(26);
+        m_hoverReadout->setStyleSheet(
+            u"QLabel { background: #161b22; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 3px 8px; font-size: 12px; }"_qs);
+        wheelLay->addWidget(m_hoverReadout);
+
+        m_stack->addWidget(wheelPage);
+
+        // Page 1: List View
+        auto *listPage = new QWidget(m_stack);
+        auto *listLay = new QVBoxLayout(listPage);
+        listLay->setContentsMargins(0, 0, 0, 0);
+        listLay->setSpacing(6);
+
+        m_searchEdit = new QLineEdit(listPage);
+        m_searchEdit->setObjectName(u"CockpitColorSearchEdit"_qs);
+        m_searchEdit->setPlaceholderText(tr("Filter colors..."));
+        connect(m_searchEdit, &QLineEdit::textChanged, this, [this]() { rebuildList(); });
+        listLay->addWidget(m_searchEdit);
+
+        m_listWidget = new QListWidget(listPage);
+        m_listWidget->setObjectName(u"CockpitColorListWidget"_qs);
+        m_listWidget->setMinimumHeight(210);
+        m_listWidget->setMaximumHeight(260);
+        connect(m_listWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
+            if (!it)
+                return;
+            const uint cid = it->data(Qt::UserRole).toUInt();
+            if (const auto *col = BrickLink::core()->color(cid))
+                pickColor(col);
+        });
+        listLay->addWidget(m_listWidget);
+
+        m_stack->addWidget(listPage);
+        root->addWidget(m_stack);
+
+        const QString savedMode = Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, u"wheel"_qs).toString();
+        setMode(savedMode == u"list"_qs);
+        rebuildWheelSwatches();
+        rebuildList();
+        updateHoverReadout(focusCol, focusCol ? setCountFor(focusCol) : 0);
+    }
+
+protected:
+    void keyPressEvent(QKeyEvent *e) override
+    {
+        if (e->key() == Qt::Key_Escape) {
+            close();
+            return;
+        }
+        // Typing any printable character immediately switches to List search and filters
+        const QString t = e->text();
+        if (!t.isEmpty() && t.at(0).isPrint() && !(e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+            if (m_stack->currentIndex() != 1)
+                setMode(true);
+            m_searchEdit->setFocus();
+            m_searchEdit->setText(m_searchEdit->text() + t);
+            e->accept();
+            return;
+        }
+        QFrame::keyPressEvent(e);
+    }
+
+private:
+    int setCountFor(const BrickLink::Color *col) const
+    {
+        return col ? m_setCounts.value(col, 0) : 0;
+    }
+
+    void setMode(bool listMode)
+    {
+        m_stack->setCurrentIndex(listMode ? 1 : 0);
+        m_wheelModeBtn->setChecked(!listMode);
+        m_listModeBtn->setChecked(listMode);
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, listMode ? u"list"_qs : u"wheel"_qs);
+        if (listMode)
+            m_searchEdit->setFocus();
+        adjustSize();
+    }
+
+    void updateFamilyButtons()
+    {
+        for (int i = 0; i < m_familyButtons.size(); ++i)
+            m_familyButtons[i]->setChecked(i == int(m_activeFamily));
+    }
+
+    void updateHoverReadout(const BrickLink::Color *col, int count)
+    {
+        if (!m_hoverReadout)
+            return;
+        if (!col) {
+            m_hoverReadout->setText(tr("Hover a swatch to see color name and set count"));
+            return;
+        }
+        QString html = u"<b>"_qs + col->name().toHtmlEscaped() + u"</b> &mdash; "_qs + QString::number(count);
+        if (count >= 1 && count <= 5) {
+            html += u" &mdash; <span style='background:#EEAC28;color:#111827;font-weight:700;padding:1px 6px;border-radius:4px;'>rare</span>"_qs;
+        }
+        m_hoverReadout->setText(html);
+    }
+
+    void pickColor(const BrickLink::Color *col)
+    {
+        if (m_view && m_view->model() && m_lot && col && m_view->model()->index(m_lot).isValid()) {
+            BrickLink::Lot updated(*m_lot);
+            updated.setColor(col);
+            m_view->model()->changeLot(m_lot, updated);
+        }
+        close();
+    }
+
+    void rebuildWheelSwatches()
+    {
+        while (QLayoutItem *li = m_swatchGrid->takeAt(0)) {
+            delete li->widget();
+            delete li;
+        }
+
+        const QVector<const BrickLink::Color *> &source = m_showAll ? m_allColors : m_knownColors;
+        QVector<const BrickLink::Color *> familyColors;
+        for (const auto *col : source) {
+            if (col && classifyColorFamily(col) == m_activeFamily)
+                familyColors.append(col);
+        }
+        // If "Known" has none in this family, fall back to all colors in this family (shown dimmed with 0 sets)
+        if (familyColors.isEmpty()) {
+            for (const auto *col : m_allColors) {
+                if (col && classifyColorFamily(col) == m_activeFamily)
+                    familyColors.append(col);
+            }
+        }
+
+        // Order perceptually by hue then lightness (keeping non-zero counts readable)
+        std::sort(familyColors.begin(), familyColors.end(), [](const BrickLink::Color *a, const BrickLink::Color *b) {
+            int ha = 0, sa = 0, la = 0, hb = 0, sb = 0, lb = 0;
+            a->color().getHsl(&ha, &sa, &la);
+            b->color().getHsl(&hb, &sb, &lb);
+            if (ha != hb)
+                return ha < hb;
+            return la > lb;
+        });
+
+        constexpr int cols = 7;
+        const int limit = std::min<int>(static_cast<int>(familyColors.size()), 28);
+        for (int i = 0; i < limit; ++i) {
+            const auto *col = familyColors.at(i);
+            const int cnt = setCountFor(col);
+            const bool isCur = (m_lot && m_lot->color() == col);
+            auto *btn = new CockpitColorSwatchButton(col, cnt, isCur, m_swatchContainer);
+            btn->onHover = [this](const BrickLink::Color *hc, int hcnt) {
+                updateHoverReadout(hc, hcnt);
+            };
+            connect(btn, &QToolButton::clicked, this, [this, col]() { pickColor(col); });
+            m_swatchGrid->addWidget(btn, i / cols, i % cols);
+        }
+        adjustSize();
+    }
+
+    void rebuildList()
+    {
+        m_listWidget->clear();
+        const QString filter = m_searchEdit->text().trimmed().toLower();
+        const QVector<const BrickLink::Color *> &source = m_showAll ? m_allColors : m_knownColors;
+
+        QVector<const BrickLink::Color *> ordered;
+        if (m_suggested && m_suggested->id() != 0)
+            ordered.append(m_suggested);
+        const QSet<uint> pinned = Config::inst()->pinnedColorIds();
+        for (uint pid : pinned) {
+            if (const auto *c = BrickLink::core()->color(pid)) {
+                if (!ordered.contains(c))
+                    ordered.append(c);
+            }
+        }
+        for (const auto *c : source) {
+            if (c && !ordered.contains(c))
+                ordered.append(c);
+        }
+
+        for (const auto *col : ordered) {
+            if (!filter.isEmpty() && !col->name().toLower().contains(filter))
+                continue;
+            const int cnt = setCountFor(col);
+            QString label = col->name();
+            if (col == m_suggested)
+                label += u"  ★"_qs;
+            label += u"  ("_qs + QString::number(cnt) + u")"_qs;
+            auto *it = new QListWidgetItem(QIcon(QPixmap::fromImage(col->sampleImage(16, 16))), label, m_listWidget);
+            it->setData(Qt::UserRole, col->id());
+            if (m_lot && m_lot->color() == col)
+                m_listWidget->setCurrentItem(it);
+        }
+    }
+
+    QPointer<View> m_view;
+    BrickLink::Lot *m_lot = nullptr;
+    const BrickLink::Color *m_suggested = nullptr;
+    QHash<const BrickLink::Color *, int> m_setCounts;
+    QVector<const BrickLink::Color *> m_knownColors;
+    QVector<const BrickLink::Color *> m_allColors;
+    bool m_showAll = false;
+    ColorTintFamily m_activeFamily = ColorTintFamily::Blues;
+
+    QToolButton *m_knownAllBtn = nullptr;
+    QToolButton *m_wheelModeBtn = nullptr;
+    QToolButton *m_listModeBtn = nullptr;
+    QStackedWidget *m_stack = nullptr;
+    QVector<QToolButton *> m_familyButtons;
+    QWidget *m_swatchContainer = nullptr;
+    QGridLayout *m_swatchGrid = nullptr;
+    QLabel *m_hoverReadout = nullptr;
+    QLineEdit *m_searchEdit = nullptr;
+    QListWidget *m_listWidget = nullptr;
+};
+
+} // namespace
+
 void View::showQuickColorPopup(const QModelIndex &index)
 {
     if (!m_table || !m_model || !index.isValid())
@@ -1521,79 +2196,19 @@ void View::showQuickColorPopup(const QModelIndex &index)
     if (lot->itemType() && !lot->itemType()->hasColors())
         return;
 
-    auto *menu = new QMenu(this);
-    menu->setAttribute(Qt::WA_DeleteOnClose);
-
-    const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
-    menu->setStyleSheet(isDark
-        ? u"QMenu { background: #22272e; color: #e6edf3; border: 1px solid #373e47; border-radius: 8px; padding: 4px; } "
-          "QMenu::item { padding: 5px 12px; border-radius: 4px; } "
-          "QMenu::item:selected { background: #0b5b75; color: #ffffff; }"_qs
-        : u"QMenu { background: #ffffff; color: #0f172a; border: 1px solid #dce3ea; border-radius: 8px; padding: 4px; } "
-          "QMenu::item { padding: 5px 12px; border-radius: 4px; } "
-          "QMenu::item:selected { background: #033d4f; color: #ffffff; }"_qs);
-
-    QVector<const BrickLink::Color *> paletteColors = lot->item()->knownColors();
-    if (paletteColors.isEmpty()) {
-        static const uint commonIds[] = { 11, 1, 86, 85, 5, 7, 3, 6, 88, 2, 4, 15, 19, 12 };
-        for (uint cid : commonIds) {
-            if (const auto *c = BrickLink::core()->color(cid))
-                paletteColors.append(c);
-        }
+    auto *popup = new CockpitColorWheelPopup(this, lot, this);
+    const QRect cellRect = m_table->visualRect(index);
+    QPoint pos = m_table->viewport()->mapToGlobal(cellRect.bottomLeft() + QPoint(0, 4));
+    popup->adjustSize();
+    if (const QScreen *scr = QGuiApplication::screenAt(pos)) {
+        const QRect avail = scr->availableGeometry();
+        if (pos.x() + popup->width() > avail.right() - 8)
+            pos.setX(std::max(avail.left() + 8, avail.right() - popup->width() - 8));
+        if (pos.y() + popup->height() > avail.bottom() - 8)
+            pos.setY(std::max(avail.top() + 8, m_table->viewport()->mapToGlobal(cellRect.topLeft()).y() - popup->height() - 4));
     }
-
-    // Order: row's suggested (scanned) color, then BrickStore's pinned colors, then known colors.
-    QVector<const BrickLink::Color *> orderedColors;
-    const BrickLink::Color *suggested = suggestedColorForLot(lot);
-    if (suggested && (suggested->id() != 0))
-        orderedColors.append(suggested);
-    const QSet<uint> pinnedIds = Config::inst()->pinnedColorIds();
-    for (const auto *col : std::as_const(paletteColors)) {
-        if (col && pinnedIds.contains(col->id()) && !orderedColors.contains(col))
-            orderedColors.append(col);
-    }
-    for (uint pid : pinnedIds) {
-        if (const auto *col = BrickLink::core()->color(pid)) {
-            if (!orderedColors.contains(col))
-                orderedColors.append(col);
-        }
-    }
-    for (const auto *col : std::as_const(paletteColors)) {
-        if (col && !orderedColors.contains(col))
-            orderedColors.append(col);
-    }
-
-    const int maxQuick = std::min(16, static_cast<int>(orderedColors.size()));
-    for (int i = 0; i < maxQuick; ++i) {
-        const auto *col = orderedColors.at(i);
-        if (!col)
-            continue;
-        QString label = col->name();
-        if (col == suggested)
-            label = tr("%1 (Suggested)").arg(label);
-        else if (pinnedIds.contains(col->id()))
-            label = tr("%1 (Pinned)").arg(label);
-        QAction *act = menu->addAction(QIcon(QPixmap::fromImage(col->sampleImage(16, 16))), label);
-        act->setCheckable(true);
-        act->setChecked(col == lot->color());
-        connect(act, &QAction::triggered, this, [this, lot, col]() {
-            if (!m_model || !m_model->index(lot).isValid())
-                return;
-            BrickLink::Lot updated(*lot);
-            updated.setColor(col);
-            m_model->changeLot(lot, updated);
-        });
-    }
-
-    menu->addSeparator();
-    QAction *allAct = menu->addAction(tr("All Colors..."));
-    connect(allAct, &QAction::triggered, this, [this]() {
-        if (m_table)
-            m_table->editCurrentItem(DocumentModel::Color);
-    });
-
-    const QPoint pos = m_table->viewport()->mapToGlobal(m_table->visualRect(index).bottomLeft());
-    menu->popup(pos);
+    popup->move(pos);
+    popup->show();
 }
 
 void View::setLotScanCandidates(const BrickLink::Lot *lot,

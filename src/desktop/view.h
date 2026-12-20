@@ -129,13 +129,27 @@ public:
     void setLargeThumbs(bool large);
     bool isLargeThumbs() const { return m_largeThumbs; }
 
+    void setCockpitZoomFactor(double factor);
+    double cockpitZoomFactor() const { return m_cockpitZoomFactor; }
+    void setCockpitTextSizePt(int pt);
+    int cockpitTextSizePt() const { return m_cockpitTextSizePt; }
+
+    bool softDeleteLot(BrickLink::Lot *lot);
+    bool restoreSoftDeletedLot(BrickLink::Lot *lot);
+    bool toggleSoftDeleteLot(BrickLink::Lot *lot);
+    bool softDeleteSelectedLots();
+
     void applySortingCockpitColumnLayout();
     bool assignActiveDrawerToSelectedLots();
     bool stepSelectedLotQuantity(int delta);
     void flashLotRow(BrickLink::Lot *lot, const QString &badgeText = QString());
+    void showQuickColorPopup(const QModelIndex &index);
 
-    enum class FeedbackTone { NewPart, MergedPart, DrawerSwitched };
+    enum class FeedbackTone { NewPart, MergedPart, DrawerSwitched, VariantOrLowConfidence };
     static void playFeedbackTone(FeedbackTone tone);
+    static int feedbackToneCount(FeedbackTone tone);
+    static void resetFeedbackToneCounts();
+    bool shouldPlayVariantOrLowConfidenceCue(const BrickLink::Lot *lot, double topScore, double secondScore = 0.0) const;
     static bool isAudioMuted();
     static void setAudioMuted(bool muted);
 
@@ -177,6 +191,8 @@ signals:
     void rowFlashed(BrickLink::Lot *lot, const QString &badgeText);
     void confirmPreviewSwapRequested(bool *handled);
     void largeThumbsChanged(bool large);
+    void cockpitZoomChanged(double factor);
+    void cockpitTextSizeChanged(int pt);
     void lotScanMetaRestored(const BrickLink::Lot *lot);
 
 protected:
@@ -198,7 +214,6 @@ private:
     void setupGroupingUi();
     void updateLayoutGeometry();
     void applyCockpitTableStyle();
-    void showQuickColorPopup(const QModelIndex &index);
     void showAlternatePartPopup(const QModelIndex &index);
     mutable QHash<const BrickLink::Lot *, QVector<const BrickLink::Item *>> m_altSeen;
     void pruneLotScanMeta();
@@ -241,6 +256,10 @@ private:
     bool                 m_cockpitMode = false;
     QByteArray           m_savedClassicColumnState;
     bool                 m_largeThumbs = false;
+    double               m_cockpitZoomFactor = 1.0;
+    int                  m_cockpitTextSizePt = 10;
+    QFont                m_savedClassicTableFont;
+    bool                 m_hasSavedClassicFont = false;
     const BrickLink::Lot *m_lastAltPopupLot = nullptr;
     QElapsedTimer        m_lastAltPopupClosed;
     QFrame *             m_flashOverlay = nullptr;

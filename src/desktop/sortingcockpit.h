@@ -131,12 +131,17 @@ public:
     void scheduleRefreshSummary();
     void applyTheme();
     void setInspectorOpen(bool open);
+    void setQuickAddExpanded(bool expanded);
+    bool isQuickAddExpanded() const;
 
+    QToolButton *quickAddToggleButton() const { return m_quickAddToggleBtn; }
+    QToolButton *columnsButton() const { return m_columnsBtn; }
     QToolButton *panelsButton() const { return m_panelsBtn; }
     QToolButton *inspectorButton() const { return m_inspectorBtn; }
     QToolButton *classicViewButton() const { return m_classicViewBtn; }
 
 signals:
+    void quickAddToggled(bool expanded);
     void inspectorToggled(bool open);
     void classicViewRequested();
 
@@ -157,6 +162,8 @@ private:
     QFrame *m_headerBar = nullptr;
     QLabel *m_brandBadge = nullptr;
     QLineEdit *m_docTitleEdit = nullptr;
+    QToolButton *m_quickAddToggleBtn = nullptr;
+    QToolButton *m_columnsBtn = nullptr;
     QLabel *m_summaryPill = nullptr;
     QToolButton *m_panelsBtn = nullptr;
     QToolButton *m_inspectorBtn = nullptr;
@@ -172,26 +179,16 @@ public:
     void attach(View *view, QuickAddBar *quickAddBar);
     void applyTheme();
     void refreshState();
-    void refreshQuickColors();
-    void setQuickAddExpanded(bool expanded);
-    bool isQuickAddExpanded() const;
     BrickLink::Condition stickyCondition() const { return m_stickyCondition; }
     void setStickyCondition(BrickLink::Condition cond);
     void showFlashBadge(const QString &text);
 
-    QToolButton *deleteRowButton() const { return m_deleteRowBtn; }
-    QToolButton *undoButton() const { return m_undoBtn; }
-    QToolButton *columnsButton() const { return m_columnsBtn; }
-    QToolButton *assignDrawerButton() const { return m_assignDrawerBtn; }
+    QLabel *drawerChipLabel() const { return m_drawerChip; }
     QToolButton *conditionButton() const { return m_condBtn; }
-    QToolButton *largeThumbsButton() const { return m_thumbSizeBtn; }
     QToolButton *muteButton() const { return m_muteBtn; }
-    QToolButton *quickAddToggleButton() const { return m_quickAddToggleBtn; }
+    QSlider *zoomSlider() const { return m_zoomSlider; }
+    QSlider *textSizeSlider() const { return m_textSizeSlider; }
     QLabel *flashBadgeLabel() const { return m_flashBadge; }
-    QVector<QToolButton *> quickColorButtons() const { return m_colorChips; }
-
-signals:
-    void quickAddToggled(bool expanded);
 
 protected:
     void changeEvent(QEvent *e) override;
@@ -207,19 +204,13 @@ private:
     int m_lastThemeDark = -1;
     BrickLink::Condition m_stickyCondition = BrickLink::Condition::Used;
 
-    QToolButton *m_deleteRowBtn = nullptr;
-    QToolButton *m_undoBtn = nullptr;
-    QToolButton *m_columnsBtn = nullptr;
-    QToolButton *m_assignDrawerBtn = nullptr;
     QLabel *m_drawerChip = nullptr;
     QToolButton *m_condBtn = nullptr;
-    QToolButton *m_thumbSizeBtn = nullptr;
     QToolButton *m_muteBtn = nullptr;
-    QToolButton *m_quickAddToggleBtn = nullptr;
-
-    QWidget *m_colorStripHost = nullptr;
-    QHBoxLayout *m_colorStripLayout = nullptr;
-    QVector<QToolButton *> m_colorChips;
+    QSlider *m_zoomSlider = nullptr;
+    QLabel *m_zoomValueLabel = nullptr;
+    QSlider *m_textSizeSlider = nullptr;
+    QLabel *m_textSizeValueLabel = nullptr;
     QLabel *m_flashBadge = nullptr;
     QTimer *m_flashBadgeTimer = nullptr;
 };

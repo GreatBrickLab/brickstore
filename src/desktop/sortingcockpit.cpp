@@ -29,6 +29,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSlider>
 #include <QSet>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -213,7 +214,7 @@ CockpitAnalytics CockpitAnalytics::compute(const DocumentModel *model, const QSt
     if (model) {
         const auto &lots = model->lots();
         for (const BrickLink::Lot *lot : lots) {
-            if (!lot)
+            if (!lot || lot->status() == BrickLink::Status::Exclude)
                 continue;
             const int qty = std::max(0, lot->quantity());
             const double weightG = std::max(0.0, lot->totalWeight());
@@ -625,13 +626,32 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
         refreshSummary();
     });
 
+    m_quickAddToggleBtn = new QToolButton(m_headerBar);
+    m_quickAddToggleBtn->setObjectName(u"CockpitGhostBtn"_qs);
+    m_quickAddToggleBtn->setCheckable(true);
+    m_quickAddToggleBtn->setChecked(false);
+    m_quickAddToggleBtn->setCursor(Qt::PointingHandCursor);
+    m_quickAddToggleBtn->setText(tr("+ Add"));
+    m_quickAddToggleBtn->setToolTip(tr("Show/hide manual Quick-Add bar (Ctrl+K)"));
+    connect(m_quickAddToggleBtn, &QToolButton::toggled, this, &CockpitTopBar::quickAddToggled);
+
+    m_columnsBtn = new QToolButton(m_headerBar);
+    m_columnsBtn->setObjectName(u"CockpitGhostBtn"_qs);
+    m_columnsBtn->setCursor(Qt::PointingHandCursor);
+    m_columnsBtn->setText(tr("Columns"));
+    m_columnsBtn->setToolTip(tr("Load Column Layout"));
+    m_columnsBtn->setAccessibleName(tr("Load Column Layout"));
+    m_columnsBtn->setPopupMode(QToolButton::InstantPopup);
+    if (auto *loadAction = ActionManager::inst()->qAction("view_column_layout_load"))
+        m_columnsBtn->setMenu(loadAction->menu());
+
     m_summaryPill = new QLabel(tr("0 lots · 0 pcs · 0.0 oz"), m_headerBar);
     m_summaryPill->setObjectName(u"CockpitSummaryPill"_qs);
 
     m_panelsBtn = new QToolButton(m_headerBar);
     m_panelsBtn->setObjectName(u"CockpitGhostBtn"_qs);
     m_panelsBtn->setCursor(Qt::PointingHandCursor);
-    m_panelsBtn->setText(tr("Panels ▾"));
+    m_panelsBtn->setText(tr("Panels"));
     m_panelsBtn->setToolTip(tr("Show/hide dockable panels, apply presets, or save/restore layout"));
     m_panelsBtn->setAccessibleName(tr("Panels"));
     m_panelsBtn->setPopupMode(QToolButton::InstantPopup);
@@ -653,6 +673,8 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
 
     hLayout->addWidget(m_brandBadge, 0);
     hLayout->addWidget(m_docTitleEdit, 1);
+    hLayout->addWidget(m_quickAddToggleBtn, 0);
+    hLayout->addWidget(m_columnsBtn, 0);
     hLayout->addWidget(m_summaryPill, 0);
     hLayout->addWidget(m_panelsBtn, 0);
     hLayout->addWidget(m_inspectorBtn, 0);
@@ -794,6 +816,20 @@ void CockpitTopBar::setInspectorOpen(bool open)
     m_inspectorBtn->blockSignals(false);
 }
 
+void CockpitTopBar::setQuickAddExpanded(bool expanded)
+{
+    if (!m_quickAddToggleBtn)
+        return;
+    m_quickAddToggleBtn->blockSignals(true);
+    m_quickAddToggleBtn->setChecked(expanded);
+    m_quickAddToggleBtn->blockSignals(false);
+}
+
+bool CockpitTopBar::isQuickAddExpanded() const
+{
+    return m_quickAddToggleBtn && m_quickAddToggleBtn->isChecked();
+}
+
 void CockpitTopBar::refreshSummary()
 {
     if (!m_view || !m_view->document()) {
@@ -829,11 +865,9 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
     setObjectName(u"CockpitTableActionStrip"_qs);
     setFrameShape(QFrame::NoFrame);
 
-    auto *outer = new QVBoxLayout(this);
-    outer->setContentsMargins(8, 5, 8, 5);
-    outer->setSpacing(4);
-
-    auto *row1 = new FlowLayout(nullptr, FlowLayout::HorizontalFirst, 0, 5, 4);
+    auto *row = new QHBoxLayout(this);
+    row->setContentsMargins(10, 4, 10, 4);
+    row->setSpacing(8);
 
     auto makeBtn = [this](const QString &text, const QString &tip, const QString &objName = u"CockpitStripBtn"_qs) {
         auto *b = new QToolButton(this);
@@ -843,30 +877,6 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
         b->setToolTip(tip);
         return b;
     };
-
-    m_deleteRowBtn = makeBtn(tr("Delete Row"), tr("Delete selected row(s) (Delete; undo with Ctrl+Z)"));
-    connect(m_deleteRowBtn, &QToolButton::clicked, this, [this]() {
-        if (m_view)
-            m_view->deleteSelectedLotsUndoable();
-    });
-
-    m_undoBtn = makeBtn(tr("Undo"), tr("Undo last action (Ctrl+Z)"));
-    connect(m_undoBtn, &QToolButton::clicked, this, []() {
-        if (auto *a = ActionManager::inst()->qAction("edit_undo"))
-            a->trigger();
-    });
-
-    m_columnsBtn = makeBtn(tr("Columns ▾"), tr("Load Column Layout"));
-    m_columnsBtn->setAccessibleName(tr("Load Column Layout"));
-    m_columnsBtn->setPopupMode(QToolButton::InstantPopup);
-    if (auto *loadAction = ActionManager::inst()->qAction("view_column_layout_load"))
-        m_columnsBtn->setMenu(loadAction->menu());
-
-    m_assignDrawerBtn = makeBtn(tr("Assign Drawer"), tr("Assign the Active Drawer to selected row(s)"));
-    connect(m_assignDrawerBtn, &QToolButton::clicked, this, [this]() {
-        if (m_view)
-            m_view->assignActiveDrawerToSelectedLots();
-    });
 
     m_drawerChip = new QLabel(tr("Drawer: Not Set"), this);
     m_drawerChip->setObjectName(u"CockpitStripDrawerPill"_qs);
@@ -882,14 +892,6 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
                            ? BrickLink::Condition::Used : BrickLink::Condition::New);
     });
 
-    m_thumbSizeBtn = makeBtn(tr("Compact"), tr("Toggle row height between Compact and Large Thumbs"));
-    m_thumbSizeBtn->setCheckable(true);
-    connect(m_thumbSizeBtn, &QToolButton::toggled, this, [this](bool large) {
-        m_thumbSizeBtn->setText(large ? tr("Large Thumbs") : tr("Compact"));
-        if (m_view)
-            m_view->setLargeThumbs(large);
-    });
-
     m_muteBtn = makeBtn(View::isAudioMuted() ? tr("Muted") : tr("Sound"), tr("Toggle subtle audio feedback tones"));
     m_muteBtn->setCheckable(true);
     m_muteBtn->setChecked(View::isAudioMuted());
@@ -898,43 +900,55 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
         m_muteBtn->setText(muted ? tr("Muted") : tr("Sound"));
     });
 
-    m_quickAddToggleBtn = makeBtn(tr("+ Add"), tr("Show/hide manual Quick-Add bar (Ctrl+K)"), u"CockpitAddToggleBtn"_qs);
-    m_quickAddToggleBtn->setCheckable(true);
-    m_quickAddToggleBtn->setChecked(false);
-    connect(m_quickAddToggleBtn, &QToolButton::toggled, this, &CockpitTableActionStrip::quickAddToggled);
+    // Zoom slider (0.75..2.20, persisted in MainWindow/SortingCockpit/ZoomFactor)
+    auto *zoomLbl = new QLabel(tr("Zoom"), this);
+    zoomLbl->setObjectName(u"CockpitStripMuted"_qs);
+    m_zoomSlider = new QSlider(Qt::Horizontal, this);
+    m_zoomSlider->setObjectName(u"CockpitZoomSlider"_qs);
+    m_zoomSlider->setRange(75, 220);
+    m_zoomSlider->setFixedWidth(92);
+    const int savedZoomPct = std::clamp(
+        int(std::lround(Config::inst()->value(u"MainWindow/SortingCockpit/ZoomFactor"_qs, 1.0).toDouble() * 100.0)),
+        75, 220);
+    m_zoomSlider->setValue(savedZoomPct);
+    m_zoomSlider->setToolTip(tr("Row height and thumbnail zoom (75% - 220%)"));
+    m_zoomValueLabel = new QLabel(QString::number(savedZoomPct) + u"%"_qs, this);
+    m_zoomValueLabel->setObjectName(u"CockpitStripMuted"_qs);
+    m_zoomValueLabel->setFixedWidth(34);
+    connect(m_zoomSlider, &QSlider::valueChanged, this, [this](int pct) {
+        m_zoomValueLabel->setText(QString::number(pct) + u"%"_qs);
+        const double factor = double(pct) / 100.0;
+        if (m_view)
+            m_view->setCockpitZoomFactor(factor);
+        else
+            Config::inst()->setValue(u"MainWindow/SortingCockpit/ZoomFactor"_qs, factor);
+    });
 
-    row1->addWidget(m_deleteRowBtn);
-    row1->addWidget(m_undoBtn);
-    row1->addWidget(m_columnsBtn);
-    row1->addWidget(m_assignDrawerBtn);
-    row1->addWidget(m_drawerChip);
-    row1->addWidget(m_condBtn);
-    row1->addWidget(m_thumbSizeBtn);
-    row1->addWidget(m_muteBtn);
-    row1->addWidget(m_quickAddToggleBtn);
-    outer->addLayout(row1);
-
-    // Row 2: 6 compact 1-click Quick Color chips + scan/merge flash badge
-    auto *row2 = new QHBoxLayout();
-    row2->setContentsMargins(0, 0, 0, 0);
-    row2->setSpacing(6);
-
-    auto *colCaption = new QLabel(tr("Quick Color:"), this);
-    colCaption->setObjectName(u"CockpitStripMuted"_qs);
-    row2->addWidget(colCaption);
-
-    m_colorStripHost = new QWidget(this);
-    m_colorStripLayout = new QHBoxLayout(m_colorStripHost);
-    m_colorStripLayout->setContentsMargins(0, 0, 0, 0);
-    m_colorStripLayout->setSpacing(4);
-    row2->addWidget(m_colorStripHost, 0);
-
-    row2->addStretch(1);
+    // Text size slider (8pt..16pt, persisted in MainWindow/SortingCockpit/TextSizePt)
+    auto *textLbl = new QLabel(tr("Text"), this);
+    textLbl->setObjectName(u"CockpitStripMuted"_qs);
+    m_textSizeSlider = new QSlider(Qt::Horizontal, this);
+    m_textSizeSlider->setObjectName(u"CockpitTextSizeSlider"_qs);
+    m_textSizeSlider->setRange(8, 16);
+    m_textSizeSlider->setFixedWidth(74);
+    const int savedTextPt = std::clamp(
+        Config::inst()->value(u"MainWindow/SortingCockpit/TextSizePt"_qs, 10).toInt(), 8, 16);
+    m_textSizeSlider->setValue(savedTextPt);
+    m_textSizeSlider->setToolTip(tr("Table font size (8pt - 16pt)"));
+    m_textSizeValueLabel = new QLabel(QString::number(savedTextPt) + u"pt"_qs, this);
+    m_textSizeValueLabel->setObjectName(u"CockpitStripMuted"_qs);
+    m_textSizeValueLabel->setFixedWidth(28);
+    connect(m_textSizeSlider, &QSlider::valueChanged, this, [this](int pt) {
+        m_textSizeValueLabel->setText(QString::number(pt) + u"pt"_qs);
+        if (m_view)
+            m_view->setCockpitTextSizePt(pt);
+        else
+            Config::inst()->setValue(u"MainWindow/SortingCockpit/TextSizePt"_qs, pt);
+    });
 
     m_flashBadge = new QLabel(this);
     m_flashBadge->setObjectName(u"CockpitFlashBadge"_qs);
     m_flashBadge->setVisible(false);
-    row2->addWidget(m_flashBadge, 0);
 
     m_flashBadgeTimer = new QTimer(this);
     m_flashBadgeTimer->setSingleShot(true);
@@ -943,7 +957,17 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
             m_flashBadge->setVisible(false);
     });
 
-    outer->addLayout(row2);
+    row->addWidget(m_drawerChip, 0);
+    row->addWidget(m_condBtn, 0);
+    row->addWidget(m_muteBtn, 0);
+    row->addStretch(1);
+    row->addWidget(zoomLbl, 0);
+    row->addWidget(m_zoomSlider, 0);
+    row->addWidget(m_zoomValueLabel, 0);
+    row->addWidget(textLbl, 0);
+    row->addWidget(m_textSizeSlider, 0);
+    row->addWidget(m_textSizeValueLabel, 0);
+    row->addWidget(m_flashBadge, 0);
 
     setStickyCondition(m_stickyCondition);
     applyTheme();
@@ -970,19 +994,19 @@ void CockpitTableActionStrip::applyTheme()
             background: %1;
             border-bottom: 1px solid %4;
         }
-        QToolButton#CockpitStripBtn, QToolButton#CockpitAddToggleBtn {
+        QToolButton#CockpitStripBtn {
             background: %2;
             color: %5;
             border: 1px solid %4;
             border-radius: 6px;
-            padding: 3px 8px;
+            padding: 3px 9px;
             font-size: 11px;
             font-weight: 600;
         }
-        QToolButton#CockpitStripBtn:hover, QToolButton#CockpitAddToggleBtn:hover {
+        QToolButton#CockpitStripBtn:hover {
             background: %3;
         }
-        QToolButton#CockpitStripBtn:checked, QToolButton#CockpitAddToggleBtn:checked {
+        QToolButton#CockpitStripBtn:checked {
             background: %7;
             color: #ffffff;
             border-color: %7;
@@ -1027,7 +1051,6 @@ void CockpitTableActionStrip::applyTheme()
             p.navy, p.gold, p.goldSoftBg, p.navyHover, p.activeRowBg, p.successBg, p.successFg));
 
     m_applyingTheme = false;
-    refreshQuickColors();
 }
 
 void CockpitTableActionStrip::disconnectModel()
@@ -1043,174 +1066,84 @@ void CockpitTableActionStrip::attach(View *view, QuickAddBar *quickAddBar)
     disconnectModel();
     if (m_view)
         disconnect(m_view, nullptr, this, nullptr);
-    if (m_quickAddBar)
-        disconnect(m_quickAddBar, nullptr, this, nullptr);
-
     m_view = view;
     m_quickAddBar = quickAddBar;
 
     if (m_view) {
         m_model = m_view->model();
         connect(m_view, &View::activeDrawerChanged, this, [this]() { refreshState(); });
-        connect(m_view, &View::lotSelectionChanged, this, [this]() {
-            refreshState();
-            refreshQuickColors();
+        connect(m_view, &View::cockpitZoomChanged, this, [this](double factor) {
+            const int pct = std::clamp(int(std::lround(factor * 100.0)), 75, 220);
+            if (m_zoomSlider && m_zoomSlider->value() != pct) {
+                m_zoomSlider->blockSignals(true);
+                m_zoomSlider->setValue(pct);
+                m_zoomSlider->blockSignals(false);
+                m_zoomValueLabel->setText(QString::number(pct) + u"%"_qs);
+            }
         });
-        connect(m_view, &View::largeThumbsChanged, this, [this](bool large) {
-            const QSignalBlocker b(m_thumbSizeBtn);
-            m_thumbSizeBtn->setChecked(large);
-            m_thumbSizeBtn->setText(large ? tr("Large Thumbs") : tr("Compact"));
+        connect(m_view, &View::cockpitTextSizeChanged, this, [this](int pt) {
+            const int clamped = std::clamp(pt, 8, 16);
+            if (m_textSizeSlider && m_textSizeSlider->value() != clamped) {
+                m_textSizeSlider->blockSignals(true);
+                m_textSizeSlider->setValue(clamped);
+                m_textSizeSlider->blockSignals(false);
+                m_textSizeValueLabel->setText(QString::number(clamped) + u"pt"_qs);
+            }
         });
-        connect(m_view, &View::rowFlashed, this, [this](BrickLink::Lot *, const QString &badge) {
+        connect(m_view, &View::rowFlashed, this, [this](const BrickLink::Lot *, const QString &badge) {
             if (!badge.isEmpty())
                 showFlashBadge(badge);
         });
-        if (m_model) {
-            m_modelConns.append(connect(m_model, &QAbstractItemModel::dataChanged, this, [this]() {
-                refreshQuickColors();
-            }));
-            m_modelConns.append(connect(m_model, &QAbstractItemModel::layoutChanged, this, [this]() {
-                refreshState();
-                refreshQuickColors();
-            }));
-        }
-    }
-
-    if (m_quickAddBar) {
-        // Sync sticky condition into QuickAddBar and track manual changes in QuickAddBar
-        m_quickAddBar->setCondition(m_stickyCondition);
-        if (auto *cc = m_quickAddBar->conditionCombo()) {
-            connect(cc, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, cc]() {
-                const auto cond = static_cast<BrickLink::Condition>(cc->currentData().toInt());
-                if (cond != m_stickyCondition)
-                    setStickyCondition(cond);
-            });
-        }
-    }
-
-    refreshState();
-    refreshQuickColors();
-}
-
-void CockpitTableActionStrip::setStickyCondition(BrickLink::Condition cond)
-{
-    m_stickyCondition = cond;
-    Config::inst()->setValue(u"MainWindow/SortingCockpit/StickyCondition"_qs, int(cond));
-    const bool isNew = (cond == BrickLink::Condition::New);
-    {
-        const QSignalBlocker b(m_condBtn);
-        m_condBtn->setChecked(isNew);
-        m_condBtn->setText(isNew ? tr("New") : tr("Used"));
     }
     if (m_quickAddBar)
-        m_quickAddBar->setCondition(cond);
-}
+        m_quickAddBar->setCondition(m_stickyCondition);
 
-void CockpitTableActionStrip::setQuickAddExpanded(bool expanded)
-{
-    const QSignalBlocker b(m_quickAddToggleBtn);
-    m_quickAddToggleBtn->setChecked(expanded);
-    m_quickAddToggleBtn->setText(expanded ? tr("− Add") : tr("+ Add"));
-}
-
-bool CockpitTableActionStrip::isQuickAddExpanded() const
-{
-    return m_quickAddToggleBtn && m_quickAddToggleBtn->isChecked();
-}
-
-void CockpitTableActionStrip::showFlashBadge(const QString &text)
-{
-    if (!m_flashBadge)
-        return;
-    m_flashBadge->setText(text);
-    m_flashBadge->setVisible(true);
-    m_flashBadgeTimer->start(2200);
+    refreshState();
 }
 
 void CockpitTableActionStrip::refreshState()
 {
-    const QString drawer = m_view ? m_view->activeDrawer() : QString();
-    m_drawerChip->setText(drawer.isEmpty() ? tr("Drawer: Not Set") : drawer);
-    const bool hasSel = m_view && !m_view->selectedLots().isEmpty();
-    m_deleteRowBtn->setEnabled(hasSel);
-    m_assignDrawerBtn->setEnabled(hasSel && !drawer.isEmpty());
+    const QString activeDr = m_view ? m_view->activeDrawer() : QString();
+    m_drawerChip->setText(activeDr.isEmpty() ? tr("Drawer: Not Set") : tr("Drawer: %1").arg(activeDr));
     if (m_view) {
-        const QSignalBlocker b(m_thumbSizeBtn);
-        m_thumbSizeBtn->setChecked(m_view->isLargeThumbs());
-        m_thumbSizeBtn->setText(m_view->isLargeThumbs() ? tr("Large Thumbs") : tr("Compact"));
+        const int pct = std::clamp(int(std::lround(m_view->cockpitZoomFactor() * 100.0)), 75, 220);
+        m_zoomSlider->blockSignals(true);
+        m_zoomSlider->setValue(pct);
+        m_zoomSlider->blockSignals(false);
+        m_zoomValueLabel->setText(QString::number(pct) + u"%"_qs);
+
+        const int pt = std::clamp(m_view->cockpitTextSizePt(), 8, 16);
+        m_textSizeSlider->blockSignals(true);
+        m_textSizeSlider->setValue(pt);
+        m_textSizeSlider->blockSignals(false);
+        m_textSizeValueLabel->setText(QString::number(pt) + u"pt"_qs);
     }
+    m_muteBtn->blockSignals(true);
+    m_muteBtn->setChecked(View::isAudioMuted());
+    m_muteBtn->setText(View::isAudioMuted() ? tr("Muted") : tr("Sound"));
+    m_muteBtn->blockSignals(false);
 }
 
-void CockpitTableActionStrip::refreshQuickColors()
+void CockpitTableActionStrip::setStickyCondition(BrickLink::Condition cond)
 {
-    if (!m_colorStripLayout)
+    m_stickyCondition = (cond == BrickLink::Condition::New)
+        ? BrickLink::Condition::New : BrickLink::Condition::Used;
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/StickyCondition"_qs, int(m_stickyCondition));
+    m_condBtn->blockSignals(true);
+    m_condBtn->setChecked(m_stickyCondition == BrickLink::Condition::New);
+    m_condBtn->setText(m_stickyCondition == BrickLink::Condition::New ? tr("New") : tr("Used"));
+    m_condBtn->blockSignals(false);
+    if (m_quickAddBar)
+        m_quickAddBar->setCondition(m_stickyCondition);
+}
+
+void CockpitTableActionStrip::showFlashBadge(const QString &text)
+{
+    if (!m_flashBadge || text.isEmpty())
         return;
-    m_colorChips.clear();
-    clearLayout(m_colorStripLayout);
-
-    if (!BrickLink::core())
-        return;
-
-    const auto p = currentPalette();
-    BrickLink::Lot *lot = m_view ? m_view->selectedRowLot() : nullptr;
-    const BrickLink::Color *suggested = (m_view && lot) ? m_view->suggestedColorForLot(lot) : nullptr;
-    const BrickLink::Color *currentCol = lot ? lot->color() : nullptr;
-
-    QVector<const BrickLink::Color *> chips;
-    auto addColor = [&chips](const BrickLink::Color *c) {
-        if (c && (c->id() != 0) && !chips.contains(c) && chips.size() < 6)
-            chips.append(c);
-    };
-    if (suggested)
-        addColor(suggested);
-    const QSet<uint> pinned = Config::inst()->pinnedColorIds();
-    for (uint pid : pinned)
-        addColor(BrickLink::core()->color(pid));
-    // Standard sorting favorites: Black, LBG, DBG, White, Red, Blue
-    static const uint commonIds[] = { 11, 86, 85, 1, 5, 7 };
-    for (uint cid : commonIds)
-        addColor(BrickLink::core()->color(cid));
-
-    for (const BrickLink::Color *col : std::as_const(chips)) {
-        auto *btn = new QToolButton(m_colorStripHost);
-        btn->setObjectName(u"CockpitQuickColorChip"_qs);
-        btn->setCursor(Qt::PointingHandCursor);
-        btn->setIcon(QIcon(QPixmap::fromImage(col->sampleImage(14, 14))));
-        btn->setIconSize(QSize(14, 14));
-        btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        const bool isSugg = (suggested && col == suggested);
-        const bool isCur = (currentCol && col == currentCol);
-        QString shortName = col->name();
-        if (shortName == u"Light Bluish Gray"_qs)
-            shortName = u"LBG"_qs;
-        else if (shortName == u"Dark Bluish Gray"_qs)
-            shortName = u"DBG"_qs;
-        btn->setText(isSugg ? tr("★ %1").arg(shortName) : shortName);
-        btn->setToolTip(isSugg ? tr("AI Suggested: %1 (1-click apply)").arg(col->name())
-                               : tr("Set selected row color to %1").arg(col->name()));
-        btn->setProperty("colorId", col->id());
-        btn->setStyleSheet(QStringLiteral(
-            "QToolButton { background: %1; color: %2; border: %3px solid %4; border-radius: 5px; padding: 2px 6px; font-size: 10px; font-weight: 600; }"
-            "QToolButton:hover { border-color: %5; }")
-            .arg(p.cardBg, p.textPrimary)
-            .arg((isCur || isSugg) ? 2 : 1)
-            .arg(isSugg ? p.gold : (isCur ? p.navy : p.border), p.gold));
-        connect(btn, &QToolButton::clicked, this, [this, col]() {
-            if (!m_view || !m_view->model())
-                return;
-            BrickLink::Lot *target = m_view->selectedRowLot();
-            if (!target || !m_view->model()->index(target).isValid() || (target->color() == col))
-                return;
-            if (target->item() && target->item()->itemType() && !target->item()->itemType()->hasColors())
-                return;
-            BrickLink::Lot updated(*target);
-            updated.setColor(col);
-            m_view->model()->changeLot(target, updated);
-            refreshQuickColors();
-        });
-        m_colorStripLayout->addWidget(btn);
-        m_colorChips.append(btn);
-    }
+    m_flashBadge->setText(text);
+    m_flashBadge->setVisible(true);
+    m_flashBadgeTimer->start(1800);
 }
 
 // ============================================================================

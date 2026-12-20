@@ -2246,6 +2246,7 @@ QVector<ColumnData> Document::sortingCockpitColumnLayout()
         { DocumentModel::Quantity,    64 },
         { DocumentModel::Remarks,     96 },
         { DocumentModel::Price,       72 },
+        { DocumentModel::Status,      58 },
     };
     QSet<int> shown;
     for (int i = 0; i < count; ++i)
