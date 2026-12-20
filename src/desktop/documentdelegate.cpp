@@ -168,12 +168,17 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
     QColor bg = normalbg;
     QColor fg = option.palette.color(cg, QPalette::Text);
     if (cockpitExcluded) {
-        const bool darkBg = bg.lightness() < 128;
-        bg = darkBg ? bg.darker(122) : bg.darker(106);
-        fg.setAlphaF(0.45f);
+        const bool darkBg = normalbg.lightness() < 128;
+        const QColor wash = darkBg ? QColor(u"#5a1f24"_qs) : QColor(u"#f6c9cc"_qs);
+        bg = wash;
+        fg = darkBg ? QColor(u"#c9a3a6"_qs) : QColor(u"#7a3b40"_qs);
     }
 
-    if (selected) {
+    if (selected && cockpitExcluded) {
+        // Keep the excluded wash visible under selection: blend highlight into the crimson wash.
+        const QColor hi = Utility::premultiplyAlpha(option.palette.color(QPalette::Active, QPalette::Highlight));
+        bg = Utility::gradientColor(bg, hi, 0.35f);
+    } else if (selected) {
         bg = Utility::premultiplyAlpha(option.palette.color(QPalette::Active, QPalette::Highlight));
         fg = Utility::premultiplyAlpha(option.palette.color(QPalette::Active, QPalette::HighlightedText));
         if (!focus && !m_read_only)
@@ -421,7 +426,15 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
     // (which most likely has an alpha component)
     bg = Utility::gradientColor(normalbg, bg, bg.alphaF());
     bg.setAlpha(255);
-    p->fillRect(option.rect, selectionFrame ? selectionFrameFill : bg);
+    p->fillRect(option.rect, (selectionFrame && !(cockpitExcluded && idx.column() == DocumentModel::Picture)) ? selectionFrameFill : bg);
+
+    if (cockpitExcluded && !isPrinting) {
+        const bool darkBg = normalbg.lightness() < 128;
+        const QColor accent = darkBg ? QColor(u"#f85149"_qs) : QColor(u"#cf222e"_qs);
+        if (idx.column() == DocumentModel::Picture) {
+            p->fillRect(QRect(option.rect.left(), option.rect.top(), 4, option.rect.height()), accent);
+        }
+    }
 
     if (nocolor || noitem) {
         int d = option.rect.height();
@@ -525,11 +538,49 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
         if (align & Qt::AlignVCenter)
             py = option.rect.top() + (h - imgSize.height()) / 2;
 
-        p->drawImage(QPointF(px, py), image);
+        if (cockpitExcluded && (idx.column() == DocumentModel::Picture || idx.column() == DocumentModel::Color)) {
+            p->save();
+            p->setOpacity(idx.column() == DocumentModel::Picture ? 0.38 : 0.45);
+            p->drawImage(QPointF(px, py), image);
+            p->restore();
+        } else {
+            p->drawImage(QPointF(px, py), image);
+        }
 
         int delta = px + imgSize.width() + margin;
         w -= (delta - x);
         x = delta;
+    }
+
+    if (cockpitExcluded && !isPrinting && idx.column() == DocumentModel::Picture) {
+        const bool darkBg = normalbg.lightness() < 128;
+        // subtle diagonal slash across the thumbnail
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, true);
+        p->setPen(QPen(QColor(207, 34, 46, 150), 2.0));
+        p->drawLine(option.rect.bottomLeft() + QPoint(4, -2), option.rect.topRight() + QPoint(-2, 2));
+        QFont ef = option.font;
+        ef.setBold(true);
+        ef.setStrikeOut(false);
+        const QString label = tr("EXCLUDED");
+        const int avail = std::max(10, option.rect.width() - 10);
+        double pt = std::max(6.0, std::min(8.0, option.font.pointSizeF() - 2.0));
+        ef.setPointSizeF(pt);
+        while (pt > 4.0 && QFontMetrics(ef).horizontalAdvance(label) > avail) {
+            pt -= 0.5;
+            ef.setPointSizeF(pt);
+        }
+        p->setFont(ef);
+        const QFontMetrics efm(ef);
+        const int bw = std::min(option.rect.width() - 4, efm.horizontalAdvance(label) + 8);
+        const int bh = efm.height() + 2;
+        const QRect badge(option.rect.center().x() - bw / 2, option.rect.bottom() - bh - 1, bw, bh);
+        p->setPen(Qt::NoPen);
+        p->setBrush(darkBg ? QColor(u"#da3633"_qs) : QColor(u"#cf222e"_qs));
+        p->drawRoundedRect(badge, bh / 2.0, bh / 2.0);
+        p->setPen(Qt::white);
+        p->drawText(badge, Qt::AlignCenter, efm.elidedText(label, Qt::ElideRight, bw - 4));
+        p->restore();
     }
 
     static const QVector<int> richTextColumns = {
@@ -581,10 +632,13 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
 
     if (!str.isEmpty()) {
         int rw = w - 2 * margin;
-        if (cockpitExcluded) {
-            QFont sf = p->font();
-            sf.setStrikeOut(true);
-            p->setFont(sf);
+        // v2.5.6: plain-text columns (Item Id, Quantity, Price...) must follow the view font /
+        // Cockpit Text size slider, just like the rich-text columns that use option.font.
+        {
+            QFont tf = option.font;
+            if (cockpitExcluded)
+                tf.setStrikeOut(true);
+            p->setFont(tf);
         }
 
         if (!richTextColumns.contains(idx.column())) {
@@ -631,15 +685,24 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
             }
 
             if (tlp && tlp->lineCount()) {
-                if (cockpitExcluded) {
-                    const int cy = option.rect.center().y();
-                    p->save();
-                    p->setPen(QPen(fg, 1.0));
-                    p->drawLine(x + margin, cy, x + std::min(rw, int(tlp->maximumWidth())) + margin, cy);
-                    p->restore();
-                }
                 const auto lastLine = tlp->lineAt(tlp->lineCount() - 1);
                 int height = tlp->lineCount() * (fm.leading() + int(lastLine.height()));
+                if (cockpitExcluded) {
+                    // v2.5.6: strike through every wrapped line, not just one line in the middle.
+                    p->save();
+                    QFont stf = option.font;
+                    stf.setStrikeOut(true);
+                    const QFontMetrics stfm(stf);
+                    p->setPen(QPen(fg, std::max(1.0, stfm.lineWidth() * 1.0)));
+                    const QPoint origin(x + margin, y + (h - height) / 2);
+                    for (int li = 0; li < tlp->lineCount(); ++li) {
+                        const QTextLine ln = tlp->lineAt(li);
+                        const int ly = origin.y() + int(ln.y() + ln.ascent() - stfm.strikeOutPos());
+                        const int lw = int(std::ceil(ln.naturalTextWidth()));
+                        p->drawLine(origin.x() + int(ln.x()), ly, origin.x() + int(ln.x()) + lw, ly);
+                    }
+                    p->restore();
+                }
 
                 quint64 elideHash = quint64(idx.row()) << 32 | quint64(idx.column());
 

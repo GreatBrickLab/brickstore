@@ -1,3 +1,5 @@
+#include <cstring>
+#include <cmath>
 #include <QFrame>
 #include <QPointer>
 // Copyright (C) 2004-2026 Robert Griebl
@@ -272,28 +274,28 @@ QByteArray synthesize(const QString &id, int sampleRate)
     } else if (id == u"power_up"_qs) {
         const double f[] = { 392.0, 523.25, 659.25, 783.99, 1046.5 };
         for (int i = 0; i < 5; ++i)
-            note(b, i * 60, (i == 4) ? 260 : 60, f[i], f[i], Wave::Square, 0.5, 2.0, 2.0);
+            note(b, i * 71, (i == 4) ? 307 : 71, f[i], f[i], Wave::Square, 0.5, 2.0, 2.0);
     } else if (id == u"level_up"_qs) {
-        note(b, 0, 120, 523.25, 523.25, Wave::Square, 0.4, 1.0, 2.0);
-        note(b, 120, 120, 659.25, 659.25, Wave::Square, 0.4, 1.0, 2.0);
-        note(b, 240, 420, 783.99, 783.99, Wave::Square, 0.35, 2.0, 2.0);
-        note(b, 240, 420, 1046.5, 1046.5, Wave::Square, 0.3, 2.0, 2.0);
-        note(b, 240, 420, 1318.51, 1318.51, Wave::Saw, 0.15, 2.0, 2.0);
+        note(b, 0, 142, 523.25, 523.25, Wave::Square, 0.4, 1.0, 2.0);
+        note(b, 142, 142, 659.25, 659.25, Wave::Square, 0.4, 1.0, 2.0);
+        note(b, 283, 496, 783.99, 783.99, Wave::Square, 0.35, 2.0, 2.0);
+        note(b, 283, 496, 1046.5, 1046.5, Wave::Square, 0.3, 2.0, 2.0);
+        note(b, 283, 496, 1318.51, 1318.51, Wave::Saw, 0.15, 2.0, 2.0);
     } else if (id == u"sparkle_chime"_qs) {
         const double f[] = { 1567.98, 2093.0, 2637.02, 3135.96, 2637.02, 3520.0 };
         for (int i = 0; i < 6; ++i)
-            note(b, i * 45, 260, f[i], f[i], Wave::Sine, 0.7, 9.0, 1.0, 0.2);
+            note(b, i * 53, 307, f[i], f[i], Wave::Sine, 0.7, 9.0, 1.0, 0.2);
     } else if (id == u"harp_gliss"_qs) {
         const double f[] = { 523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51 };
         for (int i = 0; i < 8; ++i)
-            note(b, i * 40, 380, f[i], f[i], Wave::Triangle, 0.7, 5.0, 2.0);
+            note(b, i * 47, 448, f[i], f[i], Wave::Triangle, 0.7, 5.0, 2.0);
     } else if (id == u"double_check_alert"_qs) {
         // Three rising pulses, a pause, then two high alarm blips: clearly not a coin.
-        note(b, 0, 90, 880.0, 880.0, Wave::Square, 0.5, 1.0, 2.0);
-        note(b, 120, 90, 1174.66, 1174.66, Wave::Square, 0.5, 1.0, 2.0);
-        note(b, 240, 110, 880.0, 880.0, Wave::Square, 0.5, 1.0, 2.0);
-        note(b, 430, 70, 1760.0, 1760.0, Wave::Saw, 0.45, 1.0, 1.0);
-        note(b, 530, 120, 1760.0, 1760.0, Wave::Saw, 0.45, 1.0, 1.0);
+        note(b, 0, 106, 880.0, 880.0, Wave::Square, 0.5, 1.0, 2.0);
+        note(b, 142, 106, 1174.66, 1174.66, Wave::Square, 0.5, 1.0, 2.0);
+        note(b, 283, 130, 880.0, 880.0, Wave::Square, 0.5, 1.0, 2.0);
+        note(b, 507, 83, 1760.0, 1760.0, Wave::Saw, 0.45, 1.0, 1.0);
+        note(b, 625, 142, 1760.0, 1760.0, Wave::Saw, 0.45, 1.0, 1.0);
     } else if (id == u"sonar_ping"_qs) {
         note(b, 0, 900, 1200.0, 1180.0, Wave::Sine, 0.9, 3.0, 2.0);
         note(b, 380, 600, 1200.0, 1180.0, Wave::Sine, 0.3, 4.0, 2.0);
@@ -510,6 +512,70 @@ QByteArray applyVolume(const QByteArray &pcm, int volumePercent)
     return out;
 }
 
+#if defined(BS_HAS_QT_MULTIMEDIA)
+QByteArray convertMono22050ToFormat(const QByteArray &mono22050Int16, const QAudioFormat &targetFmt)
+{
+    const int inFrames = mono22050Int16.size() / 2;
+    const int channels = targetFmt.channelCount();
+    const int rate = targetFmt.sampleRate();
+    const int bps = targetFmt.bytesPerSample();
+    if (inFrames <= 0 || channels <= 0 || rate <= 0 || bps <= 0 || !targetFmt.isValid())
+        return { };
+    const auto sf = targetFmt.sampleFormat();
+    if (sf != QAudioFormat::Float && sf != QAudioFormat::Int16 && sf != QAudioFormat::Int32 && sf != QAudioFormat::UInt8)
+        return { };
+
+    const auto *src = reinterpret_cast<const qint16 *>(mono22050Int16.constData());
+    const qint64 outFrames = std::max<qint64>(1, qRound64(double(inFrames) * double(rate) / double(kRate)));
+    const qint64 tailFrames = qRound64(double(rate) * 0.080);
+    QByteArray out;
+    out.resize(qsizetype((outFrames + tailFrames) * channels * bps));
+    char *dst = out.data();
+
+    auto encode = [&](double v) {
+        v = std::clamp(v, -1.0, 1.0);
+        switch (sf) {
+        case QAudioFormat::Float: {
+            const float f = float(v);
+            std::memcpy(dst, &f, sizeof(f));
+            break;
+        }
+        case QAudioFormat::Int16: {
+            const qint16 s = qint16(std::lround(v * 32767.0));
+            std::memcpy(dst, &s, sizeof(s));
+            break;
+        }
+        case QAudioFormat::Int32: {
+            const qint32 s = qint32(std::llround(v * 2147483647.0));
+            std::memcpy(dst, &s, sizeof(s));
+            break;
+        }
+        case QAudioFormat::UInt8: {
+            dst[0] = char(quint8(std::clamp(std::lround(v * 127.0) + 128, 0L, 255L)));
+            break;
+        }
+        default:
+            break;
+        }
+        dst += bps;
+    };
+
+    for (qint64 i = 0; i < outFrames; ++i) {
+        const double sp = double(i) * double(kRate) / double(rate);
+        const qint64 i0 = std::min<qint64>(inFrames - 1, qint64(sp));
+        const qint64 i1 = std::min<qint64>(inFrames - 1, i0 + 1);
+        const double frac = sp - double(i0);
+        const double v = (double(src[i0]) * (1.0 - frac) + double(src[i1]) * frac) / 32767.0;
+        for (int c = 0; c < channels; ++c)
+            encode(v);
+    }
+    for (qint64 i = 0; i < tailFrames * channels; ++i)
+        encode(0.0);
+    return out;
+}
+
+#endif
+
 void playPcm(const QByteArray &pcm)
 {
     if (pcm.isEmpty())
@@ -523,12 +589,35 @@ void playPcm(const QByteArray &pcm)
     const QAudioDevice dev = QMediaDevices::defaultAudioOutput();
     if (dev.isNull())
         return;
-    QAudioFormat fmt;
-    fmt.setSampleRate(kRate);
-    fmt.setChannelCount(1);
-    fmt.setSampleFormat(QAudioFormat::Int16);
-    if (!dev.isFormatSupported(fmt))
+
+    // v2.5.6: play in the device's own preferred format. Feeding 22050 Hz mono into a
+    // 48 kHz stereo WASAPI stream made every sound play too fast and high-pitched.
+    QAudioFormat fmt = dev.preferredFormat();
+    const auto supported = [](const QAudioFormat &f) {
+        const auto s = f.sampleFormat();
+        return f.isValid() && f.sampleRate() > 0 && f.channelCount() > 0
+               && (s == QAudioFormat::Float || s == QAudioFormat::Int16 || s == QAudioFormat::Int32 || s == QAudioFormat::UInt8);
+    };
+    if (!supported(fmt) || !dev.isFormatSupported(fmt)) {
+        QAudioFormat f48;
+        f48.setSampleRate(48000);
+        f48.setChannelCount(2);
+        f48.setSampleFormat(QAudioFormat::Int16);
+        QAudioFormat f22;
+        f22.setSampleRate(kRate);
+        f22.setChannelCount(1);
+        f22.setSampleFormat(QAudioFormat::Int16);
+        if (dev.isFormatSupported(f48))
+            fmt = f48;
+        else if (dev.isFormatSupported(f22))
+            fmt = f22;
+        else
+            return;
+    }
+    const QByteArray out = convertMono22050ToFormat(pcm, fmt);
+    if (out.isEmpty())
         return;
+
     static QPointer<QAudioSink> s_sink;
     if (s_sink) {
         s_sink->disconnect();
@@ -539,7 +628,7 @@ void playPcm(const QByteArray &pcm)
     auto *sink = new QAudioSink(dev, fmt, qApp);
     s_sink = sink;
     auto *buf = new QBuffer(sink);
-    buf->setData(pcm);
+    buf->setData(out);
     buf->open(QIODevice::ReadOnly);
     QObject::connect(sink, &QAudioSink::stateChanged, sink, [sink](QAudio::State st) {
         if (st == QAudio::IdleState || st == QAudio::StoppedState) {

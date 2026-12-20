@@ -1,3 +1,6 @@
+#if defined(BS_HAS_QT_MULTIMEDIA)
+#  include <QtMultimedia/QAudioFormat>
+#endif
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -52,5 +55,12 @@ void applyPreset(Preset preset);
 // Plays a choice at the master volume (respects the same test/offscreen guards as playFeedbackTone).
 void preview(const QString &choice, View::FeedbackTone tone = View::FeedbackTone::NewPart);
 void playPcm(const QByteArray &pcm);
+
+// v2.5.6: converts 22050 Hz mono Int16 PCM into the output device's preferred format
+// (linear resample to targetFmt.sampleRate(), duplicate to every channel, encode as
+// Float/Int16/Int32/UInt8) and appends ~80 ms of trailing silence. Empty on empty/invalid input.
+#if defined(BS_HAS_QT_MULTIMEDIA)
+QByteArray convertMono22050ToFormat(const QByteArray &mono22050Int16, const QAudioFormat &targetFmt);
+#endif
 
 } // namespace CockpitSounds

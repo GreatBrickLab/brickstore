@@ -1714,53 +1714,10 @@ void View::playFeedbackTone(FeedbackTone tone)
     const int toneIdx = static_cast<int>(tone);
     if (toneIdx >= 0 && toneIdx < 9)
         ++s_feedbackToneCounts[toneIdx];
-    if (qEnvironmentVariableIsSet("BS_DISABLE_AUDIO")
-        || QCoreApplication::applicationName().contains(u"tst_"_qs)
-        || QGuiApplication::platformName() == u"offscreen"_qs) {
-        return;
-    }
-#if defined(BS_HAS_QT_MULTIMEDIA)
-    const QAudioDevice dev = QMediaDevices::defaultAudioOutput();
-    if (dev.isNull())
-        return;
-
-    QAudioFormat fmt;
-    fmt.setSampleRate(22050);
-    fmt.setChannelCount(1);
-    fmt.setSampleFormat(QAudioFormat::Int16);
-    if (!dev.isFormatSupported(fmt))
-        return;
-
-    const QByteArray pcm = CockpitSounds::applyVolume(synthesizeFeedbackTonePcm(tone, fmt.sampleRate()),
+    // v2.5.6: same format-matched playback path as the Sorting Sounds dialog previews.
+    const QByteArray pcm = CockpitSounds::applyVolume(synthesizeFeedbackTonePcm(tone, 22050),
                                                       CockpitSounds::masterVolume());
-    if (pcm.isEmpty())
-        return;
-
-    // Cancel/replace any currently playing sink cleanly so back-to-back tones never drop or mask on Windows ARM64
-    static QPointer<QAudioSink> s_activeSink;
-    if (s_activeSink) {
-        s_activeSink->disconnect();
-        s_activeSink->stop();
-        s_activeSink->deleteLater();
-        s_activeSink = nullptr;
-    }
-
-    auto *sink = new QAudioSink(dev, fmt, qApp);
-    s_activeSink = sink;
-    auto *buf = new QBuffer(sink);
-    buf->setData(pcm);
-    buf->open(QIODevice::ReadOnly);
-    QObject::connect(sink, &QAudioSink::stateChanged, sink, [sink](QAudio::State st) {
-        if (st == QAudio::IdleState || st == QAudio::StoppedState) {
-            if (s_activeSink == sink)
-                s_activeSink = nullptr;
-            sink->deleteLater();
-        }
-    });
-    sink->start(buf);
-#else
-    Q_UNUSED(tone)
-#endif
+    CockpitSounds::playPcm(pcm);
 }
 
 void View::applyCockpitTableStyle()

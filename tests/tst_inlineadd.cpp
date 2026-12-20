@@ -4,6 +4,10 @@
 #include <QFrame>
 #include <QPointer>
 #include "desktop/cockpitsounds.h"
+#include "desktop/documentdelegate.h"
+#include <QTableView>
+#include <QStyledItemDelegate>
+#include <QtMultimedia/QAudioFormat>
 #include <QFocusEvent>
 #include <QMenuBar>
 #include <QTreeView>
@@ -5679,6 +5683,156 @@ private slots:
         outside.imageSize = QSizeF(400, 300);
         QCOMPARE(Scanner::Core::cropPhotoToBoundingBox(photo, outside), photo);
         QVERIFY(Scanner::Core::cropPhotoToBoundingBox(QImage(), bb).isNull());
+    }
+
+
+    void testV256AudioFormatConversion()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        const int inFrames = 22050; // 1 second
+        QByteArray in(inFrames * 2, Qt::Uninitialized);
+        for (int i = 0; i < inFrames; ++i) {
+            const qint16 v = qint16(12000.0 * std::sin(2.0 * M_PI * 440.0 * i / 22050.0));
+            std::memcpy(in.data() + i * 2, &v, 2);
+        }
+        QVERIFY(CockpitSounds::convertMono22050ToFormat(QByteArray(), QAudioFormat()).isEmpty());
+
+        QAudioFormat f1;
+        f1.setSampleRate(48000);
+        f1.setChannelCount(2);
+        f1.setSampleFormat(QAudioFormat::Float);
+        const QByteArray o1 = CockpitSounds::convertMono22050ToFormat(in, f1);
+        const int frames1 = 48000 + qRound(48000 * 0.080);
+        QCOMPARE(o1.size(), frames1 * 2 * int(sizeof(float)));
+        for (int i = 0; i < 48000; ++i) {
+            float l = 0, r = 0;
+            std::memcpy(&l, o1.constData() + (i * 2) * 4, 4);
+            std::memcpy(&r, o1.constData() + (i * 2 + 1) * 4, 4);
+            QVERIFY(std::isfinite(l) && std::isfinite(r));
+            QVERIFY(l >= -1.0f && l <= 1.0f);
+            QCOMPARE(l, r);
+        }
+        for (int i = 48000; i < frames1; ++i) {
+            float l = 1;
+            std::memcpy(&l, o1.constData() + (i * 2) * 4, 4);
+            QCOMPARE(l, 0.0f);
+        }
+
+        QAudioFormat f2;
+        f2.setSampleRate(44100);
+        f2.setChannelCount(2);
+        f2.setSampleFormat(QAudioFormat::Int16);
+        const QByteArray o2 = CockpitSounds::convertMono22050ToFormat(in, f2);
+        const int frames2 = 44100 + qRound(44100 * 0.080);
+        QCOMPARE(o2.size(), frames2 * 2 * 2);
+        for (int i = 0; i < 44100; ++i) {
+            qint16 l = 0, r = 0;
+            std::memcpy(&l, o2.constData() + (i * 2) * 2, 2);
+            std::memcpy(&r, o2.constData() + (i * 2 + 1) * 2, 2);
+            QCOMPARE(l, r);
+        }
+#endif
+    }
+
+    static QImage v256RenderCell(QTableView *tv, const QModelIndex &idx)
+    {
+        QStyleOptionViewItem opt;
+        opt.initFrom(tv);
+        opt.widget = tv;
+        opt.rect = QRect(QPoint(0, 0), tv->visualRect(idx).size().expandedTo(QSize(40, 20)));
+        opt.font = tv->font();
+        opt.fontMetrics = QFontMetrics(tv->font());
+        QImage img(opt.rect.size() * 2, QImage::Format_ARGB32_Premultiplied);
+        img.setDevicePixelRatio(2.0);
+        img.fill(Qt::transparent);
+        QPainter pt(&img);
+        tv->itemDelegateForIndex(idx)->paint(&pt, opt, idx);
+        pt.end();
+        return img;
+    }
+
+    static int v256InkRows(const QImage &img, const QColor &bg)
+    {
+        int rows = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                const QColor c = img.pixelColor(x, y);
+                if (std::abs(c.lightness() - bg.lightness()) > 40) { ++rows; break; }
+            }
+        }
+        return rows;
+    }
+
+    void testV256TextSliderScalesAllColumnsAndExcludedPaint()
+    {
+        auto *mw = MainWindow::inst();
+        QVERIFY(mw);
+        mw->setSortingCockpitMode(true);
+        waitMs(200);
+        auto *view = mw->activeView();
+        QVERIFY(view);
+        QVERIFY(view->isCockpitMode());
+        auto *model = view->model();
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        const auto *item = findPart("3001");
+        QVERIFY(item);
+        auto *lot = new Lot(item, BrickLink::core()->color(5));
+        lot->setQuantity(12);
+        lot->setPrice(1.25);
+        lot->setRemarks(u"remark"_qs);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(150);
+        auto *tv = view->tableView();
+        const int oldPt = view->cockpitTextSizePt();
+
+        struct Cell { int col; int inkSmall; int inkBig; };
+        QVector<Cell> cells { { DocumentModel::PartNo, 0, 0 }, { DocumentModel::Quantity, 0, 0 },
+                              { DocumentModel::Price, 0, 0 }, { DocumentModel::Description, 0, 0 } };
+        view->setCockpitTextSizePt(9);
+        waitMs(120);
+        for (auto &c : cells) {
+            const QImage im = v256RenderCell(tv, model->index(0, c.col));
+            c.inkSmall = v256InkRows(im, im.pixelColor(1, 1));
+        }
+        view->setCockpitTextSizePt(16);
+        waitMs(120);
+        for (auto &c : cells) {
+            const QImage im = v256RenderCell(tv, model->index(0, c.col));
+            c.inkBig = v256InkRows(im, im.pixelColor(1, 1));
+            qInfo() << "col" << c.col << "ink 9pt" << c.inkSmall << "16pt" << c.inkBig;
+            QVERIFY2(c.inkBig > c.inkSmall, qPrintable(u"column %1 text did not grow with the Text slider"_qs.arg(c.col)));
+        }
+        QCOMPARE(tv->font().pointSize(), 16);
+
+        // Excluded row paint sanity, also while selected, in the current theme.
+        Lot ex = *model->lot(model->index(0, 0));
+        ex.setStatus(BrickLink::Status::Exclude);
+        model->changeLot(model->lot(model->index(0, 0)), ex);
+        waitMs(120);
+        const auto *l0 = model->lot(model->index(0, 0));
+        QCOMPARE(l0->status(), BrickLink::Status::Exclude);
+        tv->selectRow(0);
+        for (int col : { int(DocumentModel::Picture), int(DocumentModel::PartNo), int(DocumentModel::Description),
+                         int(DocumentModel::Color), int(DocumentModel::Quantity), int(DocumentModel::Price),
+                         int(DocumentModel::Status) }) {
+            const QImage im = v256RenderCell(tv, model->index(0, col));
+            QVERIFY(!im.isNull());
+        }
+        const QImage pic = v256RenderCell(tv, model->index(0, DocumentModel::Picture));
+        pic.save(u"/tmp/v256-excluded-picture.png"_qs);
+        v256RenderCell(tv, model->index(0, DocumentModel::Description)).save(u"/tmp/v256-excluded-desc.png"_qs);
+        tv->viewport()->grab().save(u"/tmp/v256-excluded-viewport.png"_qs);
+        const QColor edge = pic.pixelColor(2, pic.height() / 2);
+        QVERIFY2(edge.red() > edge.green() + 40 && edge.red() > edge.blue() + 40, "excluded image cell should show the red left accent bar");
+
+        model->undoStack()->undo();
+        waitMs(80);
+        view->setCockpitTextSizePt(oldPt);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        mw->setSortingCockpitMode(false);
+        waitMs(100);
     }
 
     void cleanupTestCase()
