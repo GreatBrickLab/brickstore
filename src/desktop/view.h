@@ -174,12 +174,15 @@ public:
     static bool isObservedColor(const BrickLink::Item *item, const BrickLink::Color *color);
     static QVector<const BrickLink::Color *> observedColorsForItem(const BrickLink::Item *item);
     static int colorSetCount(const BrickLink::Item *item, const BrickLink::Color *color);
+    // True when color 0 "(Not Applicable)" is a valid color for the item (sticker sheets, items without colors).
+    static bool itemUsesNotApplicableColor(const BrickLink::Item *item);
 
     void toggleMinifigBreakdown(BrickLink::Lot *lot);
     void closeMinifigBreakdown();
     // v2.5 interactive minifig breakdown
     BrickLink::Lot *addMinifigComponent(BrickLink::Lot *fig, const BrickLink::Item *item,
                                        const BrickLink::Color *color, int quantity);
+    bool restorePartOutFig(BrickLink::Lot *fig);
     int partOutMinifig(BrickLink::Lot *fig, bool removeFig);
     double priceGuideValueFor(const BrickLink::Item *item, const BrickLink::Color *color,
                               BrickLink::Condition condition);
@@ -333,6 +336,8 @@ private:
     bool                 m_colorLockEnabled = false;
     bool                 m_applyingColorLock = false;
     bool                 m_addingMinifigParts = false;
+    QHash<BrickLink::Lot *, BrickLink::Lot *> m_minifigInsertAfter;
+    QHash<BrickLink::Lot *, QVector<BrickLink::Lot *>> m_partOutAddedLots;
     const BrickLink::Color *m_lockedColor = nullptr;
     BrickLink::Lot *     m_lastPhoneScanLot = nullptr;
     void applyColorLockToLot(BrickLink::Lot *lot);

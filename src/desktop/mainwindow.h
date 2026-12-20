@@ -190,6 +190,8 @@ private:
     QDockWidget *m_dockVariants = nullptr;
     QDockWidget *m_dockAnalytics = nullptr;
     QDockWidget *m_dockCatalog = nullptr;
+    QDockWidget *m_dockComesIn = nullptr;
+    TaskInventoryWidget *m_cockpitComesInWidget = nullptr;
     QDockWidget *m_dockColors = nullptr;
     QDockWidget *m_dockWebcam = nullptr;
     CockpitColorPickerWidget *m_colorPickerWidget = nullptr;

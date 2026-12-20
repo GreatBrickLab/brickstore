@@ -630,7 +630,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     hLayout->setContentsMargins(8, 5, 8, 5);
     hLayout->setSpacing(5);
 
-    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.5"), m_headerBar);
+    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.5.1"), m_headerBar);
     m_brandBadge->setObjectName(u"CockpitBrandBadge"_qs);
 
     m_docTitleEdit = new QLineEdit(tr("Untitled"), m_headerBar);
@@ -1519,8 +1519,14 @@ CockpitInspectorWidget::CockpitInspectorWidget(QWidget *parent)
 
 CockpitInspectorWidget::~CockpitInspectorWidget()
 {
+    m_destroying = true;
 #if defined(BS_HAS_QT_MULTIMEDIA)
-    stopWebcam();
+    if (m_captureSession)
+        m_captureSession->setCamera(nullptr);
+    if (m_camera) {
+        m_camera->stop();
+        m_camera.reset();
+    }
 #endif
 }
 
@@ -3495,6 +3501,9 @@ void CockpitInspectorWidget::startWebcam()
 
 void CockpitInspectorWidget::stopWebcam()
 {
+    // Child widgets can already be gone while the inspector is being torn down at exit.
+    if (m_destroying)
+        return;
     if (m_captureSession)
         m_captureSession->setCamera(nullptr);
     if (m_camera) {

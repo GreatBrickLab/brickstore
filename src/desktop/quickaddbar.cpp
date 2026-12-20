@@ -19,6 +19,7 @@
 #include <QIcon>
 #include <QInputDialog>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPixmap>
@@ -108,6 +109,19 @@ QuickAddBar::QuickAddBar(QWidget *parent)
     m_completer->setCaseSensitivity(Qt::CaseInsensitive);
     m_completer->setMaxVisibleItems(12);
     m_completer->popup()->setMinimumWidth(360);
+    m_completer->popup()->setIconSize(QSize(36, 36));
+    m_completer->popup()->setMouseTracking(true);
+    m_completer->popup()->viewport()->setMouseTracking(true);
+    m_completer->popup()->viewport()->installEventFilter(this);
+    m_completer->popup()->installEventFilter(this);
+    m_searchEdit->setMouseTracking(true);
+    if (BrickLink::core() && BrickLink::core()->pictureCache()) {
+        connect(BrickLink::core()->pictureCache(), &BrickLink::PictureCache::pictureUpdated, this,
+                [this](const BrickLink::PictureRef &) {
+            if (m_hoverPreview && m_hoverPreview->isVisible() && m_hoverItem)
+                showHoverPreview(m_hoverItem, m_hoverColor, m_hoverPreview->pos() - QPoint(18, 12));
+        });
+    }
     m_searchEdit->setCompleter(m_completer);
 
     m_searchTimer = new QTimer(this);
@@ -253,6 +267,7 @@ QuickAddBar::QuickAddBar(QWidget *parent)
             const QVariant v = m_colorCombo->itemData(idx, ColorIdRole);
             if (v.isValid())
                 m_lastColorId = v.toUInt();
+            hideHoverPreview();
         }
     });
     connect(m_condCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
@@ -278,6 +293,7 @@ QuickAddBar::QuickAddBar(QWidget *parent)
 
 QuickAddBar::~QuickAddBar()
 {
+    delete m_hoverPreview;
     Config::inst()->setValue(u"MainWindow/QuickAddBar/ColorId"_qs, m_lastColorId);
 }
 
@@ -390,6 +406,7 @@ void QuickAddBar::selectItem(const BrickLink::Item *item)
     m_quickAddShowAllColors = false;
     populateColorsForItem(item);
     updateAddEnabled();
+    hideHoverPreview();
 }
 
 void QuickAddBar::selectColor(const BrickLink::Color *color)
@@ -491,7 +508,46 @@ void QuickAddBar::changeEvent(QEvent *e)
 
 bool QuickAddBar::eventFilter(QObject *watched, QEvent *event)
 {
+    if (m_completer && m_completer->popup() && (watched == m_completer->popup() || watched == m_completer->popup()->viewport())) {
+        if (event->type() == QEvent::MouseMove) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            const QModelIndex idx = m_completer->popup()->indexAt(me->pos());
+            if (idx.isValid()) {
+                const QByteArray fullId = idx.data(ItemFullIdRole).toByteArray();
+                if (fullId.size() >= 2) {
+                    if (const auto *it = BrickLink::core()->item(fullId.at(0), fullId.mid(1))) {
+                        const uint colorId = idx.data(Qt::UserRole + 2).toUInt();
+                        const auto *col = colorId ? BrickLink::core()->color(colorId) : it->defaultColor();
+                        showHoverPreview(it, col, m_completer->popup()->viewport()->mapToGlobal(me->pos()));
+                    }
+                }
+            } else {
+                hideHoverPreview();
+            }
+        } else if (event->type() == QEvent::Leave || event->type() == QEvent::Hide) {
+            hideHoverPreview();
+        }
+    }
+    if (watched == m_searchEdit) {
+        if (event->type() == QEvent::Enter && m_currentItem
+            && !(m_completer->popup() && m_completer->popup()->isVisible())) {
+            showHoverPreview(m_currentItem, currentColor(), m_searchEdit->mapToGlobal(QPoint(m_searchEdit->width(), m_searchEdit->height())));
+        } else if (event->type() == QEvent::Leave) {
+            if (!(m_completer->popup() && m_completer->popup()->isVisible()))
+                hideHoverPreview();
+        }
+    }
+    if (watched == m_searchEdit && (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress)
+        && m_searchEdit->text().trimmed().isEmpty()) {
+        QTimer::singleShot(0, this, [this]() { showQuickAddHistory(); });
+    }
     if (event->type() == QEvent::KeyPress) {
+        auto *down = static_cast<QKeyEvent *>(event);
+        if (watched == m_searchEdit && down->key() == Qt::Key_Down && m_searchEdit->text().trimmed().isEmpty()
+            && !(m_completer->popup() && m_completer->popup()->isVisible())) {
+            showQuickAddHistory();
+            return true;
+        }
         auto *ke = static_cast<QKeyEvent *>(event);
         const bool isEnter = (ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter);
         if (watched == m_searchEdit && isEnter) {
@@ -508,6 +564,29 @@ bool QuickAddBar::eventFilter(QObject *watched, QEvent *event)
         if (watched == m_qtySpin && isEnter) {
             onAddClicked();
             return true;
+        }
+        // After Quick-Add, focus stays in the cleared search box. With a row selected,
+        // Del and Ctrl+Z should still act on the document when the search box is empty.
+        if (watched == m_searchEdit && m_view && m_view->isCockpitMode() && m_searchEdit->text().isEmpty()
+            && !m_view->selectedLots().isEmpty()) {
+            if (ke->key() == Qt::Key_Delete && ke->modifiers() == Qt::NoModifier) {
+                if (m_view->softDeleteSelectedLots())
+                    return true;
+            }
+            if (ke->matches(QKeySequence::Undo)) {
+                if (auto *a = ActionManager::inst()->qAction("edit_undo")) {
+                    if (a->isEnabled())
+                        a->trigger();
+                    return true;
+                }
+            }
+            if (ke->matches(QKeySequence::Redo)) {
+                if (auto *a = ActionManager::inst()->qAction("edit_redo")) {
+                    if (a->isEnabled())
+                        a->trigger();
+                    return true;
+                }
+            }
         }
     }
     return QFrame::eventFilter(watched, event);
@@ -592,8 +671,6 @@ void QuickAddBar::populateColorsForItem(const BrickLink::Item *item)
         const auto &allColors = BrickLink::core()->colors();
         others.reserve(static_cast<qsizetype>(allColors.size()));
         for (const auto &c : allColors) {
-            if (c.id() == 0)
-                continue;
             if (!known.contains(&c))
                 others.append(&c);
         }
@@ -629,8 +706,9 @@ void QuickAddBar::populateColorsForItem(const BrickLink::Item *item)
     struct Row { const BrickLink::Color *col; int sets; bool custom; };
     QVector<Row> knownRows;
     const auto appears = item->appearsIn();
+    const bool usesNA = View::itemUsesNotApplicableColor(item);
     for (auto it = appears.cbegin(); it != appears.cend(); ++it) {
-        if (!it.key() || it.key()->id() == 0)
+        if (!it.key() || (it.key()->id() == 0 && !usesNA))
             continue;
         const int cnt = static_cast<int>(it.value().size());
         if (cnt > 0)
@@ -670,14 +748,23 @@ void QuickAddBar::populateColorsForItem(const BrickLink::Item *item)
         m_colorCombo->insertSeparator(m_colorCombo->count());
     }
 
+    if (usesNA) {
+        if (const auto *na = BrickLink::core()->color(0)) {
+            bool present = false;
+            for (const auto &r : knownRows) {
+                if (r.col == na) { present = true; break; }
+            }
+            if (!present)
+                knownRows.prepend(Row { na, setCount(item, na), false });
+        }
+    }
+
     for (const auto &r : std::as_const(knownRows))
         addColorRow(r.col, r.sets, r.custom);
 
     if (m_quickAddShowAllColors) {
         QVector<const BrickLink::Color *> others;
         for (const auto &c : BrickLink::core()->colors()) {
-            if (c.id() == 0)
-                continue;
             bool present = false;
             for (const auto &r : knownRows) {
                 if (r.col == &c) { present = true; break; }
@@ -699,16 +786,21 @@ void QuickAddBar::populateColorsForItem(const BrickLink::Item *item)
         m_colorCombo->setItemData(allRow, QStringLiteral("showAll"), ColorActionRole);
     } else {
         // No known colors: show everything so the dropdown is never empty.
-        for (const auto &c : BrickLink::core()->colors()) {
-            if (c.id() == 0)
-                continue;
+        for (const auto &c : BrickLink::core()->colors())
             addColorRow(&c, 0, false);
-        }
     }
 
     int targetIdx = -1;
     const BrickLink::Color *locked = (m_view && m_view->isColorLockEnabled()) ? m_view->lockedColor() : nullptr;
-    if (locked)
+    if (usesNA) {
+        bool onlyNA = true;
+        for (const auto &r : knownRows) {
+            if (r.col && r.col->id() != 0 && !r.custom) { onlyNA = false; break; }
+        }
+        if (onlyNA)
+            targetIdx = m_colorCombo->findData(0u, ColorIdRole);
+    }
+    if (targetIdx < 0 && locked)
         targetIdx = m_colorCombo->findData(locked->id(), ColorIdRole);
     if (targetIdx < 0 && !knownRows.isEmpty())
         targetIdx = m_colorCombo->findData(knownRows.constFirst().col->id(), ColorIdRole);
@@ -748,6 +840,8 @@ void QuickAddBar::updateSuggestions()
     for (const auto *it : ranked) {
         auto *rowItem = new QStandardItem(formatSuggestionLabel(it));
         rowItem->setData(it->itemTypeAndId(), ItemFullIdRole);
+        const BrickLink::Color *thumbColor = it->defaultColor();
+        rowItem->setIcon(itemThumbnailIcon(it, thumbColor));
         m_completerModel->appendRow(rowItem);
     }
 
@@ -769,8 +863,15 @@ void QuickAddBar::onCompletionActivated(const QModelIndex &index)
     const QByteArray fullId = index.data(ItemFullIdRole).toByteArray();
     if (fullId.size() < 2)
         return;
-    if (const auto *it = BrickLink::core()->item(fullId.at(0), fullId.mid(1)))
+    if (const auto *it = BrickLink::core()->item(fullId.at(0), fullId.mid(1))) {
         selectItem(it);
+        const uint colorId = index.data(Qt::UserRole + 2).toUInt();
+        if (m_showingQuickAddHistory && colorId != 0) {
+            if (const auto *col = BrickLink::core()->color(colorId))
+                selectColor(col);
+        }
+        m_showingQuickAddHistory = false;
+    }
 }
 
 const BrickLink::Item *QuickAddBar::resolveCurrentInput()
@@ -847,6 +948,8 @@ bool QuickAddBar::addCurrentItem()
     m_statusLabel->setToolTip(fullMsg);
     m_statusIsError = false;
     showStatus(tr("✓ %1× %2").arg(qty).arg(itemId));
+
+    rememberQuickAddHistory(item, color);
 
     if (m_view && m_view->isCockpitMode()) {
         m_searchEdit->clear();
@@ -1002,6 +1105,14 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
             selectColor(best.color);
         else if (!best.item->knownColors().contains(currentColor()) && !best.item->knownColors().isEmpty())
             selectColor(best.item->knownColors().constFirst());
+    }
+    if (View::itemUsesNotApplicableColor(best.item)) {
+        bool onlyNA = true;
+        for (const auto *kc : best.item->knownColors()) {
+            if (kc && kc->id() != 0) { onlyNA = false; break; }
+        }
+        if (onlyNA || !best.item->itemType() || !best.item->itemType()->hasColors())
+            selectColor(BrickLink::core()->color(0));
     }
 
     const QString itemId = QString::fromLatin1(best.item->id());
@@ -1450,3 +1561,119 @@ void QuickAddBar::publishPhoneColorSync(bool ok, const QString &bannerText)
 #endif
 }
 
+
+void QuickAddBar::rememberQuickAddHistory(const BrickLink::Item *item, const BrickLink::Color *color)
+{
+    if (!item)
+        return;
+    const QString entry = QString(QChar::fromLatin1(item->itemTypeId())) + u":"_qs
+        + QString::fromLatin1(item->id()) + u":"_qs
+        + QString::number(color ? color->id() : 0);
+    QStringList hist = Config::inst()->value(u"MainWindow/SortingCockpit/QuickAddHistory"_qs).toStringList();
+    hist.removeAll(entry);
+    // Also drop older entries for the same item so the latest color wins.
+    const QString prefix = QString(QChar::fromLatin1(item->itemTypeId())) + u":"_qs + QString::fromLatin1(item->id()) + u":"_qs;
+    for (int i = hist.size() - 1; i >= 0; --i) {
+        if (hist.at(i).startsWith(prefix))
+            hist.removeAt(i);
+    }
+    hist.prepend(entry);
+    while (hist.size() > 20)
+        hist.removeLast();
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/QuickAddHistory"_qs, hist);
+}
+
+void QuickAddBar::showQuickAddHistory()
+{
+    if (!m_searchEdit || !m_searchEdit->text().trimmed().isEmpty() || !BrickLink::core())
+        return;
+    const QStringList hist = Config::inst()->value(u"MainWindow/SortingCockpit/QuickAddHistory"_qs).toStringList();
+    m_completerModel->clear();
+    m_showingQuickAddHistory = false;
+    for (const QString &entry : hist) {
+        const QStringList parts = entry.split(u':');
+        if (parts.size() != 3 || parts.at(0).isEmpty())
+            continue;
+        const auto *item = BrickLink::core()->item(parts.at(0).at(0).toLatin1(), parts.at(1).toLatin1());
+        if (!item)
+            continue;
+        const auto *color = BrickLink::core()->color(parts.at(2).toUInt());
+        QString label = u"Recent  "_qs + formatSuggestionLabel(item);
+        if (color && color->id() != 0)
+            label += u"  · "_qs + color->name();
+        auto *rowItem = new QStandardItem(label);
+        rowItem->setData(item->itemTypeAndId(), ItemFullIdRole);
+        rowItem->setData(color ? color->id() : 0u, Qt::UserRole + 2);
+        rowItem->setIcon(itemThumbnailIcon(item, color ? color : item->defaultColor()));
+        m_completerModel->appendRow(rowItem);
+        m_showingQuickAddHistory = true;
+    }
+    if (m_showingQuickAddHistory && m_searchEdit->hasFocus())
+        m_completer->complete();
+}
+
+
+QIcon QuickAddBar::itemThumbnailIcon(const BrickLink::Item *item, const BrickLink::Color *color)
+{
+    if (!item || !BrickLink::core() || !BrickLink::core()->pictureCache())
+        return colorSwatchIcon(color);
+    if (auto pic = BrickLink::core()->pictureCache()->picture(item, color, true);
+        pic && pic->isValid() && !pic->image().isNull()) {
+        return QIcon(QPixmap::fromImage(pic->image().scaled(36, 36, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+    }
+    return colorSwatchIcon(color);
+}
+
+
+void QuickAddBar::hideHoverPreview()
+{
+    if (m_hoverPreview)
+        m_hoverPreview->hide();
+    m_hoverItem = nullptr;
+}
+
+void QuickAddBar::showHoverPreview(const BrickLink::Item *item, const BrickLink::Color *color, const QPoint &globalPos)
+{
+    if (!item)
+        return;
+    if (!m_hoverPreview) {
+        m_hoverPreview = new QFrame(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
+        m_hoverPreview->setObjectName(u"QuickAddHoverPreview"_qs);
+        m_hoverPreview->setAttribute(Qt::WA_ShowWithoutActivating);
+        m_hoverPreview->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_hoverPreview->setStyleSheet(u"QFrame#QuickAddHoverPreview { background: #161b22; border: 1px solid #388bfd; border-radius: 8px; } QLabel { color: #e6edf3; background: transparent; }"_qs);
+        auto *lay = new QVBoxLayout(m_hoverPreview);
+        lay->setContentsMargins(8, 8, 8, 8);
+        lay->setSpacing(6);
+        m_hoverImage = new QLabel(m_hoverPreview);
+        m_hoverImage->setFixedSize(160, 160);
+        m_hoverImage->setAlignment(Qt::AlignCenter);
+        m_hoverText = new QLabel(m_hoverPreview);
+        m_hoverText->setWordWrap(true);
+        m_hoverText->setFixedWidth(160);
+        lay->addWidget(m_hoverImage, 0, Qt::AlignCenter);
+        lay->addWidget(m_hoverText);
+    }
+    m_hoverItem = item;
+    m_hoverColor = color;
+    QPixmap pm;
+    if (BrickLink::core() && BrickLink::core()->pictureCache()) {
+        if (auto pic = BrickLink::core()->pictureCache()->picture(item, color, true);
+            pic && pic->isValid() && !pic->image().isNull()) {
+            pm = QPixmap::fromImage(pic->image().scaled(160, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        }
+    }
+    if (pm.isNull())
+        m_hoverImage->setText(tr("Loading…"));
+    else {
+        m_hoverImage->setPixmap(pm);
+        m_hoverImage->setText(QString());
+    }
+    QString text = QString::fromLatin1(item->id()) + u" — "_qs + item->name();
+    if (color && color->id() != 0)
+        text += u"\n"_qs + color->name();
+    m_hoverText->setText(text);
+    m_hoverPreview->adjustSize();
+    m_hoverPreview->move(globalPos + QPoint(18, 12));
+    m_hoverPreview->show();
+}

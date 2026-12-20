@@ -545,6 +545,9 @@ void MainWindow::createCentralWidget()
     m_dockVariants  = makeCockpitDock(tr("Variants"),  u"CockpitDockVariants"_qs,  m_cockpitInspector->variantsPanel());
     m_dockAnalytics = makeCockpitDock(tr("Analytics"), u"CockpitDockAnalytics"_qs, m_cockpitInspector->analyticsPanel());
     m_dockCatalog   = makeCockpitDock(tr("Catalog"),   u"CockpitDockCatalog"_qs,   m_cockpitInspector->catalogPanel());
+    // "Comes In" uses the same TaskInventoryWidget as Classic view; it follows the active document/selection.
+    m_cockpitComesInWidget = new TaskInventoryWidget(m_cockpitMainWindow);
+    m_dockComesIn = makeCockpitDock(tr("Comes In"), u"CockpitDockComesIn"_qs, m_cockpitComesInWidget);
 
     m_cockpitMainWindow->addDockWidget(Qt::LeftDockWidgetArea, m_dockDrawers);
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockColors);
@@ -554,6 +557,8 @@ void MainWindow::createCentralWidget()
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockVariants);
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockAnalytics);
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockCatalog);
+    m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockComesIn);
+    m_dockComesIn->setVisible(false);
 
     // Build Panels menu on the Slim Top Bar
     m_cockpitPanelsMenu = new QMenu(m_cockpitTopBar);
@@ -1478,6 +1483,7 @@ void MainWindow::applyCockpitLayoutPreset(CockpitLayoutPreset preset)
         m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockWebcam);
         m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockAnalytics);
         m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockCatalog);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockComesIn);
         m_dockDrawers->setVisible(true);
         m_dockViewer3D->setVisible(true);
         m_dockVariants->setVisible(true);
@@ -1518,6 +1524,8 @@ void MainWindow::applyCockpitLayoutPreset(CockpitLayoutPreset preset)
                 d->setVisible(d != m_dockWebcam);
         }
         m_dockVariants->raise();
+        if (m_dockComesIn)
+            m_dockComesIn->setVisible(false);
         m_cockpitMainWindow->resizeDocks({ m_dockDrawers }, { 210 }, Qt::Horizontal);
         m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockViewer3D, m_dockVariants }, { 340, 340, 340 }, Qt::Horizontal);
         m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockViewer3D, m_dockVariants }, { 125, 255, 270 }, Qt::Vertical);

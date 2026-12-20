@@ -264,8 +264,23 @@ void TableView::changeEvent(QEvent *e)
     QTableView::changeEvent(e);
 }
 
+bool TableView::event(QEvent *e)
+{
+    // In Sorting Cockpit, Del soft-deletes. The window-wide edit_delete shortcut
+    // would otherwise consume Del first and permanently remove the row.
+    if (e->type() == QEvent::ShortcutOverride && m_view && m_view->isCockpitMode()) {
+        auto *ke = static_cast<QKeyEvent *>(e);
+        if (ke->key() == Qt::Key_Delete && ke->modifiers() == Qt::NoModifier && state() != EditingState) {
+            e->accept();
+            return true;
+        }
+    }
+    return QTableView::event(e);
+}
+
 void TableView::keyPressEvent(QKeyEvent *e)
 {
+
     // QAbstractItemView thinks it is a good idea to handle 'copy', but we don't want that
     if (e == QKeySequence::Copy) {
         e->ignore();
@@ -667,6 +682,19 @@ View::View(Document *document, QWidget *parent)
             }
         }
     });
+    connect(this, &View::lotAdded, this, [this](BrickLink::Lot *lot) {
+        if (!m_cockpitMode || !m_autoPriceEnabled || !lot || !m_model || !m_model->index(lot).isValid())
+            return;
+        if (!qFuzzyIsNull(lot->price()) || m_manualPriceLots.contains(lot))
+            return;
+        QTimer::singleShot(0, this, [this, lot]() {
+            if (m_cockpitMode && m_autoPriceEnabled && m_model && m_model->index(lot).isValid()
+                && qFuzzyIsNull(lot->price()) && !m_manualPriceLots.contains(lot)) {
+                requestAutoPriceForLot(lot, false);
+            }
+        });
+    });
+
     connect(m_model, &QAbstractItemModel::rowsInserted, this, [this, scheduleRebuildGroups](const QModelIndex &, int first, int last) {
         scheduleRebuildGroups();
         if (m_cockpitMode && m_model) {
@@ -1597,6 +1625,8 @@ bool View::restoreSoftDeletedLot(BrickLink::Lot *lot)
         return false;
     if (lot->status() != BrickLink::Status::Exclude)
         return false;
+    if (m_partOutAddedLots.contains(lot))
+        return restorePartOutFig(lot);
     BrickLink::Lot updated(*lot);
     updated.setStatus(BrickLink::Status::Include);
     m_model->changeLot(lot, updated);
@@ -2538,7 +2568,7 @@ struct CockpitColorPickerWidget::Impl {
     QLabel *photoThumb = nullptr;
     QVector<QToolButton *> photoRows;
     QWidget *eraHost = nullptr;
-    QHBoxLayout *eraLayout = nullptr;
+    QVBoxLayout *eraColumn = nullptr;
     QWidget *recentHost = nullptr;
     QHBoxLayout *recentLayout = nullptr;
     QToolButton *lockBtn = nullptr;
@@ -2560,14 +2590,17 @@ struct CockpitColorPickerWidget::Impl {
         wheelModeBtn->setChecked(mode == ModeWheel);
         groupsModeBtn->setChecked(mode == ModeGroups);
         listModeBtn->setChecked(mode == ModeList);
-        const bool showVisualExtras = (mode != ModeList);
         const bool showQuick = Config::inst()->value(u"MainWindow/SortingCockpit/ColorsPanel/ShowQuickStrip"_qs, true).toBool();
-        quickStripHost->setVisible(showVisualExtras && showQuick);
+        quickStripHost->setVisible(showQuick);
+        const bool showVisualExtras = (mode != ModeList);
         hoverReadout->setVisible(showVisualExtras);
         const QString key = (mode == ModeGroups) ? u"groups"_qs : ((mode == ModeList) ? u"list"_qs : u"wheel"_qs);
         Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, key);
         if (mode == ModeList) {
-            searchEdit->setFocus();
+            // Never steal keyboard focus into a hidden Colors panel: a hidden
+            // QLineEdit still receives Del and Ctrl+Z, so the table shortcuts stop working.
+            if (searchEdit && searchEdit->isVisible() && q->isVisible())
+                searchEdit->setFocus();
             listWidget->scrollToTop();
         }
     }
@@ -2746,11 +2779,13 @@ struct CockpitColorPickerWidget::Impl {
     void rebuildList()
     {
         listWidget->clear();
-        const QString filter = searchEdit->text().trimmed().toLower();
+        QString filter = searchEdit ? searchEdit->text().trimmed().toLower() : QString();
+        if (const auto *alias = View::resolveColorShorthand(filter))
+            filter = alias->name().toLower();
         const QVector<const BrickLink::Color *> &source = showAll ? allColors : knownWithSets;
 
         QVector<const BrickLink::Color *> ordered;
-        if (suggested && suggested->id() != 0 && (showAll || knownWithSets.contains(suggested)))
+        if (suggested && (suggested->id() != 0 || knownWithSets.contains(suggested)) && (showAll || knownWithSets.contains(suggested)))
             ordered.append(suggested);
         const QSet<uint> pinned = Config::inst()->pinnedColorIds();
         for (uint pid : pinned) {
@@ -2833,10 +2868,8 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
         "QListWidget::item { padding: 4px 6px; border-radius: 4px; } "
         "QListWidget::item:selected, QListWidget::item:hover { background: #0b5b75; color: #ffffff; }"_qs);
 
-    for (const BrickLink::Color &col : BrickLink::core()->colors()) {
-        if (col.id() != 0)
-            d->allColors.append(&col);
-    }
+    for (const BrickLink::Color &col : BrickLink::core()->colors())
+        d->allColors.append(&col);
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(10, 8, 10, 8);
@@ -2920,7 +2953,7 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     };
     addToggle(tr("Photo Match (Top 3)"), u"MainWindow/SortingCockpit/ColorsPanel/ShowPhotoMatch"_qs, u"CockpitColorTogglePhotoMatch"_qs);
     addToggle(tr("Look-Alike Era Compare"), u"MainWindow/SortingCockpit/ColorsPanel/ShowEraCompare"_qs, u"CockpitColorToggleEraCompare"_qs);
-    addToggle(tr("Recent Colors & Lock"), u"MainWindow/SortingCockpit/ColorsPanel/ShowRecentAndLock"_qs, u"CockpitColorToggleRecentLock"_qs);
+    addToggle(tr("Recent Colors && Lock"), u"MainWindow/SortingCockpit/ColorsPanel/ShowRecentAndLock"_qs, u"CockpitColorToggleRecentLock"_qs);
     addToggle(tr("Quick Swatches"), u"MainWindow/SortingCockpit/ColorsPanel/ShowQuickStrip"_qs, u"CockpitColorToggleQuickStrip"_qs);
     custMenu->addSeparator();
     auto *resetAct = custMenu->addAction(tr("Reset Defaults"));
@@ -3012,10 +3045,10 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     auto *eraTitle = new QLabel(tr("LOOK-ALIKE ERA COMPARE"), d->eraHost);
     eraTitle->setStyleSheet(u"QLabel { color: #8b949e; font-size: 10px; font-weight: 700; }"_qs);
     eraOuter->addWidget(eraTitle);
-    d->eraLayout = new QHBoxLayout();
-    d->eraLayout->setContentsMargins(0, 0, 0, 0);
-    d->eraLayout->setSpacing(6);
-    eraOuter->addLayout(d->eraLayout);
+    d->eraColumn = new QVBoxLayout();
+    d->eraColumn->setContentsMargins(0, 0, 0, 0);
+    d->eraColumn->setSpacing(6);
+    eraOuter->addLayout(d->eraColumn);
     smartLay->addWidget(d->eraHost);
 
     d->recentHost = new QWidget(d->smartHost);
@@ -3039,7 +3072,7 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     shortRow->setSpacing(6);
     d->shorthandEdit = new QLineEdit(this);
     d->shorthandEdit->setObjectName(u"CockpitColorShorthandEdit"_qs);
-    d->shorthandEdit->setPlaceholderText(tr("Type shorthand, e.g. lbg, dbg, rb, tan"));
+    d->shorthandEdit->setPlaceholderText(tr("Filter colors or type shorthand (lbg, dbg, rb, tan)..."));
     d->shorthandHint = new QLabel(this);
     d->shorthandHint->setObjectName(u"CockpitColorShorthandHint"_qs);
     d->shorthandHint->setStyleSheet(u"QLabel { color: #79c0ff; font-size: 11px; font-weight: 700; }"_qs);
@@ -3054,11 +3087,7 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
         } else {
             d->shorthandHint->clear();
         }
-        if (d->searchEdit && d->searchEdit->text() != text) {
-            const QSignalBlocker b(d->searchEdit);
-            d->searchEdit->setText(alias ? alias->name() : text);
-            d->rebuildList();
-        }
+        d->rebuildList();
     });
     connect(d->shorthandEdit, &QLineEdit::returnPressed, this, [this]() {
         const QString text = d->shorthandEdit->text().trimmed();
@@ -3147,11 +3176,7 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     auto *listLay = new QVBoxLayout(listPage);
     listLay->setContentsMargins(0, 0, 0, 0);
     listLay->setSpacing(6);
-    d->searchEdit = new QLineEdit(listPage);
-    d->searchEdit->setObjectName(u"CockpitColorSearchEdit"_qs);
-    d->searchEdit->setPlaceholderText(tr("Filter colors..."));
-    connect(d->searchEdit, &QLineEdit::textChanged, this, [this]() { d->rebuildList(); });
-    listLay->addWidget(d->searchEdit);
+    d->searchEdit = d->shorthandEdit;
 
     d->listWidget = new QListWidget(listPage);
     d->listWidget->setObjectName(u"CockpitColorListWidget"_qs);
@@ -3206,6 +3231,8 @@ void CockpitColorPickerWidget::setTarget(View *view, BrickLink::Lot *lot)
 {
     d->view = view;
     d->lot = lot;
+    if (QWidget *fw = QApplication::focusWidget(); fw && !fw->isVisible() && view && view->tableView())
+        view->tableView()->setFocus(Qt::OtherFocusReason);
     d->setCounts.clear();
     d->knownWithSets.clear();
     d->mostCommon = nullptr;
@@ -3228,6 +3255,11 @@ void CockpitColorPickerWidget::setTarget(View *view, BrickLink::Lot *lot)
                 }
             }
         }
+    }
+
+    if (item && View::itemUsesNotApplicableColor(item)) {
+        if (const auto *na = BrickLink::core()->color(0); na && !d->knownWithSets.contains(na))
+            d->knownWithSets.append(na);
     }
 
     if (item) {
@@ -4848,17 +4880,34 @@ void View::requestAutoPriceForLot(BrickLink::Lot *lot, bool allowOverwriteAuto)
     if (!pg)
         return;
 
-    if (pg->updateStatus() == BrickLink::UpdateStatus::Ok) {
+    if (pg->updateStatus() == BrickLink::UpdateStatus::Ok && pg->isValid()) {
         applyAutoPriceFromGuide(lot, pg.get(), allowOverwriteAuto);
         return;
     }
 
+    if (pg->updateStatus() == BrickLink::UpdateStatus::UpdateFailed && pg->isValid()) {
+        applyAutoPriceFromGuide(lot, pg.get(), allowOverwriteAuto);
+        return;
+    }
+
+    if (pg->updateStatus() == BrickLink::UpdateStatus::UpdateFailed
+        || (pg->updateStatus() == BrickLink::UpdateStatus::Ok && !pg->isValid())) {
+        pgCache->updatePriceGuide(pg);
+    }
+
     if (pg->updateStatus() == BrickLink::UpdateStatus::Loading
-        || pg->updateStatus() == BrickLink::UpdateStatus::Updating) {
+        || pg->updateStatus() == BrickLink::UpdateStatus::Updating
+        || pg->updateStatus() == BrickLink::UpdateStatus::Ok
+        || pg->updateStatus() == BrickLink::UpdateStatus::UpdateFailed) {
         if (!m_pgCacheConn) {
             m_pgCacheConn = connect(pgCache, &BrickLink::PriceGuideCache::priceGuideUpdated,
                                     this, [this](const BrickLink::PriceGuideRef &updatedPg) {
                 if (!updatedPg || m_pendingAutoPrice.isEmpty())
+                    return;
+                const auto st = updatedPg->updateStatus();
+                // Disk load reports Ok, then may immediately start a download (Updating).
+                // Keep the pending lots until that download finishes.
+                if (st == BrickLink::UpdateStatus::Loading || st == BrickLink::UpdateStatus::Updating)
                     return;
                 QVector<PendingAutoPrice> matched;
                 m_pendingAutoPrice.removeIf([&](const PendingAutoPrice &entry) {
@@ -4868,7 +4917,8 @@ void View::requestAutoPriceForLot(BrickLink::Lot *lot, bool allowOverwriteAuto)
                     }
                     return false;
                 });
-                if (updatedPg->updateStatus() == BrickLink::UpdateStatus::Ok && updatedPg->isValid()) {
+                if (updatedPg->isValid() && (st == BrickLink::UpdateStatus::Ok
+                                             || st == BrickLink::UpdateStatus::UpdateFailed)) {
                     for (const auto &entry : matched) {
                         if (entry.lot && m_model && m_model->index(entry.lot).isValid()
                             && entry.lot->item() == updatedPg->item()
@@ -5008,8 +5058,14 @@ void View::toggleMinifigBreakdown(BrickLink::Lot *lot)
     auto *partOutMenu = new QMenu(partOutBtn);
     auto *keepFigAct = partOutMenu->addAction(tr("Part Out (Keep Fig)"));
     keepFigAct->setObjectName(u"CockpitMinifigPartOutKeep"_qs);
-    auto *removeFigAct = partOutMenu->addAction(tr("Part Out & Remove Fig"));
+    auto *removeFigAct = partOutMenu->addAction(tr("Part Out && Remove Fig"));
     removeFigAct->setObjectName(u"CockpitMinifigPartOutRemove"_qs);
+    keepFigAct->setCheckable(true);
+    removeFigAct->setCheckable(true);
+    const bool preferRemove = Config::inst()->value(u"MainWindow/SortingCockpit/MinifigPartOutRemoveFig"_qs, false).toBool();
+    keepFigAct->setChecked(!preferRemove);
+    removeFigAct->setChecked(preferRemove);
+    partOutMenu->setMinimumWidth(220);
     partOutBtn->setMenu(partOutMenu);
     auto *collapseBtn = new QToolButton(panel);
     collapseBtn->setObjectName(u"CockpitMinifigCollapseBtn"_qs);
@@ -5185,6 +5241,8 @@ void View::toggleMinifigBreakdown(BrickLink::Lot *lot)
     auto partOutChecked = [this, panel, lot](bool removeFig) {
         if (!lot || !m_model || !m_model->index(lot).isValid())
             return;
+        m_model->beginMacro(removeFig ? tr("Part Out && Remove Fig") : tr("Part Out"));
+        QVector<BrickLink::Lot *> addedLots;
         int added = 0;
         const auto rows = panel->findChildren<QFrame *>(u"CockpitMinifigPartRow"_qs);
         for (auto *row : rows) {
@@ -5194,15 +5252,33 @@ void View::toggleMinifigBreakdown(BrickLink::Lot *lot)
             const auto *item = reinterpret_cast<const BrickLink::Item *>(row->property("compItem").value<quintptr>());
             const auto *color = reinterpret_cast<const BrickLink::Color *>(row->property("compColor").value<quintptr>());
             const int qty = row->property("compQty").toInt();
-            if (addMinifigComponent(lot, item, color, qty))
+            if (auto *addedLot = addMinifigComponent(lot, item, color, qty)) {
+                addedLots.append(addedLot);
                 ++added;
+            }
         }
-        if (removeFig && added > 0 && m_model->index(lot).isValid())
+        if (removeFig && added > 0 && m_model->index(lot).isValid()) {
+            m_partOutAddedLots[lot].append(addedLots);
             softDeleteLot(lot);
+        }
+        m_model->endMacro();
     };
-    connect(partOutBtn, &QToolButton::clicked, this, [partOutChecked]() { partOutChecked(false); });
-    connect(keepFigAct, &QAction::triggered, this, [partOutChecked]() { partOutChecked(false); });
-    connect(removeFigAct, &QAction::triggered, this, [partOutChecked]() { partOutChecked(true); });
+    connect(partOutBtn, &QToolButton::clicked, this, [partOutChecked]() {
+        const bool removeFig = Config::inst()->value(u"MainWindow/SortingCockpit/MinifigPartOutRemoveFig"_qs, false).toBool();
+        partOutChecked(removeFig);
+    });
+    connect(keepFigAct, &QAction::triggered, this, [partOutChecked, keepFigAct, removeFigAct]() {
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/MinifigPartOutRemoveFig"_qs, false);
+        keepFigAct->setChecked(true);
+        removeFigAct->setChecked(false);
+        partOutChecked(false);
+    });
+    connect(removeFigAct, &QAction::triggered, this, [partOutChecked, keepFigAct, removeFigAct]() {
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/MinifigPartOutRemoveFig"_qs, true);
+        keepFigAct->setChecked(false);
+        removeFigAct->setChecked(true);
+        partOutChecked(true);
+    });
 
     panel->setProperty("partCount", visibleCount);
     m_minifigBreakdownPanel = panel;
@@ -5225,8 +5301,19 @@ BrickLink::Lot *View::addMinifigComponent(BrickLink::Lot *fig, const BrickLink::
     if (!drawer.isEmpty())
         lot->setRemarks(drawer);
     m_addingMinifigParts = true;
-    m_model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+    BrickLink::Lot *after = fig;
+    if (fig) {
+        if (auto *prev = m_minifigInsertAfter.value(fig, nullptr))
+            if (m_model->index(prev).isValid())
+                after = prev;
+    }
+    if (after && m_model->index(after).isValid())
+        m_model->insertLotsAfter(after, BrickLink::LotList { lot });
+    else
+        m_model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
     m_addingMinifigParts = false;
+    if (fig && m_model->index(lot).isValid())
+        m_minifigInsertAfter.insert(fig, lot);
     if (!m_model->index(lot).isValid())
         return nullptr;
     return lot;
@@ -5269,6 +5356,33 @@ double View::priceGuideValueFor(const BrickLink::Item *item, const BrickLink::Co
     return base * ((rate > 0.0) ? rate : 1.0);
 }
 
+
+bool View::restorePartOutFig(BrickLink::Lot *fig)
+{
+    if (!m_model || !fig || !m_model->index(fig).isValid())
+        return false;
+    const auto added = m_partOutAddedLots.take(fig);
+    m_model->beginMacro(tr("Undo part out"));
+    if (fig->status() == BrickLink::Status::Exclude) {
+        BrickLink::Lot updated(*fig);
+        updated.setStatus(BrickLink::Status::Include);
+        m_model->changeLot(fig, updated);
+    }
+    BrickLink::LotList remove;
+    for (BrickLink::Lot *part : added) {
+        if (part && m_model->index(part).isValid())
+            remove.append(part);
+    }
+    if (!remove.isEmpty())
+        m_model->removeLots(remove);
+    m_model->endMacro(tr("Undo part out"));
+    if (m_cockpitMode)
+        playFeedbackTone(FeedbackTone::RowUndone);
+    if (m_table)
+        m_table->viewport()->update();
+    return true;
+}
+
 // ── Sorting Cockpit v2.5: Smart Colors helpers ─────────────────────────────────
 
 namespace {
@@ -5280,6 +5394,7 @@ const ShorthandAlias kShorthandAliases[] = {
     { "w", 1 }, { "b", 11 }, { "blk", 11 }, { "r", 5 }, { "dr", 59 }, { "bl", 7 },
     { "db", 63 }, { "mb", 42 }, { "da", 153 }, { "y", 3 }, { "blo", 110 }, { "o", 4 },
     { "do", 68 }, { "g", 6 }, { "dg2", 80 }, { "dgr", 80 }, { "lime", 34 }, { "tan", 2 },
+    { "na", 0 }, { "n/a", 0 },
     { "dt", 69 }, { "tc", 12 }, { "tr", 17 }, { "tb", 14 }, { "ty", 19 }, { "tg", 20 },
 };
 
@@ -5310,6 +5425,24 @@ int setCountOf(const BrickLink::Item *item, const BrickLink::Color *col)
 }
 
 } // namespace
+
+bool View::itemUsesNotApplicableColor(const BrickLink::Item *item)
+{
+    if (!item || !BrickLink::core())
+        return false;
+    const auto *na = BrickLink::core()->color(0);
+    if (!item->itemType() || !item->itemType()->hasColors())
+        return true;
+    if (item->defaultColor() && item->defaultColor()->id() == 0)
+        return true;
+    if (na && item->knownColors().contains(na))
+        return true;
+    if (item->id().toLower().contains("stk"))
+        return true;
+    if (item->category() && item->category()->name().contains(u"Sticker"_qs, Qt::CaseInsensitive))
+        return true;
+    return false;
+}
 
 const BrickLink::Color *View::resolveColorShorthand(const QString &text)
 {
@@ -5579,8 +5712,7 @@ void CockpitColorPickerWidget::refreshSmartSections()
     const bool showQuick = Config::inst()->value(u"MainWindow/SortingCockpit/ColorsPanel/ShowQuickStrip"_qs, true).toBool();
 
     if (d->quickStripHost) {
-        const bool visual = d->stack && d->stack->currentIndex() != Impl::ModeList;
-        d->quickStripHost->setVisible(visual && showQuick);
+        d->quickStripHost->setVisible(showQuick);
     }
 
     d->photoMatches.clear();
@@ -5617,17 +5749,30 @@ void CockpitColorPickerWidget::refreshSmartSections()
         }
     }
 
-    if (d->eraLayout) {
-        while (QLayoutItem *li = d->eraLayout->takeAt(0)) {
+    if (d->eraColumn) {
+        while (QLayoutItem *li = d->eraColumn->takeAt(0)) {
+            if (QLayout *child = li->layout()) {
+                while (QLayoutItem *ci = child->takeAt(0)) {
+                    delete ci->widget();
+                    delete ci;
+                }
+            }
             delete li->widget();
             delete li;
         }
     }
-    const auto pairs = (showEra && item) ? View::lookAlikePairsForItem(item) : QVector<View::LookAlikePair>();
+    auto pairs = (showEra && item) ? View::lookAlikePairsForItem(item) : QVector<View::LookAlikePair>();
+    if (d->lot && d->lot->color()) {
+        const auto *cur = d->lot->color();
+        std::stable_sort(pairs.begin(), pairs.end(), [cur](const View::LookAlikePair &a, const View::LookAlikePair &b) {
+            const bool am = (a.older == cur) || (a.newer == cur);
+            const bool bm = (b.older == cur) || (b.newer == cur);
+            return am && !bm;
+        });
+    }
     if (d->eraHost)
         d->eraHost->setVisible(!pairs.isEmpty());
-    if (!pairs.isEmpty() && d->eraLayout) {
-        const auto &pair = pairs.constFirst();
+    if (!pairs.isEmpty() && d->eraColumn) {
         auto makeCard = [this](const BrickLink::Color *col, int sets) {
             auto *btn = new QToolButton(d->eraHost);
             btn->setObjectName(u"CockpitEraCard_"_qs + QString::number(col->id()));
@@ -5652,8 +5797,14 @@ void CockpitColorPickerWidget::refreshSmartSections()
             connect(btn, &QToolButton::clicked, this, [this, col]() { d->pickColor(col); });
             return btn;
         };
-        d->eraLayout->addWidget(makeCard(pair.older, pair.olderSets), 1);
-        d->eraLayout->addWidget(makeCard(pair.newer, pair.newerSets), 1);
+        for (const auto &pair : std::as_const(pairs)) {
+            auto *row = new QHBoxLayout();
+            row->setContentsMargins(0, 0, 0, 0);
+            row->setSpacing(6);
+            row->addWidget(makeCard(pair.older, pair.olderSets), 1);
+            row->addWidget(makeCard(pair.newer, pair.newerSets), 1);
+            d->eraColumn->addLayout(row);
+        }
     }
 
     if (d->recentLayout) {
@@ -5705,10 +5856,11 @@ void CockpitColorPickerWidget::refreshSmartSections()
         d->recentLayout->addWidget(d->lockBtn);
     }
 
-    if (d->smartHost)
-        d->smartHost->setVisible((d->photoHost && d->photoHost->isVisible())
-                                 || (d->eraHost && d->eraHost->isVisible())
-                                 || (d->recentHost && d->recentHost->isVisible()));
+    if (d->smartHost) {
+        const bool photoOn = showPhoto && !d->photoMatches.isEmpty();
+        const bool eraOn = d->eraHost && !d->eraHost->isHidden();
+        d->smartHost->setVisible(photoOn || eraOn || showRecent);
+    }
 }
 
 namespace {

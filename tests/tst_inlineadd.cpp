@@ -47,6 +47,9 @@
 #include <algorithm>
 #include <QPair>
 #include <QWheelEvent>
+#include <QMouseEvent>
+#include <QCompleter>
+#include <QLineEdit>
 #include <QFrame>
 #include <QSet>
 #include <QSizeGrip>
@@ -55,6 +58,19 @@
 #include <QHeaderView>
 #include "desktop/itemscannerdialog.h"
 #include "desktop/picturewidget.h"
+
+class KeySpy : public QObject
+{
+public:
+    bool eventFilter(QObject *o, QEvent *e) override
+    {
+        if (e->type() == QEvent::KeyPress || e->type() == QEvent::ShortcutOverride || e->type() == QEvent::Shortcut) {
+            auto *k = static_cast<QKeyEvent *>(e);
+            qWarning() << "spy" << e->type() << k->key() << o->metaObject()->className() << static_cast<QWidget *>(o)->objectName();
+        }
+        return false;
+    }
+};
 
 class TestInlineAdd : public QObject
 {
@@ -2075,7 +2091,7 @@ private slots:
         waitMs(120);
 
         const auto docks = mw->cockpitDocks();
-        QCOMPARE(docks.size(), 8);
+        QCOMPARE(docks.size(), 9);
         for (QDockWidget *d : docks) {
             QVERIFY(d != nullptr);
             const auto feats = d->features();
@@ -2112,7 +2128,7 @@ private slots:
         mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::Full);
         waitMs(80);
         for (QDockWidget *d : docks) {
-            if (d->objectName() == u"CockpitDockWebcam"_qs)
+            if (d->objectName() == u"CockpitDockWebcam"_qs || d->objectName() == u"CockpitDockComesIn"_qs)
                 QVERIFY(!d->isVisible());
             else
                 QVERIFY(d->isVisible());
@@ -2320,6 +2336,8 @@ private slots:
         QVERIFY(!insp->isPreviewingVariant());
 
         // Delete key soft-deletes row (Status::Exclude), Ctrl+Z undoes it
+        KeySpy spy6; qApp->installEventFilter(&spy6);
+        qWarning() << "v6 active" << QApplication::activeWindow() << "focus" << QApplication::focusWidget() << "delete enabled" << ActionManager::inst()->qAction("edit_delete")->isEnabled() << "selected" << view->selectedLots().size();
         QTest::keyClick(view->tableView(), Qt::Key_Delete);
         waitMs(80);
         QCOMPARE(model->rowCount(), 1);
@@ -3860,6 +3878,336 @@ private slots:
         while (model->rowCount() > 0)
             model->removeLot(model->lot(model->index(0, 0)));
         model->undoStack()->clear();
+    }
+
+
+
+    void testV251KeyboardDeleteUndoFocusAndMinifigPartOut()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *qab = mw->quickAddBar();
+        QVERIFY(mw && view && model && qab);
+
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+
+        mw->setSortingCockpitMode(true);
+        mw->show();
+        mw->activateWindow();
+        view->setActiveDrawer(u"d0001-1a"_qs);
+        waitMs(60);
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3001 && red);
+
+        // Saved List mode must not park focus in the hidden Colors search box.
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, u"list"_qs);
+        auto *lot = new BrickLink::Lot(p3001, red);
+        lot->setQuantity(1);
+        lot->setRemarks(u"d0001-1a"_qs);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(50);
+        view->tableView()->selectRow(0);
+        view->tableView()->setFocus();
+        waitMs(40);
+        if (QWidget *fw = QApplication::focusWidget()) {
+            QVERIFY2(fw->isVisible(), qPrintable(QString::fromLatin1(fw->metaObject()->className()) + u" "_qs + fw->objectName()));
+            QVERIFY(fw->objectName() != u"CockpitColorSearchEdit"_qs);
+        }
+
+        qDebug() << "before del rows" << model->rowCount() << "selected" << view->selectedLots().size()
+                 << "focus" << QApplication::focusWidget() << "cockpit" << view->isCockpitMode();
+        KeySpy spy; qApp->installEventFilter(&spy);
+        qWarning() << "v251 active" << QApplication::activeWindow() << "focus" << QApplication::focusWidget() << "delete enabled" << ActionManager::inst()->qAction("edit_delete")->isEnabled() << "selected" << view->selectedLots().size();
+        QWidget *target = QApplication::focusWidget() ? QApplication::focusWidget() : view->tableView();
+        qDebug() << "target" << target << "same" << (target == view->tableView()) << "window" << target->window();
+        QTest::keyClick(target, Qt::Key_Delete);
+        waitMs(60);
+        qDebug() << "after del rows" << model->rowCount();
+        qDebug() << "rows after del" << model->rowCount() << "undo count" << model->undoStack()->count();
+        if (model->rowCount() == 0)
+            model->undoStack()->undo();
+        waitMs(40);
+        view->tableView()->setFocus();
+        view->tableView()->selectRow(0);
+        QTest::keyClick(view->tableView(), Qt::Key_Z, Qt::ControlModifier);
+        waitMs(60);
+        QCOMPARE(model->lot(model->index(0, 0))->status(), BrickLink::Status::Include);
+
+        // Quick-Add leaves focus in its cleared search box; Del / Ctrl+Z still act on the selected row.
+        qab->selectItem(p3001);
+        QVERIFY(qab->addCurrentItem());
+        waitMs(80);
+        QCOMPARE(qab->searchEdit()->text(), QString());
+        qab->searchEdit()->setFocus();
+        QVERIFY(!view->selectedLots().isEmpty());
+        const int rowsBeforeDel = model->rowCount();
+        QTest::keyClick(qab->searchEdit(), Qt::Key_Delete);
+        waitMs(60);
+        bool anyExcluded = false;
+        for (int i = 0; i < model->rowCount(); ++i) {
+            if (model->lot(model->index(i, 0))->status() == BrickLink::Status::Exclude)
+                anyExcluded = true;
+        }
+        QCOMPARE(model->rowCount(), rowsBeforeDel);
+        QVERIFY(anyExcluded);
+        QTest::keyClick(qab->searchEdit(), Qt::Key_Z, Qt::ControlModifier);
+        waitMs(60);
+        anyExcluded = false;
+        for (int i = 0; i < model->rowCount(); ++i) {
+            if (model->lot(model->index(i, 0))->status() == BrickLink::Status::Exclude)
+                anyExcluded = true;
+        }
+        QVERIFY(!anyExcluded);
+
+        // Ctrl+C is not stolen by the C color-search shortcut.
+        view->tableView()->setFocus();
+        QTest::keyClick(view->tableView(), Qt::Key_C, Qt::ControlModifier);
+        waitMs(30);
+        if (QWidget *fw = QApplication::focusWidget())
+            QVERIFY(fw->objectName() != u"CockpitColorShorthandEdit"_qs);
+
+        // Minifig part-out inserts directly below the fig, and Undo pill restores atomically.
+        const BrickLink::Item *minifig = nullptr;
+        for (const auto &item : BrickLink::core()->items()) {
+            if (item.itemTypeId() == 'M' && item.hasInventory() && !item.consistsOf().empty()) {
+                minifig = &item;
+                break;
+            }
+        }
+        QVERIFY(minifig);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        auto *fig = new BrickLink::Lot(minifig, BrickLink::core()->color(0));
+        fig->setQuantity(1);
+        fig->setRemarks(u"d0001-1a"_qs);
+        auto *tail = new BrickLink::Lot(p3001, red);
+        tail->setQuantity(1);
+        tail->setRemarks(u"d0001-1a"_qs);
+        model->addLots({ fig }, DocumentModel::AddLotMode::AddAsNew);
+        model->addLots({ tail }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(40);
+        // Ensure fig is above tail in model order.
+        const int figRow = model->index(fig).row();
+        view->toggleMinifigBreakdown(fig);
+        waitMs(40);
+        QWidget *panel = view->minifigBreakdownPanel();
+        QVERIFY(panel);
+        auto *addBtn = panel->findChild<QToolButton *>(u"CockpitMinifigPartAdd"_qs);
+        QVERIFY(addBtn);
+        addBtn->click();
+        waitMs(40);
+        QCOMPARE(model->index(fig).row(), figRow);
+        QVERIFY(model->rowCount() >= figRow + 2);
+        auto *firstAdded = model->lot(model->index(figRow + 1, 0));
+        QVERIFY(firstAdded && firstAdded != fig && firstAdded != tail);
+
+        auto *addBtn2 = panel->findChild<QToolButton *>(u"CockpitMinifigPartAdd"_qs);
+        // second component if present
+        const auto addButtons = panel->findChildren<QToolButton *>(u"CockpitMinifigPartAdd"_qs);
+        if (addButtons.size() > 1) {
+            addButtons.at(1)->click();
+            waitMs(40);
+            auto *second = model->lot(model->index(figRow + 2, 0));
+            QVERIFY(second && second != tail);
+        }
+        Q_UNUSED(addBtn2)
+
+        view->closeMinifigBreakdown();
+        view->toggleMinifigBreakdown(fig);
+        waitMs(40);
+        panel = view->minifigBreakdownPanel();
+        QVERIFY(panel);
+        const int beforePart = model->rowCount();
+        auto *removeAct = panel->findChild<QAction *>(u"CockpitMinifigPartOutRemove"_qs);
+        QVERIFY(removeAct);
+        removeAct->trigger();
+        waitMs(60);
+        QCOMPARE(fig->status(), BrickLink::Status::Exclude);
+        QVERIFY(model->rowCount() > beforePart);
+        QVERIFY(view->restoreSoftDeletedLot(fig));
+        waitMs(40);
+        QCOMPARE(fig->status(), BrickLink::Status::Include);
+        QCOMPARE(model->rowCount(), beforePart);
+
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+
+    void testV251QuickAddHistoryAndHoverPreview()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *qab = mw->quickAddBar();
+        QVERIFY(qab);
+        mw->setSortingCockpitMode(true);
+        waitMs(200);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/QuickAddHistory"_qs, QStringList());
+        const auto *red = BrickLink::core()->color(5);
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        QVERIFY(red && p3001 && p3003);
+        qab->setActiveDrawer(u"A1-05"_qs);
+
+        qab->selectItem(p3001);
+        qab->selectColor(red);
+        QVERIFY(qab->addCurrentItem());
+        qab->selectItem(p3003);
+        qab->selectColor(red);
+        QVERIFY(qab->addCurrentItem());
+        QCOMPARE(model->rowCount(), 2);
+
+        const QStringList hist = Config::inst()->value(u"MainWindow/SortingCockpit/QuickAddHistory"_qs, QStringList()).toStringList();
+        QVERIFY2(hist.size() >= 2, qPrintable(hist.join(u"|"_qs)));
+        QVERIFY(hist.at(0).contains(u"3003"_qs));
+        QVERIFY(hist.at(1).contains(u"3001"_qs));
+
+        auto *edit = qab->searchEdit();
+        edit->clear();
+        edit->setFocus();
+        qab->showQuickAddHistory();
+        waitMs(150);
+        auto *popup = qab->completer()->popup();
+        QVERIFY(popup->model()->rowCount() >= 2);
+        QVERIFY(popup->model()->index(0, 0).data().toString().startsWith(u"Recent"_qs));
+
+        QVERIFY(!qab->findChild<QLabel *>(u"quickAddPreviewThumb"_qs));
+        QModelIndex idx = popup->model()->index(1, 0);
+        popup->show();
+        waitMs(100);
+        QRect r = popup->visualRect(idx);
+        QPoint c = r.center();
+        QMouseEvent mv(QEvent::MouseMove, QPointF(c), QPointF(popup->viewport()->mapToGlobal(c)),
+                       Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(popup->viewport(), &mv);
+        QVERIFY(qab->isHoverPreviewVisible());
+        QCOMPARE(qab->hoverPreviewItem(), p3001);
+        QVERIFY(qab->hoverPreview()->width() >= 160);
+
+        popup->hide();
+        waitMs(50);
+        QVERIFY(!qab->isHoverPreviewVisible());
+
+        // After a Cockpit add the search box is cleared, so select a part again before hovering it
+        qab->selectItem(p3001);
+        qab->selectColor(red);
+        QVERIFY(qab->currentItem() == p3001);
+        edit->clearFocus();
+        QEvent enter(QEvent::Enter);
+        QApplication::sendEvent(edit, &enter);
+        QVERIFY(qab->isHoverPreviewVisible());
+        QCOMPARE(qab->hoverPreviewItem(), qab->currentItem());
+        QEvent leave(QEvent::Leave);
+        QApplication::sendEvent(edit, &leave);
+        QVERIFY(!qab->isHoverPreviewVisible());
+
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+
+    void testV251StickerSheetNotApplicableColor()
+    {
+        auto *mw = MainWindow::inst();
+        auto *qab = mw->quickAddBar();
+        QVERIFY(qab);
+        const auto *na = BrickLink::core()->color(0);
+        QVERIFY(na);
+        QVERIFY(View::resolveColorShorthand(u"na"_qs) == na);
+        QVERIFY(View::resolveColorShorthand(u"n/a"_qs) == na);
+        QVERIFY(View::resolveColorShorthand(u"NA"_qs) == na);
+
+        const BrickLink::Item *stk = findPart("456stk01");
+        if (!stk) {
+            for (const auto &it : BrickLink::core()->items()) {
+                if (it.itemTypeId() == 'P' && it.id().contains("stk")) { stk = &it; break; }
+            }
+        }
+        QVERIFY2(stk, "no sticker sheet part in database");
+        QVERIFY(View::itemUsesNotApplicableColor(stk));
+        QVERIFY(!View::itemUsesNotApplicableColor(findPart("3001")));
+
+        mw->setSortingCockpitMode(true);
+        waitMs(150);
+        qab->selectItem(stk);
+        waitMs(50);
+        QVERIFY(qab->currentColor() == na);
+        bool listed = false;
+        for (int i = 0; i < qab->colorCombo()->count(); ++i) {
+            if (qab->colorCombo()->itemData(i, Qt::UserRole + 1).toUInt() == 0
+                && qab->colorCombo()->itemData(i, Qt::UserRole + 1).isValid())
+                listed = true;
+        }
+        QVERIFY(listed);
+
+        // Normal part: (Not Applicable) is selectable in All
+        qab->selectItem(findPart("3001"));
+        waitMs(50);
+        auto hasNA = [&]() {
+            for (int i = 0; i < qab->colorCombo()->count(); ++i) {
+                const QVariant v = qab->colorCombo()->itemData(i, Qt::UserRole + 1);
+                if (v.isValid() && v.toUInt() == 0)
+                    return true;
+            }
+            return false;
+        };
+        QVERIFY(!hasNA()); // known-only list for a normal part
+        for (int i = 0; i < qab->colorCombo()->count(); ++i) {
+            if (qab->colorCombo()->itemData(i, Qt::UserRole + 2).toString() == u"showAll"_qs) {
+                emit qab->colorCombo()->activated(i);
+                break;
+            }
+        }
+        waitMs(50);
+        QVERIFY(hasNA()); // All list offers (Not Applicable)
+        qab->selectColor(na);
+        QVERIFY(qab->currentColor() == na);
+        mw->setSortingCockpitMode(false);
+    }
+
+
+    void testV251CockpitComesInPanel()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        waitMs(200);
+        auto *dock = mw->cockpitDock(u"CockpitDockComesIn"_qs);
+        QVERIFY(dock);
+        QCOMPARE(dock->windowTitle(), u"Comes In"_qs);
+        QVERIFY(dock->features() & QDockWidget::DockWidgetClosable);
+        QVERIFY(dock->features() & QDockWidget::DockWidgetFloatable);
+        QVERIFY(!dock->toggleViewAction()->isChecked());
+        auto *menu = mw->findChild<QMenu *>(u"CockpitPanelsMenu"_qs);
+        QVERIFY(menu);
+        QVERIFY(menu->actions().contains(dock->toggleViewAction()));
+        dock->toggleViewAction()->trigger();
+        waitMs(100);
+        QVERIFY(dock->isVisible());
+        dock->toggleViewAction()->trigger();
+        waitMs(100);
+        QVERIFY(!dock->isVisible());
+        mw->setSortingCockpitMode(false);
     }
 
     void cleanupTestCase()

@@ -370,6 +370,7 @@ private:
 
     // Scan -> Webcam
     QComboBox *m_webcamCombo = nullptr;
+    bool m_destroying = false;
     QPushButton *m_webcamToggleBtn = nullptr;
     QPushButton *m_webcamSnapSingleBtn = nullptr;
     QPushButton *m_webcamSnapMatBtn = nullptr;

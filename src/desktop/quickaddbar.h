@@ -110,6 +110,13 @@ public:
     QPushButton *addButton() const { return m_addButton; }
     QLabel *statusLabel() const { return m_statusLabel; }
 
+    // Test hooks for Quick-Add history and the hover photo preview
+    void showQuickAddHistory();
+    QCompleter *completer() const { return m_completer; }
+    QWidget *hoverPreview() const { return m_hoverPreview; }
+    bool isHoverPreviewVisible() const { return m_hoverPreview && m_hoverPreview->isVisible(); }
+    const BrickLink::Item *hoverPreviewItem() const { return m_hoverItem; }
+
     static QVector<const BrickLink::Item *> rankItems(const QString &query, int maxResults = 20);
 
 signals:
@@ -132,6 +139,10 @@ private slots:
 private:
     void languageChange();
     void populateColorsForItem(const BrickLink::Item *item);
+    void showHoverPreview(const BrickLink::Item *item, const BrickLink::Color *color, const QPoint &globalPos);
+    void hideHoverPreview();
+    QIcon itemThumbnailIcon(const BrickLink::Item *item, const BrickLink::Color *color);
+    void rememberQuickAddHistory(const BrickLink::Item *item, const BrickLink::Color *color);
     void publishPhoneColorSync(bool ok = true, const QString &bannerText = QString());
     void updateAddEnabled();
     void showStatus(const QString &text, int durationMs = 3500);
@@ -145,6 +156,12 @@ private:
     const BrickLink::Item *m_currentItem = nullptr;
     uint m_lastColorId = 11; // Black default
     bool m_quickAddShowAllColors = false;
+    bool m_showingQuickAddHistory = false;
+    QFrame *m_hoverPreview = nullptr;
+    QLabel *m_hoverImage = nullptr;
+    QLabel *m_hoverText = nullptr;
+    const BrickLink::Item *m_hoverItem = nullptr;
+    const BrickLink::Color *m_hoverColor = nullptr;
 
     QLineEdit *m_drawerEdit = nullptr;
     QToolButton *m_newDrawerButton = nullptr;
