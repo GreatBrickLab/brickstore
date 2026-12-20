@@ -4102,6 +4102,15 @@ private slots:
         QVERIFY(qab->isHoverPreviewVisible());
         QCOMPARE(qab->hoverPreviewItem(), p3001);
         QVERIFY(qab->hoverPreview()->width() >= 160);
+        QVERIFY(qab->hoverPreview()->windowFlags() & Qt::WindowStaysOnTopHint);
+        {
+            const QRect popupRect(popup->mapToGlobal(QPoint(0, 0)), popup->size());
+            const QRect cardRect(qab->hoverPreview()->mapToGlobal(QPoint(0, 0)), qab->hoverPreview()->size());
+            QVERIFY2(cardRect.left() >= popupRect.right() || cardRect.right() <= popupRect.left(),
+                     qPrintable(QStringLiteral("card %1..%2 popup %3..%4")
+                                    .arg(cardRect.left()).arg(cardRect.right()).arg(popupRect.left()).arg(popupRect.right())));
+            QVERIFY(!cardRect.intersects(popupRect));
+        }
 
         popup->hide();
         waitMs(50);

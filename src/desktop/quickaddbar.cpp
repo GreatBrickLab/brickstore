@@ -20,6 +20,8 @@
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QScreen>
+#include <QGuiApplication>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPixmap>
@@ -1637,7 +1639,7 @@ void QuickAddBar::showHoverPreview(const BrickLink::Item *item, const BrickLink:
     if (!item)
         return;
     if (!m_hoverPreview) {
-        m_hoverPreview = new QFrame(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
+        m_hoverPreview = new QFrame(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus);
         m_hoverPreview->setObjectName(u"QuickAddHoverPreview"_qs);
         m_hoverPreview->setAttribute(Qt::WA_ShowWithoutActivating);
         m_hoverPreview->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -1674,6 +1676,42 @@ void QuickAddBar::showHoverPreview(const BrickLink::Item *item, const BrickLink:
         text += u"\n"_qs + color->name();
     m_hoverText->setText(text);
     m_hoverPreview->adjustSize();
-    m_hoverPreview->move(globalPos + QPoint(18, 12));
+    const QSize card = m_hoverPreview->size();
+
+    QScreen *screen = QGuiApplication::screenAt(globalPos);
+    if (!screen)
+        screen = QGuiApplication::primaryScreen();
+    const QRect sg = screen ? screen->availableGeometry() : QRect(globalPos, QSize(1440, 900));
+
+    auto *popup = (m_completer && m_completer->popup() && m_completer->popup()->isVisible()) ? m_completer->popup() : nullptr;
+    QPoint pos;
+    if (popup) {
+        // Place the card strictly outside the dropdown: right side first, then left, then clamp.
+        const QRect popupRect(popup->mapToGlobal(QPoint(0, 0)), popup->size());
+        int rowTop = globalPos.y();
+        const QPoint vpPos = popup->viewport()->mapFromGlobal(globalPos);
+        const QModelIndex idx = popup->indexAt(vpPos);
+        if (idx.isValid())
+            rowTop = popup->viewport()->mapToGlobal(popup->visualRect(idx).topLeft()).y();
+        int x = popupRect.right() + 10;
+        if (x + card.width() > sg.right() - 8) {
+            const int leftX = popupRect.left() - card.width() - 10;
+            if (leftX >= sg.left() + 8)
+                x = leftX;
+            else
+                x = std::clamp(x, sg.left() + 8, std::max(sg.left() + 8, sg.right() - 8 - card.width()));
+        }
+        const int y = std::clamp(rowTop, sg.top() + 8, std::max(sg.top() + 8, sg.bottom() - 8 - card.height()));
+        pos = QPoint(x, y);
+    } else {
+        int x = globalPos.x() + 18;
+        if (x + card.width() > sg.right() - 8)
+            x = globalPos.x() - card.width() - 18;
+        x = std::clamp(x, sg.left() + 8, std::max(sg.left() + 8, sg.right() - 8 - card.width()));
+        const int y = std::clamp(globalPos.y() + 12, sg.top() + 8, std::max(sg.top() + 8, sg.bottom() - 8 - card.height()));
+        pos = QPoint(x, y);
+    }
+    m_hoverPreview->move(pos);
     m_hoverPreview->show();
+    m_hoverPreview->raise();
 }
