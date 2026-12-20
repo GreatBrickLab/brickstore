@@ -1704,7 +1704,7 @@ bool View::softDeleteSelectedLots()
 QByteArray View::synthesizeFeedbackTonePcm(FeedbackTone tone, int /*sampleRate*/)
 {
     // v2.5.5: tones come from the built-in sound library using the user's per-action choice.
-    return CockpitSounds::pcmForChoice(CockpitSounds::soundFor(tone), tone);
+    return CockpitSounds::clipToPcm(CockpitSounds::clipForChoice(CockpitSounds::soundFor(tone), tone));
 }
 
 void View::playFeedbackTone(FeedbackTone tone)
@@ -1715,9 +1715,9 @@ void View::playFeedbackTone(FeedbackTone tone)
     if (toneIdx >= 0 && toneIdx < 9)
         ++s_feedbackToneCounts[toneIdx];
     // v2.5.6: same format-matched playback path as the Sorting Sounds dialog previews.
-    const QByteArray pcm = CockpitSounds::applyVolume(synthesizeFeedbackTonePcm(tone, 22050),
-                                                      CockpitSounds::masterVolume());
-    CockpitSounds::playPcm(pcm);
+    const auto clip = CockpitSounds::applyVolume(
+        CockpitSounds::clipForChoice(CockpitSounds::soundFor(tone), tone), CockpitSounds::masterVolume());
+    CockpitSounds::playClip(clip);
 }
 
 void View::applyCockpitTableStyle()

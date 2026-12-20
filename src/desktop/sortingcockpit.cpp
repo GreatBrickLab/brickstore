@@ -631,7 +631,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     hLayout->setContentsMargins(8, 5, 8, 5);
     hLayout->setSpacing(5);
 
-    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.5.6"), m_headerBar);
+    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.5.7"), m_headerBar);
     m_brandBadge->setObjectName(u"CockpitBrandBadge"_qs);
 
     m_docTitleEdit = new QLineEdit(tr("Untitled"), m_headerBar);

@@ -56,7 +56,7 @@ SortingSoundsDialog::SortingSoundsDialog(QWidget *parent)
 
     auto *presets = new QHBoxLayout();
     presets->addWidget(new QLabel(tr("Presets:"), this));
-    const QStringList presetNames = { tr("Arcade Coin"), tr("Warehouse Loud"), tr("Subtle Classic"), tr("Reset Defaults") };
+    const QStringList presetNames = { tr("Warm Studio"), tr("Warehouse Clear"), tr("Subtle Minimal"), tr("Reset Defaults") };
     for (int i = 0; i < presetNames.size(); ++i) {
         auto *b = new QPushButton(presetNames.at(i), this);
         b->setObjectName(u"SoundsPreset%1"_qs.arg(i));
@@ -111,6 +111,13 @@ SortingSoundsDialog::SortingSoundsDialog(QWidget *parent)
             CockpitSounds::preview(CockpitSounds::soundFor(a.tone), a.tone);
         });
         grid->addWidget(test, row + 1, 2);
+
+        auto *imp = new QToolButton(this);
+        imp->setObjectName(u"SoundsImport_"_qs + a.key);
+        imp->setText(tr("Import…"));
+        imp->setToolTip(tr("Choose a WAV file for this action"));
+        connect(imp, &QToolButton::clicked, this, [this, row]() { chooseCustomWav(row); });
+        grid->addWidget(imp, row + 1, 3);
 
         connect(combo, &QComboBox::currentIndexChanged, this, [this, row](int) {
             if (m_loading)
@@ -228,9 +235,9 @@ void SortingSoundsDialog::chooseCustomWav(int row)
 
 void SortingSoundsDialog::applyPresetByIndex(int preset)
 {
-    CockpitSounds::applyPreset(preset == 1 ? CockpitSounds::Preset::WarehouseLoud
-                               : preset == 2 ? CockpitSounds::Preset::SubtleClassic
-                                             : CockpitSounds::Preset::ArcadeCoin);
+    CockpitSounds::applyPreset(preset == 1 ? CockpitSounds::Preset::WarehouseClear
+                               : preset == 2 ? CockpitSounds::Preset::SubtleMinimal
+                                             : CockpitSounds::Preset::WarmStudio);
     if (View::isAudioMuted())
         View::setAudioMuted(false);
     reloadFromConfig();

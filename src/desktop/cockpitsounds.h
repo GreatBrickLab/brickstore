@@ -12,9 +12,17 @@
 
 #include "view.h"
 
-// v2.5.5: 30 built-in synthesized Sorting Cockpit sounds, per-action choices
-// (built-in id, "none" or "custom:<path>"), master volume and preset packs.
+// v2.5.7: 31 built-in Sorting Cockpit sounds, all real CC0 1.0 WAV recordings by Kenney
+// (bundled as :/cockpit-sounds/<id>.wav, 48000 Hz mono 16-bit). No synthesized tones.
+// Per-action choices are a built-in id, "none" or "custom:<path>".
 namespace CockpitSounds {
+
+// Decoded audio: mono float samples at their own sample rate.
+struct Clip {
+    QVector<float> samples;
+    int sampleRate = 0;
+    bool isEmpty() const { return samples.isEmpty() || sampleRate <= 0; }
+};
 
 struct SoundInfo {
     QString id;
@@ -30,20 +38,28 @@ struct ActionInfo {
     QString defaultSound;
 };
 
-enum class Preset { ArcadeCoin, WarehouseLoud, SubtleClassic };
+enum class Preset { WarmStudio, WarehouseClear, SubtleMinimal };
 
 const QVector<SoundInfo> &library();
 const QVector<ActionInfo> &actions();
 bool isBuiltIn(const QString &id);
 QString soundName(const QString &choice);
+// Maps a v2.5.5/v2.5.6 synthesized sound id to the closest CC0 WAV id (unchanged otherwise).
+QString mapLegacySoundId(const QString &id);
+// Resource path of a built-in sound, e.g. ":/cockpit-sounds/confirmation_chime.wav".
+QString resourcePath(const QString &id);
 
-// 22050 Hz mono 16-bit PCM for a built-in sound id (empty if unknown).
-QByteArray synthesize(const QString &id, int sampleRate = 22050);
-// Loads a PCM WAV (8/16-bit, mono/stereo), converted to 22050 Hz mono 16-bit. Empty on failure.
-QByteArray loadWav(const QString &path, QString *error = nullptr);
-// PCM for a stored choice ("none" -> empty; missing custom file -> action default).
-QByteArray pcmForChoice(const QString &choice, View::FeedbackTone tone);
-QByteArray applyVolume(const QByteArray &pcm, int volumePercent);
+// Decoded built-in sound (empty if unknown).
+Clip builtInClip(const QString &id);
+// Loads a WAV file or resource (8/16/24/32-bit PCM or 32/64-bit IEEE float, mono/stereo,
+// any sample rate 4000-192000 Hz), downmixed to mono. Empty on failure.
+Clip loadWav(const QString &path, QString *error = nullptr);
+// 48000 Hz mono 16-bit PCM of a built-in sound (kept for callers that want raw PCM).
+QByteArray builtInPcm(const QString &id);
+QByteArray clipToPcm(const Clip &clip);
+// Clip for a stored choice ("none" -> empty; missing custom file -> action default).
+Clip clipForChoice(const QString &choice, View::FeedbackTone tone);
+Clip applyVolume(const Clip &clip, int volumePercent);
 
 int masterVolume();
 void setMasterVolume(int percent);
@@ -54,12 +70,14 @@ void applyPreset(Preset preset);
 
 // Plays a choice at the master volume (respects the same test/offscreen guards as playFeedbackTone).
 void preview(const QString &choice, View::FeedbackTone tone = View::FeedbackTone::NewPart);
-void playPcm(const QByteArray &pcm);
+void playClip(const Clip &clip);
 
-// v2.5.6: converts 22050 Hz mono Int16 PCM into the output device's preferred format
+#if defined(BS_HAS_QT_MULTIMEDIA)
+// Converts a mono clip at its own sample rate into the output device's format
 // (linear resample to targetFmt.sampleRate(), duplicate to every channel, encode as
 // Float/Int16/Int32/UInt8) and appends ~80 ms of trailing silence. Empty on empty/invalid input.
-#if defined(BS_HAS_QT_MULTIMEDIA)
+QByteArray convertClipToFormat(const Clip &clip, const QAudioFormat &targetFmt);
+// v2.5.6 compatibility: input is 22050 Hz mono Int16 PCM.
 QByteArray convertMono22050ToFormat(const QByteArray &mono22050Int16, const QAudioFormat &targetFmt);
 #endif
 

@@ -11,7 +11,7 @@ QT_FORWARD_DECLARE_CLASS(QComboBox)
 QT_FORWARD_DECLARE_CLASS(QLabel)
 QT_FORWARD_DECLARE_CLASS(QSlider)
 
-// v2.5.5: Sorting Sounds dialog - master volume, preset packs and a per-action sound picker.
+// v2.5.7: Sorting Sounds dialog (CC0 WAV library, per-row Import…) - master volume, preset packs and a per-action sound picker.
 class SortingSoundsDialog : public QDialog
 {
     Q_OBJECT

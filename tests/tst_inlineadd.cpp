@@ -2599,17 +2599,17 @@ private slots:
         const QByteArray pcmNoMatch = View::synthesizeFeedbackTonePcm(View::FeedbackTone::NotRecognized, 22050);
 
         // v2.5.5: defaults are Coin Chime, Double-Check Alert and Error Buzz from the sound library.
-        QCOMPARE(pcmAdded, CockpitSounds::synthesize(u"coin_chime"_qs));
-        QCOMPARE(pcmAttn, CockpitSounds::synthesize(u"double_check_alert"_qs));
-        QCOMPARE(pcmNoMatch, CockpitSounds::synthesize(u"error_buzz"_qs));
+        QCOMPARE(pcmAdded, CockpitSounds::builtInPcm(u"confirmation_chime"_qs));
+        QCOMPARE(pcmAttn, CockpitSounds::builtInPcm(u"question_chime"_qs));
+        QCOMPARE(pcmNoMatch, CockpitSounds::builtInPcm(u"soft_error"_qs));
         QVERIFY(pcmAdded.size() > 3000);
         QVERIFY(pcmAttn.size() > 14000);
         QVERIFY(pcmNoMatch.size() > 10000);
         QVERIFY(rmsOf(pcmAdded) > 0.10);
         QVERIFY(rmsOf(pcmAttn) > rmsOf(pcmAdded));                          // attention chime louder than normal ding
-        QVERIFY(rmsOf(pcmNoMatch) > 0.15);
+        QVERIFY(rmsOf(pcmNoMatch) > 0.05);   // v2.5.7: CC0 Soft Error WAV, peak -3 dBFS
         QVERIFY(zcrHz(pcmAdded, 22050) > 900.0);                            // bright high chime (~1046 Hz)
-        QVERIFY(zcrHz(pcmNoMatch, 22050) < 350.0);                          // unmistakably low buzz/bonk
+        QVERIFY(pcmNoMatch != pcmAdded && pcmNoMatch != pcmAttn);            // v2.5.7: distinct CC0 Soft Error WAV
 
         // Verify NotRecognized triggers when scanner returns no valid candidates in Cockpit mode
         mw->setSortingCockpitMode(true);
@@ -2621,8 +2621,8 @@ private slots:
 
         // Verify 4th distinct tone: NewDrawer (ascending 3-note arpeggio C5 -> E5 -> G5, ~241 ms)
         const QByteArray pcmNewDr = View::synthesizeFeedbackTonePcm(View::FeedbackTone::NewDrawer, 22050);
-        QCOMPARE(pcmNewDr, CockpitSounds::synthesize(u"power_up"_qs));         // Arcade Power-Up
-        QVERIFY(rmsOf(pcmNewDr) > 0.08);
+        QCOMPARE(pcmNewDr, CockpitSounds::builtInPcm(u"open_drawer"_qs));         // v2.5.7: Open Drawer WAV
+        QVERIFY(rmsOf(pcmNewDr) > 0.03);   // v2.5.7: CC0 Open Drawer WAV is a soft recording
         QVERIFY(pcmNewDr != pcmAdded && pcmNewDr != pcmAttn && pcmNewDr != pcmNoMatch);
 
         // Trigger NewDrawer on brand-new drawer vs DrawerSwitched on existing drawer in file
@@ -5425,10 +5425,10 @@ private slots:
     void testV255SoundLibrary()
     {
         const auto &lib = CockpitSounds::library();
-        QCOMPARE(lib.size(), 30);
-        QCOMPARE(lib.first().id, u"coin_chime"_qs);
-        QCOMPARE(lib.at(16).id, u"double_check_alert"_qs);
-        QCOMPARE(lib.last().id, u"classic_sine"_qs);
+        QCOMPARE(lib.size(), 31);
+        QCOMPARE(lib.first().id, u"confirmation_chime"_qs);
+        QCOMPARE(lib.at(12).id, u"question_chime"_qs);
+        QCOMPARE(lib.last().id, u"scratch"_qs);
         QSet<QString> ids, names;
         QVector<QByteArray> pcms;
         for (const auto &s : lib) {
@@ -5437,7 +5437,7 @@ private slots:
             QVERIFY(!s.category.isEmpty());
             ids.insert(s.id);
             names.insert(s.name);
-            const QByteArray pcm = CockpitSounds::synthesize(s.id);
+            const QByteArray pcm = CockpitSounds::builtInPcm(s.id);
             QVERIFY2(pcm.size() >= 22050 * 2 * 20 / 1000, qPrintable(s.id));   // at least 20 ms
             QCOMPARE(pcm.size() % 2, 0);
             const int peak = v255Peak(pcm);
@@ -5446,68 +5446,68 @@ private slots:
             QVERIFY2(!pcms.contains(pcm), qPrintable(u"duplicate waveform: "_qs + s.id));
             pcms.append(pcm);
         }
-        QVERIFY(CockpitSounds::synthesize(u"no_such_sound"_qs).isEmpty());
+        QVERIFY(CockpitSounds::builtInPcm(u"no_such_sound"_qs).isEmpty());
 
         // Defaults
-        CockpitSounds::applyPreset(CockpitSounds::Preset::ArcadeCoin);
+        CockpitSounds::applyPreset(CockpitSounds::Preset::WarmStudio);
         QCOMPARE(CockpitSounds::actions().size(), 9);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"coin_chime"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::VariantOrLowConfidence), u"double_check_alert"_qs);
-        QVERIFY(CockpitSounds::synthesize(u"coin_chime"_qs) != CockpitSounds::synthesize(u"double_check_alert"_qs));
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::MergedPart), u"double_coin"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::DrawerSwitched), u"woodblock"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewDrawer), u"power_up"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RareColor), u"sparkle_chime"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NotRecognized), u"error_buzz"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RowDeleted), u"sad_slide"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RowUndone), u"undo_chirp"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"confirmation_chime"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::VariantOrLowConfidence), u"question_chime"_qs);
+        QVERIFY(CockpitSounds::builtInPcm(u"confirmation_chime"_qs) != CockpitSounds::builtInPcm(u"question_chime"_qs));
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::MergedPart), u"rising_confirm"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::DrawerSwitched), u"switch_snap"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewDrawer), u"open_drawer"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RareColor), u"level_fanfare"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NotRecognized), u"soft_error"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RowDeleted), u"soft_drop"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RowUndone), u"undo_back"_qs);
         QCOMPARE(CockpitSounds::masterVolume(), 80);
     }
 
     void testV255PerActionCustomizationAndPresets()
     {
-        CockpitSounds::applyPreset(CockpitSounds::Preset::ArcadeCoin);
-        CockpitSounds::setSoundFor(View::FeedbackTone::NewPart, u"laser_zap"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"laser_zap"_qs);
+        CockpitSounds::applyPreset(CockpitSounds::Preset::WarmStudio);
+        CockpitSounds::setSoundFor(View::FeedbackTone::NewPart, u"bright_rise"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"bright_rise"_qs);
         QCOMPARE(View::synthesizeFeedbackTonePcm(View::FeedbackTone::NewPart, 22050),
-                 CockpitSounds::synthesize(u"laser_zap"_qs));
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::MergedPart), u"double_coin"_qs);   // others untouched
+                 CockpitSounds::builtInPcm(u"bright_rise"_qs));
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::MergedPart), u"rising_confirm"_qs);   // others untouched
 
         CockpitSounds::setSoundFor(View::FeedbackTone::RowDeleted, u"none"_qs);
         QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RowDeleted), u"none"_qs);
         QVERIFY(View::synthesizeFeedbackTonePcm(View::FeedbackTone::RowDeleted, 22050).isEmpty());
 
         // Volume scaling
-        const QByteArray full = CockpitSounds::synthesize(u"coin_chime"_qs);
-        QCOMPARE(CockpitSounds::applyVolume(full, 100), full);
-        QCOMPARE(CockpitSounds::applyVolume(full, 0), QByteArray(full.size(), char(0)));
-        const QByteArray half = CockpitSounds::applyVolume(full, 50);
+        const QByteArray full = CockpitSounds::builtInPcm(u"confirmation_chime"_qs);
+        QCOMPARE(CockpitSounds::clipToPcm(CockpitSounds::applyVolume(CockpitSounds::builtInClip(u"confirmation_chime"_qs), 100)), full);
+        QCOMPARE(CockpitSounds::clipToPcm(CockpitSounds::applyVolume(CockpitSounds::builtInClip(u"confirmation_chime"_qs), 0)), QByteArray(full.size(), char(0)));
+        const QByteArray half = CockpitSounds::clipToPcm(CockpitSounds::applyVolume(CockpitSounds::builtInClip(u"confirmation_chime"_qs), 50));
         QVERIFY(v255Peak(half) < v255Peak(full));
         QVERIFY(std::abs(v255Peak(half) * 2 - v255Peak(full)) <= 2);
 
         // Presets
-        CockpitSounds::applyPreset(CockpitSounds::Preset::WarehouseLoud);
+        CockpitSounds::applyPreset(CockpitSounds::Preset::WarehouseClear);
         QCOMPARE(CockpitSounds::masterVolume(), 95);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"barcode_beep"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::VariantOrLowConfidence), u"brass_horn"_qs);
-        CockpitSounds::applyPreset(CockpitSounds::Preset::SubtleClassic);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"select_tone"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::VariantOrLowConfidence), u"two_tone_bell"_qs);
+        CockpitSounds::applyPreset(CockpitSounds::Preset::SubtleMinimal);
         QCOMPARE(CockpitSounds::masterVolume(), 45);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"soft_click"_qs);
-        CockpitSounds::applyPreset(CockpitSounds::Preset::ArcadeCoin);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"glass_tap"_qs);
+        CockpitSounds::applyPreset(CockpitSounds::Preset::WarmStudio);
         QCOMPARE(CockpitSounds::masterVolume(), 80);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"coin_chime"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RowDeleted), u"sad_slide"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"confirmation_chime"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RowDeleted), u"soft_drop"_qs);
 
         // Config round-trip through stored values
-        CockpitSounds::setSoundFor(View::FeedbackTone::RareColor, u"gong_mini"_qs);
+        CockpitSounds::setSoundFor(View::FeedbackTone::RareColor, u"bell_ding"_qs);
         CockpitSounds::setMasterVolume(63);
-        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/FeedbackSounds/RareColor"_qs).toString(), u"gong_mini"_qs);
+        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/FeedbackSounds/RareColor"_qs).toString(), u"bell_ding"_qs);
         QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/FeedbackVolume"_qs).toInt(), 63);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RareColor), u"gong_mini"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RareColor), u"bell_ding"_qs);
         QCOMPARE(CockpitSounds::masterVolume(), 63);
         CockpitSounds::setMasterVolume(500);
         QCOMPARE(CockpitSounds::masterVolume(), 100);
-        CockpitSounds::applyPreset(CockpitSounds::Preset::ArcadeCoin);
+        CockpitSounds::applyPreset(CockpitSounds::Preset::WarmStudio);
     }
 
     void testV255CustomWavLoading()
@@ -5544,16 +5544,18 @@ private slots:
         const QString wav16 = dir.filePath(u"tone16.wav"_qs);
         QVERIFY(writeWav(wav16, 1, 16, 22050, 4410));
         QString err;
-        QByteArray pcm = CockpitSounds::loadWav(wav16, &err);
+        QByteArray pcm = CockpitSounds::clipToPcm(CockpitSounds::loadWav(wav16, &err));
         QVERIFY2(!pcm.isEmpty(), qPrintable(err));
-        QVERIFY(std::abs(pcm.size() - 4410 * 2) <= 4);
+        QCOMPARE(CockpitSounds::loadWav(wav16).sampleRate, 22050);   // v2.5.7: native rate kept
+        QVERIFY(std::abs(pcm.size() - 9600 * 2) <= 4);               // clipToPcm -> 48000 Hz
         QVERIFY(v255Peak(pcm) > 12000);
 
         const QString wav8 = dir.filePath(u"tone8stereo.wav"_qs);
         QVERIFY(writeWav(wav8, 2, 8, 44100, 8820));
-        pcm = CockpitSounds::loadWav(wav8, &err);
+        pcm = CockpitSounds::clipToPcm(CockpitSounds::loadWav(wav8, &err));
         QVERIFY2(!pcm.isEmpty(), qPrintable(err));
-        QVERIFY(std::abs(pcm.size() - 4410 * 2) <= 8);   // resampled 44.1k -> 22.05k
+        QCOMPARE(CockpitSounds::loadWav(wav8).sampleRate, 44100);   // v2.5.7: native rate kept
+        QVERIFY(std::abs(pcm.size() - 9600 * 2) <= 8);   // clipToPcm -> 48000 Hz
         QVERIFY(v255Peak(pcm) > 10000);
 
         // Missing and corrupt files fail gracefully.
@@ -5564,13 +5566,13 @@ private slots:
         QVERIFY(CockpitSounds::loadWav(bad, &err).isEmpty());
 
         // Custom choice plays the file; a missing custom file falls back to the action default.
-        CockpitSounds::applyPreset(CockpitSounds::Preset::ArcadeCoin);
+        CockpitSounds::applyPreset(CockpitSounds::Preset::WarmStudio);
         CockpitSounds::setSoundFor(View::FeedbackTone::NewDrawer, u"custom:"_qs + wav16);
         QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewDrawer), u"custom:"_qs + wav16);
-        QCOMPARE(View::synthesizeFeedbackTonePcm(View::FeedbackTone::NewDrawer, 22050), CockpitSounds::loadWav(wav16));
+        QCOMPARE(View::synthesizeFeedbackTonePcm(View::FeedbackTone::NewDrawer, 22050), CockpitSounds::clipToPcm(CockpitSounds::loadWav(wav16)));
         CockpitSounds::setSoundFor(View::FeedbackTone::NewDrawer, u"custom:"_qs + dir.filePath(u"missing.wav"_qs));
-        QCOMPARE(View::synthesizeFeedbackTonePcm(View::FeedbackTone::NewDrawer, 22050), CockpitSounds::synthesize(u"power_up"_qs));
-        CockpitSounds::applyPreset(CockpitSounds::Preset::ArcadeCoin);
+        QCOMPARE(View::synthesizeFeedbackTonePcm(View::FeedbackTone::NewDrawer, 22050), CockpitSounds::builtInPcm(u"open_drawer"_qs));
+        CockpitSounds::applyPreset(CockpitSounds::Preset::WarmStudio);
     }
 
     void testV255SoundsDialog()
@@ -5578,7 +5580,7 @@ private slots:
         auto *mw = MainWindow::inst();
         mw->setSortingCockpitMode(true);
         waitMs(150);
-        CockpitSounds::applyPreset(CockpitSounds::Preset::ArcadeCoin);
+        CockpitSounds::applyPreset(CockpitSounds::Preset::WarmStudio);
 
         auto *menuBtn = mw->findChild<QToolButton *>(u"CockpitSoundsMenuBtn"_qs);
         QVERIFY(menuBtn);
@@ -5605,15 +5607,15 @@ private slots:
                 if (CockpitSounds::isBuiltIn(c->itemData(i).toString()))
                     ++builtIn;
             }
-            QCOMPARE(builtIn, 30);
+            QCOMPARE(builtIn, 31);
             QVERIFY(c->findData(u"none"_qs) >= 0);
         }
-        QCOMPARE(dlg->actionCombo(0)->currentData().toString(), u"coin_chime"_qs);
+        QCOMPARE(dlg->actionCombo(0)->currentData().toString(), u"confirmation_chime"_qs);
 
         // Changing a dropdown applies and persists immediately.
         auto *c0 = dlg->actionCombo(0);
-        c0->setCurrentIndex(c0->findData(u"retro_jump"_qs));
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"retro_jump"_qs);
+        c0->setCurrentIndex(c0->findData(u"expand_rise"_qs));
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"expand_rise"_qs);
         auto *slider = dlg->findChild<QSlider *>(u"SoundsVolumeSlider"_qs);
         QVERIFY(slider);
         slider->setValue(55);
@@ -5622,10 +5624,10 @@ private slots:
 
         dlg->applyPresetByIndex(1);
         QCOMPARE(CockpitSounds::masterVolume(), 95);
-        QCOMPARE(dlg->actionCombo(0)->currentData().toString(), u"barcode_beep"_qs);
+        QCOMPARE(dlg->actionCombo(0)->currentData().toString(), u"select_tone"_qs);
         dlg->applyPresetByIndex(3);
         QCOMPARE(CockpitSounds::masterVolume(), 80);
-        QCOMPARE(dlg->actionCombo(0)->currentData().toString(), u"coin_chime"_qs);
+        QCOMPARE(dlg->actionCombo(0)->currentData().toString(), u"confirmation_chime"_qs);
         auto *enable = dlg->findChild<QCheckBox *>(u"SoundsEnableCheck"_qs);
         QVERIFY(enable);
         enable->setChecked(false);
@@ -5635,7 +5637,7 @@ private slots:
 
         dlg->grab().save(u"/tmp/v255-sounds-dialog.png"_qs);
         dlg->close();
-        CockpitSounds::applyPreset(CockpitSounds::Preset::ArcadeCoin);
+        CockpitSounds::applyPreset(CockpitSounds::Preset::WarmStudio);
         mw->setSortingCockpitMode(false);
     }
 
@@ -5833,6 +5835,96 @@ private slots:
             model->removeLot(model->lot(model->index(0, 0)));
         mw->setSortingCockpitMode(false);
         waitMs(100);
+    }
+
+
+    void testV257BundledWavLibrary()
+    {
+        const auto &lib = CockpitSounds::library();
+        QCOMPARE(lib.size(), 31);
+        QVector<QByteArray> pcms;
+        for (const auto &snd : lib) {
+            QVERIFY2(QFile::exists(CockpitSounds::resourcePath(snd.id)), qPrintable(snd.id));
+            const auto clip = CockpitSounds::builtInClip(snd.id);
+            QVERIFY2(!clip.isEmpty(), qPrintable(u"empty resource: "_qs + snd.id));
+            QCOMPARE(clip.sampleRate, 48000);
+            QVERIFY2(clip.samples.size() >= 48000 / 10, qPrintable(snd.id));   // >= 100 ms
+            float peak = 0.0f;
+            for (float v : clip.samples) {
+                QVERIFY(std::isfinite(v));
+                peak = std::max(peak, std::abs(v));
+            }
+            QVERIFY2(peak > 0.6f && peak <= 0.75f, qPrintable(u"%1 peak %2"_qs.arg(snd.id).arg(peak)));
+            QVERIFY(!snd.name.isEmpty() && !snd.name.contains(u'_'));
+            const QByteArray pcm = CockpitSounds::builtInPcm(snd.id);
+            QVERIFY(!pcms.contains(pcm));
+            pcms.append(pcm);
+
+#if defined(BS_HAS_QT_MULTIMEDIA)
+            QAudioFormat f1;
+            f1.setSampleRate(48000);
+            f1.setChannelCount(2);
+            f1.setSampleFormat(QAudioFormat::Float);
+            const QByteArray o1 = CockpitSounds::convertClipToFormat(clip, f1);
+            const qint64 tail1 = qRound64(48000 * 0.080);
+            QCOMPARE(o1.size(), qsizetype((clip.samples.size() + tail1) * 2 * 4));
+            for (qsizetype i = 0; i < clip.samples.size(); ++i) {
+                float l = 0, rr = 0;
+                std::memcpy(&l, o1.constData() + i * 8, 4);
+                std::memcpy(&rr, o1.constData() + i * 8 + 4, 4);
+                QVERIFY(std::isfinite(l) && std::abs(l) <= 1.0f);
+                QCOMPARE(l, rr);
+            }
+            QAudioFormat f2;
+            f2.setSampleRate(44100);
+            f2.setChannelCount(2);
+            f2.setSampleFormat(QAudioFormat::Int16);
+            const QByteArray o2 = CockpitSounds::convertClipToFormat(clip, f2);
+            const qint64 frames2 = qRound64(double(clip.samples.size()) * 44100.0 / 48000.0);
+            QCOMPARE(o2.size(), qsizetype((frames2 + qRound64(44100 * 0.080)) * 2 * 2));
+            for (qint64 i = 0; i < frames2; ++i) {
+                qint16 l = 0, rr = 0;
+                std::memcpy(&l, o2.constData() + i * 4, 2);
+                std::memcpy(&rr, o2.constData() + i * 4 + 2, 2);
+                QCOMPARE(l, rr);
+            }
+#endif
+        }
+
+        // Custom external WAV (a copy of a bundled file) loads and plays through the same path.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString ext = dir.filePath(u"mine.wav"_qs);
+        QVERIFY(QFile::copy(CockpitSounds::resourcePath(u"bell_ding"_qs), ext));
+        QString err;
+        const auto custom = CockpitSounds::loadWav(ext, &err);
+        QVERIFY2(!custom.isEmpty(), qPrintable(err));
+        QCOMPARE(custom.samples, CockpitSounds::builtInClip(u"bell_ding"_qs).samples);
+        CockpitSounds::setSoundFor(View::FeedbackTone::RareColor, u"custom:"_qs + ext);
+        QCOMPARE(CockpitSounds::clipForChoice(CockpitSounds::soundFor(View::FeedbackTone::RareColor),
+                                              View::FeedbackTone::RareColor).samples, custom.samples);
+
+        // Legacy v2.5.5/v2.5.6 ids map to valid new WAV ids.
+        const QStringList legacy = { u"coin_chime"_qs, u"double_coin"_qs, u"cash_register"_qs, u"barcode_beep"_qs,
+            u"barcode_double"_qs, u"crystal_ping"_qs, u"bright_bell"_qs, u"marimba_up"_qs, u"marimba_down"_qs,
+            u"woodblock"_qs, u"soft_click"_qs, u"pop_bubble"_qs, u"power_up"_qs, u"level_up"_qs, u"sparkle_chime"_qs,
+            u"harp_gliss"_qs, u"double_check_alert"_qs, u"sonar_ping"_qs, u"caution_chirp"_qs, u"brass_horn"_qs,
+            u"doorbell"_qs, u"error_buzz"_qs, u"double_honk"_qs, u"sad_slide"_qs, u"undo_chirp"_qs, u"laser_zap"_qs,
+            u"retro_jump"_qs, u"tri_chime"_qs, u"gong_mini"_qs, u"classic_sine"_qs };
+        for (const QString &old : legacy) {
+            const QString mapped = CockpitSounds::mapLegacySoundId(old);
+            QVERIFY2(mapped != old, qPrintable(old));
+            QVERIFY2(CockpitSounds::isBuiltIn(mapped), qPrintable(old + u" -> "_qs + mapped));
+            QVERIFY2(!CockpitSounds::builtInClip(old).isEmpty(), qPrintable(old));
+            Config::inst()->setValue(u"MainWindow/SortingCockpit/FeedbackSounds/NewPart"_qs, old);
+            QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), mapped);
+        }
+        QCOMPARE(CockpitSounds::mapLegacySoundId(u"bell_ding"_qs), u"bell_ding"_qs);
+        CockpitSounds::setSoundFor(View::FeedbackTone::NewPart, u"none"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"none"_qs);
+        CockpitSounds::applyPreset(CockpitSounds::Preset::WarmStudio);
+        CockpitSounds::setSoundFor(View::FeedbackTone::RareColor,
+                                   CockpitSounds::defaultSoundFor(View::FeedbackTone::RareColor));
     }
 
     void cleanupTestCase()

@@ -335,6 +335,39 @@ qt_add_resources(${PROJECT_NAME} bs_translations_qrc
     BASE "${CMAKE_CURRENT_BINARY_DIR}/qm"
     FILES ${QM_FILES}
 )
+qt_add_resources(${PROJECT_NAME} cockpit_sounds_qrc PREFIX /cockpit-sounds FILES
+    src/desktop/sounds/alert_descent.wav
+    src/desktop/sounds/bell_ding.wav
+    src/desktop/sounds/bright_rise.wav
+    src/desktop/sounds/chip_clack.wav
+    src/desktop/sounds/close_drawer.wav
+    src/desktop/sounds/coin_clink.wav
+    src/desktop/sounds/confirmation_chime.wav
+    src/desktop/sounds/error_drop.wav
+    src/desktop/sounds/expand_rise.wav
+    src/desktop/sounds/glass_ping.wav
+    src/desktop/sounds/glass_tap.wav
+    src/desktop/sounds/level_fanfare.wav
+    src/desktop/sounds/low_deny.wav
+    src/desktop/sounds/open_drawer.wav
+    src/desktop/sounds/pluck.wav
+    src/desktop/sounds/power_up_chime.wav
+    src/desktop/sounds/question_blip.wav
+    src/desktop/sounds/question_chime.wav
+    src/desktop/sounds/rising_confirm.wav
+    src/desktop/sounds/scratch.wav
+    src/desktop/sounds/select_tone.wav
+    src/desktop/sounds/soft_confirm.wav
+    src/desktop/sounds/soft_drop.wav
+    src/desktop/sounds/soft_error.wav
+    src/desktop/sounds/switch_snap.wav
+    src/desktop/sounds/three_tone_chime.wav
+    src/desktop/sounds/two_tone_bell.wav
+    src/desktop/sounds/undo_back.wav
+    src/desktop/sounds/warm_pop.wav
+    src/desktop/sounds/wood_tap.wav
+    src/desktop/sounds/wrong_tone.wav
+)
 qt_add_resources(${PROJECT_NAME} brickstore_qrc PREFIX / FILES
     translations/translations.json
     assets/generated-app-icons/brickstore.png
