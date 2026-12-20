@@ -1,3 +1,4 @@
+#include <QFocusEvent>
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -508,8 +509,45 @@ void QuickAddBar::changeEvent(QEvent *e)
     QFrame::changeEvent(e);
 }
 
+void QuickAddBar::dismissSuggestions()
+{
+    if (m_completer && m_completer->popup() && m_completer->popup()->isVisible())
+        m_completer->popup()->hide();
+    hideHoverPreview();
+}
+
 bool QuickAddBar::eventFilter(QObject *watched, QEvent *event)
 {
+    // v2.5.4: application-wide guard while the suggestion/Recent popup is open. Never consumes
+    // the event, so the click that closes the popup still reaches its target (e.g. + Add).
+    if (m_popupGuardActive && m_completer && m_completer->popup()) {
+        auto *popup = m_completer->popup();
+        switch (event->type()) {
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick: {
+            auto *w = qobject_cast<QWidget *>(watched);
+            const bool inPopup = w && ((w == popup) || popup->isAncestorOf(w));
+            const bool inEdit = w && ((w == m_searchEdit) || m_searchEdit->isAncestorOf(w));
+            if (w && !inPopup && !inEdit)
+                dismissSuggestions();
+            break;
+        }
+        case QEvent::NonClientAreaMouseButtonPress:
+        case QEvent::ApplicationDeactivate:
+            dismissSuggestions();
+            break;
+        case QEvent::WindowDeactivate:
+            if (watched == popup || watched == window())
+                dismissSuggestions();
+            break;
+        case QEvent::KeyPress:
+            if (static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape)
+                dismissSuggestions();
+            break;
+        default:
+            break;
+        }
+    }
     if (m_completer && m_completer->popup() && (watched == m_completer->popup() || watched == m_completer->popup()->viewport())) {
         if (event->type() == QEvent::MouseMove) {
             auto *me = static_cast<QMouseEvent *>(event);
@@ -529,6 +567,14 @@ bool QuickAddBar::eventFilter(QObject *watched, QEvent *event)
         } else if (event->type() == QEvent::Leave || event->type() == QEvent::Hide) {
             hideHoverPreview();
         }
+        if (watched == m_completer->popup() && event->type() == QEvent::Show && !m_popupGuardActive) {
+            qApp->installEventFilter(this);
+            m_popupGuardActive = true;
+        }
+        if (watched == m_completer->popup() && event->type() == QEvent::Hide && m_popupGuardActive) {
+            qApp->removeEventFilter(this);
+            m_popupGuardActive = false;
+        }
     }
     if (watched == m_searchEdit) {
         if (event->type() == QEvent::Enter && m_currentItem
@@ -539,9 +585,33 @@ bool QuickAddBar::eventFilter(QObject *watched, QEvent *event)
                 hideHoverPreview();
         }
     }
-    if (watched == m_searchEdit && (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress)
-        && m_searchEdit->text().trimmed().isEmpty()) {
-        QTimer::singleShot(0, this, [this]() { showQuickAddHistory(); });
+    // v2.5.4: the Recent dropdown only opens on an explicit user action: a click in the
+    // search box, or focus arriving by mouse, shortcut or Tab. Programmatic focus
+    // (OtherFocusReason, e.g. after a webcam/phone scan adds a part) must never open it.
+    if (watched == m_searchEdit && m_searchEdit->text().trimmed().isEmpty()) {
+        bool explicitOpen = false;
+        if (event->type() == QEvent::MouseButtonPress) {
+            explicitOpen = (static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton);
+        } else if (event->type() == QEvent::FocusIn) {
+            const auto reason = static_cast<QFocusEvent *>(event)->reason();
+            explicitOpen = (reason == Qt::MouseFocusReason) || (reason == Qt::ShortcutFocusReason)
+                           || (reason == Qt::TabFocusReason) || (reason == Qt::BacktabFocusReason);
+        }
+        if (explicitOpen)
+            QTimer::singleShot(0, this, [this]() { showQuickAddHistory(); });
+    }
+    if (watched == m_searchEdit && event->type() == QEvent::FocusOut) {
+        const auto reason = static_cast<QFocusEvent *>(event)->reason();
+        QTimer::singleShot(0, this, [this, reason]() {
+            if (!m_completer || !m_completer->popup() || !m_completer->popup()->isVisible())
+                return;
+            QWidget *fw = QApplication::focusWidget();
+            const bool inPopup = fw && (fw == m_completer->popup() || m_completer->popup()->isAncestorOf(fw));
+            if (reason == Qt::ActiveWindowFocusReason)
+                return; // handled by WindowDeactivate
+            if (!m_searchEdit->hasFocus() && !inPopup)
+                dismissSuggestions();
+        });
     }
     if (event->type() == QEvent::KeyPress) {
         auto *down = static_cast<QKeyEvent *>(event);
@@ -1639,10 +1709,12 @@ void QuickAddBar::showHoverPreview(const BrickLink::Item *item, const BrickLink:
     if (!item)
         return;
     if (!m_hoverPreview) {
-        m_hoverPreview = new QFrame(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus);
+        m_hoverPreview = new QFrame(nullptr, Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
+                                             | Qt::WindowDoesNotAcceptFocus | Qt::WindowTransparentForInput);
         m_hoverPreview->setObjectName(u"QuickAddHoverPreview"_qs);
         m_hoverPreview->setAttribute(Qt::WA_ShowWithoutActivating);
         m_hoverPreview->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_hoverPreview->setFocusPolicy(Qt::NoFocus);
         m_hoverPreview->setStyleSheet(u"QFrame#QuickAddHoverPreview { background: #161b22; border: 1px solid #388bfd; border-radius: 8px; } QLabel { color: #e6edf3; background: transparent; }"_qs);
         auto *lay = new QVBoxLayout(m_hoverPreview);
         lay->setContentsMargins(8, 8, 8, 8);

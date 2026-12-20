@@ -141,6 +141,7 @@ private:
     void populateColorsForItem(const BrickLink::Item *item);
     void showHoverPreview(const BrickLink::Item *item, const BrickLink::Color *color, const QPoint &globalPos);
     void hideHoverPreview();
+    void dismissSuggestions();
     QIcon itemThumbnailIcon(const BrickLink::Item *item, const BrickLink::Color *color);
     void rememberQuickAddHistory(const BrickLink::Item *item, const BrickLink::Color *color);
     void publishPhoneColorSync(bool ok = true, const QString &bannerText = QString());
@@ -158,6 +159,7 @@ private:
     bool m_quickAddShowAllColors = false;
     bool m_showingQuickAddHistory = false;
     QFrame *m_hoverPreview = nullptr;
+    bool m_popupGuardActive = false;
     QLabel *m_hoverImage = nullptr;
     QLabel *m_hoverText = nullptr;
     const BrickLink::Item *m_hoverItem = nullptr;

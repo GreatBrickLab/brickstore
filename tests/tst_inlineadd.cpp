@@ -1,3 +1,4 @@
+#include <QFocusEvent>
 #include <QMenuBar>
 #include <QTreeView>
 #include <QDialog>
@@ -5232,6 +5233,170 @@ private slots:
         dock->setVisible(false);
     }
 
+
+    // ---- v2.5.4: Quick-Add Recent dropdown must not open on scans, and must never get stuck ----
+    void testV254ScanDoesNotOpenRecentDropdown()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        waitMs(200);
+        View *view = mw->activeView();
+        QVERIFY(view);
+        auto *model = view->model();
+        auto *qab = mw->quickAddBar();
+        QVERIFY(qab);
+        auto *edit = qab->searchEdit();
+        auto *popup = qab->completer()->popup();
+        qab->setActiveDrawer(u"v254-1a"_qs);
+        const auto *p3001 = findPart("3001");
+        const auto *orange = BrickLink::core()->color(38) ? BrickLink::core()->color(38) : BrickLink::core()->color(5);
+        QVERIFY(p3001 && orange);
+
+        // Make sure there is Recent history to show.
+        qab->selectItem(p3001);
+        qab->selectColor(orange);
+        QVERIFY(qab->addCurrentItem());
+        waitMs(60);
+        QVERIFY(!Config::inst()->value(u"MainWindow/SortingCockpit/QuickAddHistory"_qs).toStringList().isEmpty());
+
+        edit->clear();
+        popup->hide();
+        view->tableView()->setFocus();
+        waitMs(60);
+        QVERIFY(!edit->hasFocus());
+        QVERIFY(!popup->isVisible());
+
+        // Snap Part: scan adds/increments the part while Quick-Add is empty and unfocused.
+        const int before = model->rowCount();
+        qab->applyScannedMatch(p3001, orange, 0.95);
+        waitMs(250);
+        QVERIFY(model->rowCount() >= before);
+        QVERIFY2(!popup->isVisible(), "scan opened the Quick-Add Recent dropdown");
+
+        // Programmatic refocus with Qt::OtherFocusReason must not open it either.
+        popup->hide();
+        edit->clearFocus();
+        waitMs(40);
+        edit->setFocus(Qt::OtherFocusReason);
+        waitMs(200);
+        QVERIFY2(!popup->isVisible(), "OtherFocusReason focus opened the Recent dropdown");
+
+        edit->clearFocus();
+        QFocusEvent afi(QEvent::FocusIn, Qt::ActiveWindowFocusReason);
+        QApplication::sendEvent(edit, &afi);
+        edit->setFocus(Qt::ActiveWindowFocusReason);
+        waitMs(200);
+        QVERIFY2(!popup->isVisible(), "ActiveWindowFocusReason focus opened the Recent dropdown");
+
+        popup->hide();
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testV254RecentDropdownDismissesCleanly()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        mw->activateWindow();
+        waitMs(200);
+        auto *qab = mw->quickAddBar();
+        QVERIFY(qab);
+        auto *edit = qab->searchEdit();
+        auto *popup = qab->completer()->popup();
+        qab->setActiveDrawer(u"v254-1a"_qs);
+        const auto *p3001 = findPart("3001");
+        QVERIFY(p3001);
+        qab->selectItem(p3001);
+        QVERIFY(qab->addCurrentItem());
+        waitMs(60);
+        edit->clear();
+
+        auto clickEdit = [&]() {
+            popup->hide();
+            edit->clearFocus();
+            waitMs(40);
+            QTest::mouseClick(edit, Qt::LeftButton);
+            waitMs(200);
+        };
+        auto hoverFirstRow = [&]() {
+            const QModelIndex idx = popup->model()->index(0, 0);
+            const QPoint c = popup->visualRect(idx).center();
+            QMouseEvent mv(QEvent::MouseMove, QPointF(c), QPointF(popup->viewport()->mapToGlobal(c)),
+                           Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(popup->viewport(), &mv);
+            waitMs(60);
+        };
+
+        // 1. Explicit click opens Recent.
+        clickEdit();
+        QVERIFY2(popup->isVisible(), "clicking Quick-Add did not open Recent");
+        QVERIFY(popup->model()->rowCount() >= 1);
+
+        // Hover shows a non-activating, click-through preview.
+        hoverFirstRow();
+        QVERIFY(qab->isHoverPreviewVisible());
+        QWidget *hp = qab->hoverPreview();
+        QVERIFY(hp->testAttribute(Qt::WA_ShowWithoutActivating));
+        QVERIFY(hp->windowFlags() & Qt::WindowDoesNotAcceptFocus);
+        QVERIFY(hp->windowFlags() & Qt::WindowTransparentForInput);
+        QCOMPARE(hp->focusPolicy(), Qt::NoFocus);
+
+        // 2. Escape closes both.
+        QTest::keyClick(edit, Qt::Key_Escape);
+        waitMs(100);
+        QVERIFY(!popup->isVisible());
+        QVERIFY(!qab->isHoverPreviewVisible());
+
+        // 3. Clicking outside on another widget closes both and is not swallowed.
+        clickEdit();
+        QVERIFY(popup->isVisible());
+        hoverFirstRow();
+        QVERIFY(qab->isHoverPreviewVisible());
+        QWidget *outside = mw->cockpitTopBar();
+        QVERIFY(outside);
+        QWidget *target = outside->findChild<QLineEdit *>(u"CockpitDocTitle"_qs);
+        if (!target)
+            target = outside;
+        const bool popupWasVisibleBeforeClick = popup->isVisible();
+        QTest::mouseClick(target, Qt::LeftButton);
+        waitMs(150);
+        QVERIFY(popupWasVisibleBeforeClick);
+        QVERIFY2(!popup->isVisible(), "clicking outside left the Recent dropdown open");
+        QVERIFY(!qab->isHoverPreviewVisible());
+        QVERIFY2(target->hasFocus() || !edit->hasFocus(), "outside click did not reach its target");
+
+        // 4. Title-bar click (NonClientAreaMouseButtonPress) closes both.
+        clickEdit();
+        QVERIFY(popup->isVisible());
+        hoverFirstRow();
+        QVERIFY(qab->isHoverPreviewVisible());
+        QMouseEvent nc(QEvent::NonClientAreaMouseButtonPress, QPointF(10, 5), QPointF(mw->mapToGlobal(QPoint(10, 5))),
+                       Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(mw, &nc);
+        waitMs(100);
+        QVERIFY2(!popup->isVisible(), "title-bar click left the Recent dropdown open");
+        QVERIFY(!qab->isHoverPreviewVisible());
+
+        // 5. App deactivation closes both.
+        clickEdit();
+        QVERIFY(popup->isVisible());
+        QEvent deact(QEvent::ApplicationDeactivate);
+        QApplication::sendEvent(qApp, &deact);
+        waitMs(100);
+        QVERIFY(!popup->isVisible());
+        QVERIFY(!qab->isHoverPreviewVisible());
+
+        popup->hide();
+        mw->setSortingCockpitMode(false);
+        auto *model = mw->activeView() ? mw->activeView()->model() : nullptr;
+        if (model) {
+            while (model->rowCount() > 0)
+                model->removeLot(model->lot(model->index(0, 0)));
+            model->undoStack()->clear();
+        }
+    }
 
     void cleanupTestCase()
     {
