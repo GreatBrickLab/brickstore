@@ -1,3 +1,4 @@
+#include <QImage>
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -73,6 +74,11 @@ public:
 
     static DetailedScanResult parseBrickognizeDetailedJson(const QByteArray &jsonData,
                                                            bool resolveBrickLink = true);
+
+    // v2.5.5: crops a scan photo to Brickognize's bounding box (scaled from bb.imageSize to the
+    // photo's pixels when they differ) with ~9% padding, clamped to the image. Returns the
+    // original photo when the box is missing/invalid or the crop would be degenerate.
+    static QImage cropPhotoToBoundingBox(const QImage &photo, const BoundingBox &bb, double padding = 0.09);
 
     QByteArrayList availableBackendIds() const;
     void setDefaultBackendId(const QByteArray &id);

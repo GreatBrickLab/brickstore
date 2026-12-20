@@ -55,6 +55,7 @@
 #include "desktopuihelpers.h"
 #include "developerconsole.h"
 #include "mainwindow.h"
+#include "sortingsoundsdialog.h"
 #include "mainwindow_p.h"
 #include "progresscircle.h"
 #include "quickaddbar.h"
@@ -764,6 +765,10 @@ void MainWindow::createCentralWidget()
     connect(presetFast, &QAction::triggered, this, [this]() { applyCockpitLayoutPreset(CockpitLayoutPreset::FastSort); });
     connect(presetCompact, &QAction::triggered, this, [this]() { applyCockpitLayoutPreset(CockpitLayoutPreset::CompactSplit); });
     connect(presetFull, &QAction::triggered, this, [this]() { applyCockpitLayoutPreset(CockpitLayoutPreset::Full); });
+    m_cockpitPanelsMenu->addSeparator();
+    auto *soundsAct = m_cockpitPanelsMenu->addAction(tr("Customize Sounds…"));
+    soundsAct->setObjectName(u"CockpitPanelsCustomizeSounds"_qs);
+    connect(soundsAct, &QAction::triggered, this, [this]() { SortingSoundsDialog::showDialog(this); });
     m_cockpitPanelsMenu->addSeparator();
     auto *saveLayoutAct = m_cockpitPanelsMenu->addAction(tr("Save My Layout"));
     auto *restoreLayoutAct = m_cockpitPanelsMenu->addAction(tr("Restore My Layout"));

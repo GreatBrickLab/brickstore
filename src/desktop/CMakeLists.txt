@@ -88,6 +88,10 @@ qt_add_library(desktop_module STATIC
     progresscircle.cpp
     progresscircle.h
     quickaddbar.cpp
+    cockpitsounds.cpp
+    cockpitsounds.h
+    sortingsoundsdialog.cpp
+    sortingsoundsdialog.h
     quickaddbar.h
     renderimagedialog.cpp
     renderimagedialog.h

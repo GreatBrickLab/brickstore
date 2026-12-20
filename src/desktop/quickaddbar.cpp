@@ -1434,7 +1434,7 @@ bool QuickAddBar::startPhoneCameraServer()
                 if (result.items.at(i).item)
                     candidates.append(ScanCandidate { result.items.at(i).item, color, result.items.at(i).score });
             }
-            applyScannedCandidates(candidates, scannedPhoto);
+            applyScannedCandidates(candidates, Scanner::Core::cropPhotoToBoundingBox(scannedPhoto, result.boundingBox));
             setPhoneStatus(tr("Last scan: %1 (%2)").arg(best.item->name(),
                                                        QString::fromLatin1(best.item->id())));
             if (window())

@@ -376,6 +376,27 @@ QString Core::Backend::icon() const
     return u":/Scanner/service_"_qs + QString::fromLatin1(id);
 }
 
+
+QImage Core::cropPhotoToBoundingBox(const QImage &photo, const BoundingBox &bb, double padding)
+{
+    if (photo.isNull() || !bb.isValid())
+        return photo;
+    const double baseW = (bb.imageSize.width() > 0.0) ? bb.imageSize.width() : double(photo.width());
+    const double baseH = (bb.imageSize.height() > 0.0) ? bb.imageSize.height() : double(photo.height());
+    const double sx = double(photo.width()) / baseW;
+    const double sy = double(photo.height()) / baseH;
+    QRectF r(bb.rect.x() * sx, bb.rect.y() * sy, bb.rect.width() * sx, bb.rect.height() * sy);
+    if (!r.isValid() || r.width() < 1.0 || r.height() < 1.0)
+        return photo;
+    const double pad = std::max(0.0, padding);
+    r.adjust(-r.width() * pad, -r.height() * pad, r.width() * pad, r.height() * pad);
+    const QRect crop = r.toAlignedRect().intersected(photo.rect());
+    if (crop.width() < 2 || crop.height() < 2)
+        return photo;
+    return photo.copy(crop);
+}
+
 } // namespace Scanner
 
 #include "moc_core.cpp"
+

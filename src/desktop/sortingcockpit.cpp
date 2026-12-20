@@ -70,6 +70,7 @@
 #include "scanner/phonecamera.h"
 #endif
 #include "sortingcockpit.h"
+#include "sortingsoundsdialog.h"
 #include "view.h"
 #include "view_p.h"
 #include "picturewidget.h"
@@ -630,7 +631,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     hLayout->setContentsMargins(8, 5, 8, 5);
     hLayout->setSpacing(5);
 
-    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.5.4"), m_headerBar);
+    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.5.5"), m_headerBar);
     m_brandBadge->setObjectName(u"CockpitBrandBadge"_qs);
 
     m_docTitleEdit = new QLineEdit(tr("Untitled"), m_headerBar);
@@ -1161,6 +1162,32 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
     row->addWidget(m_condBtn, 0);
     row->addWidget(m_autoPriceBtn, 0);
     row->addWidget(m_muteBtn, 0);
+
+    // v2.5.5: Sounds menu beside the Sound/Muted toggle.
+    auto *soundsMenuBtn = makeBtn(tr("Sounds ▾"), tr("Mute/unmute or customize the Sorting Cockpit sounds"));
+    soundsMenuBtn->setObjectName(u"CockpitSoundsMenuBtn"_qs);
+    soundsMenuBtn->setPopupMode(QToolButton::InstantPopup);
+    auto *soundsMenu = new QMenu(soundsMenuBtn);
+    soundsMenu->setObjectName(u"CockpitSoundsMenu"_qs);
+    auto *muteAct = soundsMenu->addAction(tr("Mute Sounds"));
+    muteAct->setObjectName(u"CockpitSoundsMuteAction"_qs);
+    connect(muteAct, &QAction::triggered, this, [this]() {
+        View::setAudioMuted(!View::isAudioMuted());
+        if (m_muteBtn) {
+            m_muteBtn->blockSignals(true);
+            m_muteBtn->setChecked(View::isAudioMuted());
+            m_muteBtn->setText(View::isAudioMuted() ? tr("Muted") : tr("Sound"));
+            m_muteBtn->blockSignals(false);
+        }
+    });
+    auto *customizeAct = soundsMenu->addAction(tr("Customize Sounds…"));
+    customizeAct->setObjectName(u"CockpitCustomizeSoundsAction"_qs);
+    connect(customizeAct, &QAction::triggered, this, [this]() { SortingSoundsDialog::showDialog(this); });
+    connect(soundsMenu, &QMenu::aboutToShow, this, [muteAct]() {
+        muteAct->setText(View::isAudioMuted() ? tr("Unmute Sounds") : tr("Mute Sounds"));
+    });
+    soundsMenuBtn->setMenu(soundsMenu);
+    row->addWidget(soundsMenuBtn, 0);
     row->addStretch(1);
     row->addWidget(zoomLbl, 0);
     row->addWidget(m_zoomSlider, 0);
@@ -3325,7 +3352,8 @@ void CockpitInspectorWidget::rebuildMultiPartCards()
                 lot->setCondition(BrickLink::Condition::Used);
                 m_view->addLotWithDrawer(lot, true);
                 if (auto *added = m_view->lastAddedLot(); added && !entry.candidates.isEmpty())
-                    m_view->setLotScanCandidates(added, entry.candidates, entry.crop);
+                    m_view->setLotScanCandidates(added, entry.candidates,
+                                                 entry.crop);
                 entry.handled = true;
                 entry.autoAdded = true;
                 QTimer::singleShot(0, this, &CockpitInspectorWidget::rebuildMultiPartCards);
@@ -3373,7 +3401,7 @@ void CockpitInspectorWidget::onDetailedScanFinished(uint scanId, const Scanner::
             if (result.items.at(i).item)
                 cands.append(QuickAddBar::ScanCandidate { result.items.at(i).item, color, result.items.at(i).score });
         }
-        m_quickAddBar->applyScannedCandidates(cands, photo);
+        m_quickAddBar->applyScannedCandidates(cands, Scanner::Core::cropPhotoToBoundingBox(photo, result.boundingBox));
         if (m_webcamStatusLabel) {
             m_webcamStatusLabel->setText(cands.isEmpty()
                 ? (View::playFeedbackTone(View::FeedbackTone::NotRecognized),

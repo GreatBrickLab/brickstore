@@ -93,6 +93,7 @@
 #include <QToolButton>
 #include <QCheckBox>
 #include "view.h"
+#include "cockpitsounds.h"
 #include "view_p.h"
 
 #include "printdialog.h"
@@ -1700,135 +1701,10 @@ bool View::softDeleteSelectedLots()
     return changed > 0;
 }
 
-QByteArray View::synthesizeFeedbackTonePcm(FeedbackTone tone, int sampleRate)
+QByteArray View::synthesizeFeedbackTonePcm(FeedbackTone tone, int /*sampleRate*/)
 {
-    constexpr double twoPi = 6.283185307179586;
-
-    auto synthSine = [&](double freqHz, int ms, double gain) -> QByteArray {
-        const int samples = std::max(1, (sampleRate * ms) / 1000);
-        QByteArray out(samples * int(sizeof(qint16)), Qt::Uninitialized);
-        auto *dst = reinterpret_cast<qint16 *>(out.data());
-        const double attack = std::max(1.0, sampleRate * 0.006);
-        const double decay = std::max(1.0, sampleRate * 0.014);
-        for (int i = 0; i < samples; ++i) {
-            const double env = std::min(1.0, std::min(i / attack, (samples - 1 - i) / decay));
-            const double s = std::sin(twoPi * freqHz * double(i) / double(sampleRate)) * env * gain;
-            dst[i] = static_cast<qint16>(std::clamp(s * 32767.0, -32767.0, 32767.0));
-        }
-        return out;
-    };
-
-    auto synthGlide = [&](double startHz, double endHz, int ms, double gain) -> QByteArray {
-        const int samples = std::max(1, (sampleRate * ms) / 1000);
-        QByteArray out(samples * int(sizeof(qint16)), Qt::Uninitialized);
-        auto *dst = reinterpret_cast<qint16 *>(out.data());
-        const double attack = std::max(1.0, sampleRate * 0.006);
-        const double decay = std::max(1.0, sampleRate * 0.018);
-        double phase = 0.0;
-        for (int i = 0; i < samples; ++i) {
-            const double t = double(i) / double(samples);
-            const double hz = startHz + (endHz - startHz) * t;
-            phase += twoPi * hz / double(sampleRate);
-            const double env = std::min(1.0, std::min(i / attack, (samples - 1 - i) / decay));
-            const double s = std::sin(phase) * env * gain;
-            dst[i] = static_cast<qint16>(std::clamp(s * 32767.0, -32767.0, 32767.0));
-        }
-        return out;
-    };
-
-    // Percussive damped woodblock/click (~620 Hz, 45 ms)
-    auto synthWoodblock = [&](double freqHz, int ms, double gain) -> QByteArray {
-        const int samples = std::max(1, (sampleRate * ms) / 1000);
-        QByteArray out(samples * int(sizeof(qint16)), Qt::Uninitialized);
-        auto *dst = reinterpret_cast<qint16 *>(out.data());
-        const double attack = std::max(1.0, sampleRate * 0.002);
-        for (int i = 0; i < samples; ++i) {
-            const double t = double(i) / double(samples);
-            const double env = std::min(1.0, i / attack) * std::exp(-5.5 * t);
-            const double ph = twoPi * freqHz * double(i) / double(sampleRate);
-            const double s = (0.75 * std::sin(ph) + 0.25 * std::sin(2.4 * ph)) * env * gain;
-            dst[i] = static_cast<qint16>(std::clamp(s * 32767.0, -32767.0, 32767.0));
-        }
-        return out;
-    };
-
-    // Rich harmonic chime (fundamental + 2nd & 3rd harmonics)
-    auto synthRichChime = [&](double freqHz, int ms, double gain) -> QByteArray {
-        const int samples = std::max(1, (sampleRate * ms) / 1000);
-        QByteArray out(samples * int(sizeof(qint16)), Qt::Uninitialized);
-        auto *dst = reinterpret_cast<qint16 *>(out.data());
-        const double attack = std::max(1.0, sampleRate * 0.008);
-        const double decay = std::max(1.0, sampleRate * 0.025);
-        for (int i = 0; i < samples; ++i) {
-            const double env = std::min(1.0, std::min(i / attack, (samples - 1 - i) / decay));
-            const double ph = twoPi * freqHz * double(i) / double(sampleRate);
-            const double raw = 0.65 * std::sin(ph) + 0.25 * std::sin(2.0 * ph) + 0.10 * std::sin(3.0 * ph);
-            const double s = raw * env * gain;
-            dst[i] = static_cast<qint16>(std::clamp(s * 32767.0, -32767.0, 32767.0));
-        }
-        return out;
-    };
-
-    // Low dull buzz/bonk descending 220 Hz -> 155 Hz with soft-clipped odd harmonics
-    auto synthLowBuzz = [&](double startHz, double endHz, int ms, double gain) -> QByteArray {
-        const int samples = std::max(1, (sampleRate * ms) / 1000);
-        QByteArray out(samples * int(sizeof(qint16)), Qt::Uninitialized);
-        auto *dst = reinterpret_cast<qint16 *>(out.data());
-        const double attack = std::max(1.0, sampleRate * 0.008);
-        const double decay = std::max(1.0, sampleRate * 0.030);
-        double phase = 0.0;
-        for (int i = 0; i < samples; ++i) {
-            const double t = double(i) / double(samples);
-            const double hz = startHz + (endHz - startHz) * t;
-            phase += twoPi * hz / double(sampleRate);
-            const double env = std::min(1.0, std::min(i / attack, (samples - 1 - i) / decay));
-            const double harm = std::sin(phase) + 0.45 * std::sin(3.0 * phase) + 0.20 * std::sin(5.0 * phase);
-            const double clipped = std::tanh(2.0 * harm);
-            const double s = clipped * env * gain;
-            dst[i] = static_cast<qint16>(std::clamp(s * 32767.0, -32767.0, 32767.0));
-        }
-        return out;
-    };
-
-    auto silence = [&](int ms) -> QByteArray {
-        const int samples = std::max(0, (sampleRate * ms) / 1000);
-        return QByteArray(samples * int(sizeof(qint16)), char(0));
-    };
-
-    switch (tone) {
-    case FeedbackTone::NewPart:
-        // 1. ScanAdded: crisp single bright high chime (C6 1046.5 Hz, 90 ms)
-        return synthSine(1046.5, 90, 0.24);
-    case FeedbackTone::MergedPart:
-        // 5. DuplicateMerged: quick soft double-tick (1320 Hz E6: 35 ms + 35 ms gap + 45 ms = 115 ms)
-        return synthSine(1320.0, 35, 0.20) + silence(35) + synthSine(1320.0, 45, 0.22);
-    case FeedbackTone::DrawerSwitched:
-        // 6. DrawerSwitched: short neutral woodblock/click (~620 Hz, 45 ms percussive pop)
-        return synthWoodblock(620.0, 45, 0.24);
-    case FeedbackTone::VariantOrLowConfidence:
-        // 2. VariantOrLowConfidence: loud rich descending 2-tone attention chime (G5 784 -> C5 523.25, ~350 ms, ~1.5x)
-        return synthRichChime(784.0, 130, 0.36) + silence(30) + synthRichChime(523.25, 190, 0.36);
-    case FeedbackTone::NotRecognized:
-        // 3. NotRecognized: unmistakable low dull buzz/bonk (220 Hz -> 155 Hz, 260 ms)
-        return synthLowBuzz(220.0, 155.0, 260, 0.34);
-    case FeedbackTone::NewDrawer:
-        // 4. NewDrawer: bright upbeat ascending 3-note arpeggio (C5 -> E5 -> G5, ~241 ms)
-        return synthRichChime(523.25, 75, 0.28) + silence(8)
-             + synthRichChime(659.25, 75, 0.28) + silence(8)
-             + synthRichChime(784.00, 75, 0.30);
-    case FeedbackTone::RowDeleted:
-        // 7. RowDeleted: quiet low downward drop (440 Hz -> 260 Hz, 110 ms glide)
-        return synthGlide(440.0, 260.0, 110, 0.18);
-    case FeedbackTone::RowUndone:
-        // 8. RowUndone: tiny crisp upward pop (587.33 Hz D5 -> 880 Hz A5, 85 ms chirp)
-        return synthGlide(587.33, 880.0, 85, 0.20);
-    case FeedbackTone::RareColor:
-        // 9. RareColor: quick bright sparkle shimmer (D6 1175 -> G6 1568 -> C7 2093, ~179 ms)
-        return synthSine(1174.66, 55, 0.24) + silence(7)
-             + synthSine(1567.98, 55, 0.25) + silence(7)
-             + synthSine(2093.00, 55, 0.27);
-    }
-    return {};
+    // v2.5.5: tones come from the built-in sound library using the user's per-action choice.
+    return CockpitSounds::pcmForChoice(CockpitSounds::soundFor(tone), tone);
 }
 
 void View::playFeedbackTone(FeedbackTone tone)
@@ -1855,7 +1731,8 @@ void View::playFeedbackTone(FeedbackTone tone)
     if (!dev.isFormatSupported(fmt))
         return;
 
-    const QByteArray pcm = synthesizeFeedbackTonePcm(tone, fmt.sampleRate());
+    const QByteArray pcm = CockpitSounds::applyVolume(synthesizeFeedbackTonePcm(tone, fmt.sampleRate()),
+                                                      CockpitSounds::masterVolume());
     if (pcm.isEmpty())
         return;
 
