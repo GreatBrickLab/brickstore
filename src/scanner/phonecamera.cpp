@@ -555,8 +555,9 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
       .then(function() { setPending(inFlight - 1); });
   }
 
+  var pendingEndpoint = "/upload";
   function capture(endpoint) {
-    if (!video.videoWidth) return;
+    if (!video.videoWidth) { pendingEndpoint = endpoint || "/upload"; fileInput.click(); return; }
     flash.classList.add("on"); setTimeout(function(){ flash.classList.remove("on"); }, 110);
     var w = video.videoWidth, h = video.videoHeight, sc = Math.min(1, 1600 / Math.max(w, h));
     var c = document.createElement("canvas"); c.width = Math.round(w * sc); c.height = Math.round(h * sc);
@@ -677,7 +678,8 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
 
   fileInput.addEventListener("change", function(){
     var f = fileInput.files && fileInput.files[0];
-    if (f) sendUpload(f, "/upload");
+    if (f) sendUpload(f, pendingEndpoint || "/upload");
+    pendingEndpoint = "/upload";
     fileInput.value = "";
   });
 
@@ -698,7 +700,7 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
   }
   setInterval(pollLastScan, 450);
 })();
-<\/script></body></html>
+</script></body></html>
 )HTML";
 
     QByteArray html;
