@@ -450,6 +450,14 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
 .sidebtn{background:#21262d;color:#e6edf3;border:1px solid #373e47;border-radius:10px;padding:10px 12px;font-size:12px;font-weight:700;min-width:86px;text-align:center}
 #fallback{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;text-align:center;background:#0d1117}
 #fallback[hidden]{display:none}
+#drawerModal{position:fixed;inset:0;background:rgba(0,0,0,.68);display:flex;align-items:center;justify-content:center;padding:18px;z-index:20}
+#drawerModal[hidden]{display:none}
+.dm-card{width:100%;max-width:320px;background:#161b22;border:1px solid #373e47;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.dm-title{font-size:15px;font-weight:700;color:#f8fafc}
+#drawerInput{width:100%;padding:10px 12px;border-radius:8px;border:1px solid #373e47;background:#0d1117;color:#f8fafc;font-size:16px;outline:none}
+#drawerInput:focus{border-color:#EEAC28}
+.dm-row{display:flex;gap:8px;justify-content:flex-end}
+.dm-ok{background:#EEAC28;color:#0d1117;border:1px solid #EEAC28;border-radius:8px;padding:8px 16px;font-size:13px;font-weight:800}
 </style></head><body>
 <div id="app">
   <div class="top">
@@ -484,6 +492,16 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
     <button class="sidebtn" id="drawerScanBtn">Scan Drawer</button>
     <button id="shutter" aria-label="Capture part"></button>
     <button class="sidebtn" id="manualDrawerBtn">Set Drawer</button>
+  </div>
+  <div id="drawerModal" hidden>
+    <div class="dm-card">
+      <div class="dm-title">Set Active Drawer</div>
+      <input id="drawerInput" type="text" placeholder="e.g. a0001-1a" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+      <div class="dm-row">
+        <button class="sidebtn" id="dmCancel" type="button">Cancel</button>
+        <button class="dm-ok" id="dmSave" type="button">Set</button>
+      </div>
+    </div>
   </div>
 </div>
 )HTML";
@@ -628,11 +646,30 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
   zslider.addEventListener("input", function(){ applyZoom(parseFloat(zslider.value)); });
   shutter.addEventListener("click", function(){ capture("/upload"); });
   document.getElementById("drawerScanBtn").addEventListener("click", function(){ capture("/drawer-scan"); });
-  document.getElementById("manualDrawerBtn").addEventListener("click", function(){
-    var code = prompt("Enter drawer code (e.g. a0001-1a):");
-    if (code && code.trim()) {
-      fetch("/s/" + T + "/set-drawer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ drawer: code.trim() }) });
+  var drawerModal = document.getElementById("drawerModal"), drawerInput = document.getElementById("drawerInput");
+  function closeDrawerModal() {
+    drawerModal.hidden = true;
+    drawerInput.blur();
+    ensureCameraLive();
+  }
+  function submitDrawerModal() {
+    var code = (drawerInput.value || "").trim();
+    closeDrawerModal();
+    if (code) {
+      fetch("/s/" + T + "/set-drawer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ drawer: code }) });
     }
+  }
+  document.getElementById("manualDrawerBtn").addEventListener("click", function(){
+    drawerInput.value = "";
+    drawerModal.hidden = false;
+    setTimeout(function(){ drawerInput.focus(); }, 20);
+  });
+  document.getElementById("dmCancel").addEventListener("click", closeDrawerModal);
+  document.getElementById("dmSave").addEventListener("click", submitDrawerModal);
+  drawerModal.addEventListener("click", function(e){ if (e.target === drawerModal) closeDrawerModal(); });
+  drawerInput.addEventListener("keydown", function(e){
+    if (e.key === "Enter") { e.preventDefault(); submitDrawerModal(); }
+    else if (e.key === "Escape") { e.preventDefault(); closeDrawerModal(); }
   });
   document.getElementById("actPlus").addEventListener("click", function(){ sendAction("plus1"); });
   document.getElementById("actUndo").addEventListener("click", function(){ sendAction("undo"); });
@@ -670,6 +707,7 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
 
   // Bluetooth / volume-key shutter
   window.addEventListener("keydown", function(e){
+    if (!drawerModal.hidden || (document.activeElement && (document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "TEXTAREA"))) return;
     if (e.key === "Enter" || e.key === " " || e.key === "AudioVolumeUp" || e.key === "VolumeUp") {
       e.preventDefault();
       capture("/upload");
@@ -683,21 +721,49 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
     fileInput.value = "";
   });
 
-  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  var camStarting = false;
+  function stopStream() {
+    if (stream) {
+      try { stream.getTracks().forEach(function(t){ t.stop(); }); } catch (e) {}
+    }
+    stream = null; track = null;
+  }
+  function startCamera() {
+    if (camStarting) return;
+    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) { fallback.hidden = false; return; }
+    camStarting = true;
+    stopStream();
     navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false })
       .then(function(s){
         stream = s; video.srcObject = s; track = s.getVideoTracks()[0] || null;
-        if (track && track.getCapabilities) {
-          var cap = track.getCapabilities();
-          if (cap.zoom) { zoomMin = cap.zoom.min || 1; zoomMax = Math.min(8, cap.zoom.max || 4); zslider.min = zoomMin; zslider.max = zoomMax; }
-          if (cap.torch) torchBtn.style.display = "inline-block";
+        fallback.hidden = true;
+        if (track) {
+          track.onended = function(){ if (!document.hidden) setTimeout(ensureCameraLive, 150); };
+          track.onunmute = function(){ video.play().catch(function(){}); };
+          if (track.getCapabilities) {
+            var cap = track.getCapabilities();
+            if (cap.zoom) { zoomMin = cap.zoom.min || 1; zoomMax = Math.min(8, cap.zoom.max || 4); zslider.min = zoomMin; zslider.max = zoomMax; }
+            if (cap.torch) torchBtn.style.display = "inline-block";
+          }
+          if (curZoom > zoomMin) applyZoom(curZoom);
+          if (torchOn && track.applyConstraints) { try { track.applyConstraints({ advanced: [{ torch: true }] }); } catch (e) {} }
         }
         return video.play();
       })
-      .catch(function(){ fallback.hidden = false; fbMsg.textContent = "Live camera unavailable. Tap Take Photo below."; });
-  } else {
-    fallback.hidden = false;
+      .catch(function(){ fallback.hidden = false; fbMsg.textContent = "Live camera unavailable. Tap Take Photo below."; })
+      .then(function(){ camStarting = false; });
   }
+  function ensureCameraLive() {
+    if (document.hidden || !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return;
+    if (!stream || !track || track.readyState !== "live") { startCamera(); return; }
+    if (video.srcObject !== stream) video.srcObject = stream;
+    if (video.paused || video.ended) { video.play().catch(function(){ startCamera(); }); }
+  }
+  video.addEventListener("pause", function(){ if (!document.hidden) setTimeout(ensureCameraLive, 120); });
+  document.addEventListener("visibilitychange", function(){ if (!document.hidden) setTimeout(ensureCameraLive, 150); });
+  window.addEventListener("focus", function(){ setTimeout(ensureCameraLive, 150); });
+  window.addEventListener("pageshow", function(){ setTimeout(ensureCameraLive, 150); });
+  startCamera();
   setInterval(pollLastScan, 450);
 })();
 </script></body></html>
