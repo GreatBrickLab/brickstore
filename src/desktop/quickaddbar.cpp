@@ -675,6 +675,26 @@ bool QuickAddBar::addCurrentItem()
     if (!m_view->addLotWithDrawer(lot, m_mergeCheck->isChecked()))
         return false; // cancelled by the Cockpit empty-drawer guard
 
+    // Preserve Brickognize scan candidates & recommended color even when Auto-Add is OFF
+    if (!m_lastCandidates.isEmpty()) {
+        if (auto *addedLot = m_view->lastAddedLot()) {
+            bool matchesScan = false;
+            for (const auto &c : std::as_const(m_lastCandidates)) {
+                if (c.item == item) {
+                    matchesScan = true;
+                    break;
+                }
+            }
+            if (matchesScan) {
+                QVector<View::LotScanCandidate> viewCands;
+                viewCands.reserve(m_lastCandidates.size());
+                for (const auto &c : std::as_const(m_lastCandidates))
+                    viewCands.append(View::LotScanCandidate { c.item, c.color, c.score });
+                m_view->setLotScanCandidates(addedLot, viewCands, m_lastScanPhoto);
+            }
+        }
+    }
+
     const QString fullMsg = (!colorName.isEmpty() && color && color->id() != 0)
             ? tr("Added %1× %2 (%3)").arg(qty).arg(itemId, colorName)
             : tr("Added %1× %2").arg(qty).arg(itemId);
@@ -808,6 +828,8 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
         m_activeCandidateIndex = -1;
         m_lastAutoAddedLot = nullptr;
         showScanMessage(tr("No match — try again"), true);
+        if (m_view && m_view->isCockpitMode())
+            View::playFeedbackTone(View::FeedbackTone::NotRecognized);
         emit scanCandidatesChanged();
         return;
     }
@@ -843,9 +865,19 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
                     viewCands.append(View::LotScanCandidate { c.item, c.color, c.score });
                 m_view->setLotScanCandidates(m_lastAutoAddedLot, viewCands, m_lastScanPhoto);
                 const double secondScore = (m_lastCandidates.size() >= 2) ? m_lastCandidates.at(1).score : 0.0;
-                if (m_view->isCockpitMode()
-                    && m_view->shouldPlayVariantOrLowConfidenceCue(m_lastAutoAddedLot, best.score, secondScore)) {
-                    View::playFeedbackTone(View::FeedbackTone::VariantOrLowConfidence);
+                if (m_view->isCockpitMode()) {
+                    if (m_view->shouldPlayVariantOrLowConfidenceCue(m_lastAutoAddedLot, best.score, secondScore)) {
+                        View::playFeedbackTone(View::FeedbackTone::VariantOrLowConfidence);
+                    } else if (const auto *it = m_lastAutoAddedLot->item()) {
+                        const auto *c = m_view->suggestedColorForLot(m_lastAutoAddedLot);
+                        if (!c)
+                            c = m_lastAutoAddedLot->color();
+                        if (c && c->id() != 0) {
+                            const int setCnt = static_cast<int>(it->appearsIn().value(c).size());
+                            if (setCnt >= 1 && setCnt <= 5)
+                                View::playFeedbackTone(View::FeedbackTone::RareColor);
+                        }
+                    }
                 }
             }
             QString msg = (best.score > 0.0)
@@ -976,6 +1008,8 @@ bool QuickAddBar::startPhoneCameraServer()
             if (result.items.isEmpty() || !result.items.constFirst().item) {
                 setPhoneStatus(tr("No matching item found - try again."), true);
                 showScanMessage(tr("No match — try again"), true);
+                if (m_view && m_view->isCockpitMode())
+                    View::playFeedbackTone(View::FeedbackTone::NotRecognized);
                 return;
             }
             const auto &best = result.items.constFirst();
@@ -1003,6 +1037,8 @@ bool QuickAddBar::startPhoneCameraServer()
             m_phoneScanImages.remove(scanId);
             setPhoneStatus(tr("An error occurred:") + u' ' + error, true);
             showScanMessage(tr("Scan failed"), true);
+            if (m_view && m_view->isCockpitMode())
+                View::playFeedbackTone(View::FeedbackTone::NotRecognized);
             m_statusLabel->setToolTip(error);
         });
     }

@@ -1,3 +1,4 @@
+#include <QListWidget>
 #include <QPainter>
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
@@ -2512,6 +2513,98 @@ private slots:
         view->setLotScanCandidates(lot, { { p3001, red, 0.95 }, { p3003, red, 0.40 } }, QImage());
         QVERIFY(view->shouldPlayVariantOrLowConfidenceCue(lot, 0.95, 0.40));
 
+        // Verify all 3 distinct v2.2 audio waveforms (ScanAdded, VariantOrLowConfidence, NotRecognized)
+        auto rmsOf = [](const QByteArray &pcm) -> double {
+            const int n = pcm.size() / int(sizeof(qint16));
+            if (n <= 0)
+                return 0.0;
+            const auto *samples = reinterpret_cast<const qint16 *>(pcm.constData());
+            double sumSq = 0.0;
+            for (int i = 0; i < n; ++i) {
+                const double v = double(samples[i]) / 32767.0;
+                sumSq += v * v;
+            }
+            return std::sqrt(sumSq / double(n));
+        };
+        auto zcrHz = [](const QByteArray &pcm, int sr) -> double {
+            const int n = pcm.size() / int(sizeof(qint16));
+            if (n < 2)
+                return 0.0;
+            const auto *samples = reinterpret_cast<const qint16 *>(pcm.constData());
+            int crossings = 0;
+            for (int i = 1; i < n; ++i) {
+                if ((samples[i - 1] < 0 && samples[i] >= 0) || (samples[i - 1] >= 0 && samples[i] < 0))
+                    ++crossings;
+            }
+            return (double(crossings) * double(sr)) / (2.0 * double(n));
+        };
+
+        const QByteArray pcmAdded = View::synthesizeFeedbackTonePcm(View::FeedbackTone::ScanAdded, 22050);
+        const QByteArray pcmAttn = View::synthesizeFeedbackTonePcm(View::FeedbackTone::VariantOrLowConfidence, 22050);
+        const QByteArray pcmNoMatch = View::synthesizeFeedbackTonePcm(View::FeedbackTone::NotRecognized, 22050);
+
+        QVERIFY(pcmAdded.size() > 3000 && pcmAdded.size() < 5000);          // ~90 ms
+        QVERIFY(pcmAttn.size() > 14000 && pcmAttn.size() < 17000);          // ~350 ms
+        QVERIFY(pcmNoMatch.size() > 10000 && pcmNoMatch.size() < 13000);    // ~260 ms
+        QVERIFY(rmsOf(pcmAdded) > 0.10);
+        QVERIFY(rmsOf(pcmAttn) > rmsOf(pcmAdded));                          // attention chime louder than normal ding
+        QVERIFY(rmsOf(pcmNoMatch) > 0.15);
+        QVERIFY(zcrHz(pcmAdded, 22050) > 900.0);                            // bright high chime (~1046 Hz)
+        QVERIFY(zcrHz(pcmNoMatch, 22050) < 350.0);                          // unmistakably low buzz/bonk
+
+        // Verify NotRecognized triggers when scanner returns no valid candidates in Cockpit mode
+        mw->setSortingCockpitMode(true);
+        const bool prevMute = View::isAudioMuted();
+        View::setAudioMuted(false);
+        View::resetFeedbackToneCounts();
+        mw->quickAddBar()->applyScannedCandidates({}, QImage());
+        QCOMPARE(View::feedbackToneCount(View::FeedbackTone::NotRecognized), 1);
+
+        // Verify 4th distinct tone: NewDrawer (ascending 3-note arpeggio C5 -> E5 -> G5, ~241 ms)
+        const QByteArray pcmNewDr = View::synthesizeFeedbackTonePcm(View::FeedbackTone::NewDrawer, 22050);
+        QVERIFY(pcmNewDr.size() > 9500 && pcmNewDr.size() < 12000);         // ~241 ms
+        QVERIFY(rmsOf(pcmNewDr) > 0.08);
+        QVERIFY(pcmNewDr != pcmAdded && pcmNewDr != pcmAttn && pcmNewDr != pcmNoMatch);
+
+        // Trigger NewDrawer on brand-new drawer vs DrawerSwitched on existing drawer in file
+        lot->setRemarks(u"a0001-1a"_qs);
+        View::resetFeedbackToneCounts();
+        view->setActiveDrawer(u"b0009-9z"_qs); // brand-new drawer not in file
+        QCOMPARE(View::feedbackToneCount(View::FeedbackTone::NewDrawer), 1);
+        QCOMPARE(View::feedbackToneCount(View::FeedbackTone::DrawerSwitched), 0);
+        view->setActiveDrawer(u"a0001-1a"_qs); // existing drawer already in file
+        QCOMPARE(View::feedbackToneCount(View::FeedbackTone::DrawerSwitched), 1);
+
+        // Verify ALL 9 FeedbackTone values produce distinct non-empty PCM buffers
+        static constexpr View::FeedbackTone kAll9[] = {
+            View::FeedbackTone::ScanAdded,
+            View::FeedbackTone::VariantOrLowConfidence,
+            View::FeedbackTone::NotRecognized,
+            View::FeedbackTone::NewDrawer,
+            View::FeedbackTone::DuplicateMerged,
+            View::FeedbackTone::DrawerSwitched,
+            View::FeedbackTone::RowDeleted,
+            View::FeedbackTone::RowUndone,
+            View::FeedbackTone::RareColor,
+        };
+        QVector<QByteArray> allPcm;
+        for (auto t : kAll9) {
+            const QByteArray buf = View::synthesizeFeedbackTonePcm(t, 22050);
+            QVERIFY(!buf.isEmpty());
+            QVERIFY(rmsOf(buf) > 0.02);
+            QVERIFY(!allPcm.contains(buf));
+            allPcm.append(buf);
+        }
+
+        // Verify RowDeleted and RowUndone tones trigger on soft-delete / per-row undo
+        View::resetFeedbackToneCounts();
+        QVERIFY(view->softDeleteLot(lot));
+        QCOMPARE(View::feedbackToneCount(View::FeedbackTone::RowDeleted), 1);
+        QVERIFY(view->restoreSoftDeletedLot(lot));
+        QCOMPARE(View::feedbackToneCount(View::FeedbackTone::RowUndone), 1);
+        View::setAudioMuted(prevMute);
+        mw->setSortingCockpitMode(false);
+
         // Mute-safe playback counter verification
         const bool wasMuted = View::isAudioMuted();
         View::setAudioMuted(false);
@@ -2629,6 +2722,229 @@ private slots:
             strip->zoomSlider()->setValue(100);
             strip->textSizeSlider()->setValue(10);
         }
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testV22ColorPickerThreeModesRecommendedAndQuickColors()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *white = BrickLink::core()->color(1);
+        const auto *red = BrickLink::core()->color(5);
+        const auto *blue = BrickLink::core()->color(7);
+        QVERIFY(p3001 && p3003 && white && red && blue);
+
+        mw->setSortingCockpitMode(true);
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, u"wheel"_qs);
+        waitMs(100);
+
+        auto *lot = new BrickLink::Lot(p3001, blue);
+        lot->setQuantity(1);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        view->setLotScanCandidates(lot, { { p3001, red, 0.90 }, { p3003, red, 0.55 } }, QImage());
+        waitMs(60);
+
+        // Open popup in default Wheel mode
+        view->showQuickColorPopup(model->index(0, DocumentModel::Color));
+        waitMs(80);
+        auto *popup = view->findChild<QFrame *>(u"CockpitColorWheelPopup"_qs);
+        QVERIFY(popup && popup->isVisible());
+
+        // Real QPainter radial color wheel widget present in Wheel mode
+        auto *wheelWidget = popup->findChild<QWidget *>(u"CockpitRadialColorWheelWidget"_qs);
+        QVERIFY(wheelWidget != nullptr);
+
+        // Dedicated Recommended top chip shows ★ Recommended + color name + set count
+        auto *suggChip = popup->findChild<QToolButton *>(u"CockpitColorSuggestedChip"_qs);
+        QVERIFY(suggChip != nullptr);
+        QVERIFY(suggChip->text().contains(u"★ Recommended:"_qs));
+        QVERIFY(suggChip->text().contains(red->name()));
+        QVERIFY(suggChip->text().contains(u"sets)"_qs));
+
+        // Fast Quick-Color strip contains White (id 1) in both Wheel and Groups modes
+        auto *quickWhite = popup->findChild<QToolButton *>(u"CockpitQuickSwatch_1"_qs);
+        QVERIFY(quickWhite != nullptr);
+        QCOMPARE(quickWhite->property("colorId").toUInt(), uint(1));
+
+        // Switch through all 3 modes: Wheel -> Groups -> List -> Wheel and verify QSettings persistence
+        auto *wheelBtn = popup->findChild<QToolButton *>(u"CockpitColorWheelBtn"_qs);
+        auto *groupsBtn = popup->findChild<QToolButton *>(u"CockpitColorGroupsBtn"_qs);
+        auto *listBtn = popup->findChild<QToolButton *>(u"CockpitColorListBtn"_qs);
+        QVERIFY(wheelBtn && groupsBtn && listBtn);
+
+        groupsBtn->click();
+        waitMs(40);
+        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs).toString(), u"groups"_qs);
+
+        // In Groups mode: W/B/Grays pill exists (not Neutrals) and contains White (id 1)
+        auto *wbgBtn = popup->findChild<QToolButton *>(u"CockpitColorFamily_W/B/Grays"_qs);
+        QVERIFY(wbgBtn != nullptr);
+        wbgBtn->click();
+        waitMs(40);
+        auto *whiteInGroups = popup->findChild<QToolButton *>(u"CockpitColorSwatch_1"_qs);
+        QVERIFY(whiteInGroups != nullptr);
+
+        // Recommended swatch in Reds family has isSuggested == true
+        auto *redsBtn = popup->findChild<QToolButton *>(u"CockpitColorFamily_Reds"_qs);
+        QVERIFY(redsBtn != nullptr);
+        redsBtn->click();
+        waitMs(40);
+        auto *redSwatch = popup->findChild<QToolButton *>(u"CockpitColorSwatch_5"_qs);
+        QVERIFY(redSwatch != nullptr);
+        QVERIFY(redSwatch->property("isSuggested").toBool());
+
+        // List mode pins Recommended at top with ★ Recommended
+        listBtn->click();
+        waitMs(40);
+        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs).toString(), u"list"_qs);
+        auto *listWidget = popup->findChild<QListWidget *>(u"CockpitColorListWidget"_qs);
+        QVERIFY(listWidget && listWidget->count() > 0);
+        QVERIFY(listWidget->item(0)->text().contains(u"★ Recommended"_qs));
+        QVERIFY(listWidget->item(0)->text().contains(red->name()));
+
+        wheelBtn->click();
+        waitMs(40);
+        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs).toString(), u"wheel"_qs);
+
+        // Click Quick-Color White swatch -> sets color to White, closes popup
+        quickWhite->click();
+        waitMs(60);
+        QCOMPARE(lot->color(), white);
+
+        // Verify suggestedColorForLot survives lot color edit AND variant swap!
+        QCOMPARE(view->suggestedColorForLot(lot), red);
+        {
+            BrickLink::Lot swapped(*lot);
+            swapped.setItem(p3003);
+            model->changeLot(lot, swapped);
+            waitMs(40);
+        }
+        QCOMPARE(view->suggestedColorForLot(lot), red);
+
+        // Verify non-scanned lot (m_suggested == nullptr) shows secondary "Most common:" fallback chip
+        auto *unscanned = new BrickLink::Lot(p3001, blue);
+        unscanned->setQuantity(1);
+        model->addLots({ unscanned }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(40);
+        view->showQuickColorPopup(model->index(unscanned, DocumentModel::Color));
+        waitMs(60);
+        auto *popup2 = view->findChild<QFrame *>(u"CockpitColorWheelPopup"_qs);
+        QVERIFY(popup2 != nullptr);
+        QVERIFY(popup2->findChild<QToolButton *>(u"CockpitColorSuggestedChip"_qs) == nullptr);
+        auto *commonChip = popup2->findChild<QToolButton *>(u"CockpitColorMostCommonChip"_qs);
+        QVERIFY(commonChip != nullptr);
+        QVERIFY(commonChip->text().startsWith(u"Most common:"_qs));
+        popup2->close();
+        waitMs(40);
+
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    void testCaptureV22DarkModeScreenshots()
+    {
+        if (!qEnvironmentVariableIsSet("BS_CAPTURE_V22_SCREENSHOTS"))
+            return;
+
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+
+        QPalette dark;
+        dark.setColor(QPalette::Window, QColor(u"#161b22"_qs));
+        dark.setColor(QPalette::WindowText, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::Base, QColor(u"#0d1117"_qs));
+        dark.setColor(QPalette::AlternateBase, QColor(u"#161b22"_qs));
+        dark.setColor(QPalette::ToolTipBase, QColor(u"#22272e"_qs));
+        dark.setColor(QPalette::ToolTipText, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::Text, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::Button, QColor(u"#21262d"_qs));
+        dark.setColor(QPalette::ButtonText, QColor(u"#e6edf3"_qs));
+        dark.setColor(QPalette::BrightText, QColor(u"#ffffff"_qs));
+        dark.setColor(QPalette::Highlight, QColor(u"#0b5b75"_qs));
+        dark.setColor(QPalette::HighlightedText, QColor(u"#ffffff"_qs));
+        QApplication::setPalette(dark);
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *p3004 = findPart("3004");
+        const auto *p3020 = findPart("3020");
+        const auto *medAzure = BrickLink::core()->color(156);
+        const auto *dkTurq = BrickLink::core()->color(39);
+        const auto *red = BrickLink::core()->color(5);
+        const auto *yellow = BrickLink::core()->color(3);
+        const auto *lbg = BrickLink::core()->color(86);
+
+        mw->setSortingCockpitMode(true);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        mw->resize(1520, 920);
+        mw->show();
+        waitMs(150);
+
+        auto addRow = [&](const BrickLink::Item *it, const BrickLink::Color *c, int qty, const QString &dr, double price) {
+            auto *l = new BrickLink::Lot(it, c);
+            l->setQuantity(qty);
+            l->setRemarks(dr);
+            l->setPrice(price);
+            l->setCondition(BrickLink::Condition::Used);
+            model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+            return l;
+        };
+
+        auto *r1 = addRow(p3001, medAzure, 4, u"a0001-1a"_qs, 0.14);
+        auto *r2 = addRow(p3003, red, 2, u"a0001-1a"_qs, 0.09);
+        addRow(p3004, yellow, 6, u"a0001-1a"_qs, 0.06);
+        addRow(p3020, lbg, 3, u"a0001-1b"_qs, 0.08);
+
+        view->setActiveDrawer(u"a0001-1a"_qs);
+        view->setLotScanCandidates(r1, { { p3001, dkTurq, 0.91 }, { p3003, red, 0.45 } }, QImage());
+        view->softDeleteLot(r2);
+        view->selectLot(r1);
+        waitMs(300);
+
+        // 1) Wheel view screenshot
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, u"wheel"_qs);
+        view->showQuickColorPopup(model->index(r1, DocumentModel::Color));
+        waitMs(160);
+        if (auto *popup = view->findChild<QFrame *>(u"CockpitColorWheelPopup"_qs)) {
+            QPixmap base = mw->grab();
+            QPixmap popPix = popup->grab();
+            QPainter p(&base);
+            p.drawPixmap(mw->mapFromGlobal(popup->pos()), popPix);
+            p.end();
+            base.save(u"/home/box/sorting_cockpit_v2_2_wheel.png"_qs);
+
+            // 2) Switch to Groups view and capture
+            if (auto *groupsBtn = popup->findChild<QToolButton *>(u"CockpitColorGroupsBtn"_qs)) {
+                groupsBtn->click();
+                waitMs(120);
+            }
+            QPixmap base2 = mw->grab();
+            QPixmap popPix2 = popup->grab();
+            QPainter p2(&base2);
+            p2.drawPixmap(mw->mapFromGlobal(popup->pos()), popPix2);
+            p2.end();
+            base2.save(u"/home/box/sorting_cockpit_v2_2_groups.png"_qs);
+            popup->close();
+        }
+        waitMs(80);
         mw->setSortingCockpitMode(false);
         while (model->rowCount() > 0)
             model->removeLot(model->lot(model->index(0, 0)));

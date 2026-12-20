@@ -3083,7 +3083,8 @@ void CockpitInspectorWidget::onDetailedScanFinished(uint scanId, const Scanner::
         m_quickAddBar->applyScannedCandidates(cands, photo);
         if (m_webcamStatusLabel) {
             m_webcamStatusLabel->setText(cands.isEmpty()
-                ? tr("No match found — try repositioning the part.")
+                ? (View::playFeedbackTone(View::FeedbackTone::NotRecognized),
+                   tr("No match found — try repositioning the part."))
                 : tr("Matched %1 (%2%)").arg(QString::fromLatin1(cands.first().item->id()))
                                         .arg(qBound(0, qRound(cands.first().score * 100.0), 100)));
         }

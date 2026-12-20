@@ -145,7 +145,21 @@ public:
     void flashLotRow(BrickLink::Lot *lot, const QString &badgeText = QString());
     void showQuickColorPopup(const QModelIndex &index);
 
-    enum class FeedbackTone { NewPart, MergedPart, DrawerSwitched, VariantOrLowConfidence };
+    enum class FeedbackTone {
+        NewPart = 0,
+        MergedPart = 1,
+        DrawerSwitched = 2,
+        VariantOrLowConfidence = 3,
+        NotRecognized = 4,
+        NewDrawer = 5,
+        RowDeleted = 6,
+        RowUndone = 7,
+        RareColor = 8,
+        ScanAdded = NewPart,
+        DuplicateMerged = MergedPart,
+        NoMatch = NotRecognized,
+    };
+    static QByteArray synthesizeFeedbackTonePcm(FeedbackTone tone, int sampleRate = 22050);
     static void playFeedbackTone(FeedbackTone tone);
     static int feedbackToneCount(FeedbackTone tone);
     static void resetFeedbackToneCounts();

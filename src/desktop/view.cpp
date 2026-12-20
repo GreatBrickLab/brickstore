@@ -1,3 +1,4 @@
+#include <QPainterPath>
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -933,8 +934,22 @@ void View::setActiveDrawer(const QString &drawer)
     const bool hadDrawer = !m_activeDrawer.isEmpty();
     m_activeDrawer = trimmed;
     emit activeDrawerChanged(m_activeDrawer);
-    if (m_cockpitMode && hadDrawer && !trimmed.isEmpty())
-        playFeedbackTone(FeedbackTone::DrawerSwitched);
+    if (m_cockpitMode && !trimmed.isEmpty()) {
+        bool existsInFile = false;
+        if (m_model) {
+            for (const BrickLink::Lot *lot : m_model->lots()) {
+                if (lot && lot->status() != BrickLink::Status::Exclude
+                    && lot->remarks().trimmed().compare(trimmed, Qt::CaseInsensitive) == 0) {
+                    existsInFile = true;
+                    break;
+                }
+            }
+        }
+        if (!existsInFile)
+            playFeedbackTone(FeedbackTone::NewDrawer);
+        else if (hadDrawer)
+            playFeedbackTone(FeedbackTone::DrawerSwitched);
+    }
     if (m_groupBy == GroupBy::Remarks)
         rebuildGroups();
 }
@@ -1399,12 +1414,12 @@ void View::setAudioMuted(bool muted)
     Config::inst()->setValue(u"MainWindow/SortingCockpit/AudioMuted"_qs, muted);
 }
 
-static int s_feedbackToneCounts[4] = { 0, 0, 0, 0 };
+static int s_feedbackToneCounts[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
 int View::feedbackToneCount(FeedbackTone tone)
 {
     const int idx = static_cast<int>(tone);
-    return (idx >= 0 && idx < 4) ? s_feedbackToneCounts[idx] : 0;
+    return (idx >= 0 && idx < 9) ? s_feedbackToneCounts[idx] : 0;
 }
 
 void View::resetFeedbackToneCounts()
@@ -1469,6 +1484,8 @@ bool View::softDeleteLot(BrickLink::Lot *lot)
     BrickLink::Lot updated(*lot);
     updated.setStatus(BrickLink::Status::Exclude);
     m_model->changeLot(lot, updated);
+    if (m_cockpitMode)
+        playFeedbackTone(FeedbackTone::RowDeleted);
     if (m_table)
         m_table->viewport()->update();
     return true;
@@ -1483,6 +1500,8 @@ bool View::restoreSoftDeletedLot(BrickLink::Lot *lot)
     BrickLink::Lot updated(*lot);
     updated.setStatus(BrickLink::Status::Include);
     m_model->changeLot(lot, updated);
+    if (m_cockpitMode)
+        playFeedbackTone(FeedbackTone::RowUndone);
     if (m_table)
         m_table->viewport()->update();
     return true;
@@ -1513,9 +1532,144 @@ bool View::softDeleteSelectedLots()
             ++changed;
         }
     }
-    if (changed > 0 && m_table)
-        m_table->viewport()->update();
+    if (changed > 0) {
+        if (m_cockpitMode)
+            playFeedbackTone(FeedbackTone::RowDeleted);
+        if (m_table)
+            m_table->viewport()->update();
+    }
     return changed > 0;
+}
+
+QByteArray View::synthesizeFeedbackTonePcm(FeedbackTone tone, int sampleRate)
+{
+    constexpr double twoPi = 6.283185307179586;
+
+    auto synthSine = [&](double freqHz, int ms, double gain) -> QByteArray {
+        const int samples = std::max(1, (sampleRate * ms) / 1000);
+        QByteArray out(samples * int(sizeof(qint16)), Qt::Uninitialized);
+        auto *dst = reinterpret_cast<qint16 *>(out.data());
+        const double attack = std::max(1.0, sampleRate * 0.006);
+        const double decay = std::max(1.0, sampleRate * 0.014);
+        for (int i = 0; i < samples; ++i) {
+            const double env = std::min(1.0, std::min(i / attack, (samples - 1 - i) / decay));
+            const double s = std::sin(twoPi * freqHz * double(i) / double(sampleRate)) * env * gain;
+            dst[i] = static_cast<qint16>(std::clamp(s * 32767.0, -32767.0, 32767.0));
+        }
+        return out;
+    };
+
+    auto synthGlide = [&](double startHz, double endHz, int ms, double gain) -> QByteArray {
+        const int samples = std::max(1, (sampleRate * ms) / 1000);
+        QByteArray out(samples * int(sizeof(qint16)), Qt::Uninitialized);
+        auto *dst = reinterpret_cast<qint16 *>(out.data());
+        const double attack = std::max(1.0, sampleRate * 0.006);
+        const double decay = std::max(1.0, sampleRate * 0.018);
+        double phase = 0.0;
+        for (int i = 0; i < samples; ++i) {
+            const double t = double(i) / double(samples);
+            const double hz = startHz + (endHz - startHz) * t;
+            phase += twoPi * hz / double(sampleRate);
+            const double env = std::min(1.0, std::min(i / attack, (samples - 1 - i) / decay));
+            const double s = std::sin(phase) * env * gain;
+            dst[i] = static_cast<qint16>(std::clamp(s * 32767.0, -32767.0, 32767.0));
+        }
+        return out;
+    };
+
+    // Percussive damped woodblock/click (~620 Hz, 45 ms)
+    auto synthWoodblock = [&](double freqHz, int ms, double gain) -> QByteArray {
+        const int samples = std::max(1, (sampleRate * ms) / 1000);
+        QByteArray out(samples * int(sizeof(qint16)), Qt::Uninitialized);
+        auto *dst = reinterpret_cast<qint16 *>(out.data());
+        const double attack = std::max(1.0, sampleRate * 0.002);
+        for (int i = 0; i < samples; ++i) {
+            const double t = double(i) / double(samples);
+            const double env = std::min(1.0, i / attack) * std::exp(-5.5 * t);
+            const double ph = twoPi * freqHz * double(i) / double(sampleRate);
+            const double s = (0.75 * std::sin(ph) + 0.25 * std::sin(2.4 * ph)) * env * gain;
+            dst[i] = static_cast<qint16>(std::clamp(s * 32767.0, -32767.0, 32767.0));
+        }
+        return out;
+    };
+
+    // Rich harmonic chime (fundamental + 2nd & 3rd harmonics)
+    auto synthRichChime = [&](double freqHz, int ms, double gain) -> QByteArray {
+        const int samples = std::max(1, (sampleRate * ms) / 1000);
+        QByteArray out(samples * int(sizeof(qint16)), Qt::Uninitialized);
+        auto *dst = reinterpret_cast<qint16 *>(out.data());
+        const double attack = std::max(1.0, sampleRate * 0.008);
+        const double decay = std::max(1.0, sampleRate * 0.025);
+        for (int i = 0; i < samples; ++i) {
+            const double env = std::min(1.0, std::min(i / attack, (samples - 1 - i) / decay));
+            const double ph = twoPi * freqHz * double(i) / double(sampleRate);
+            const double raw = 0.65 * std::sin(ph) + 0.25 * std::sin(2.0 * ph) + 0.10 * std::sin(3.0 * ph);
+            const double s = raw * env * gain;
+            dst[i] = static_cast<qint16>(std::clamp(s * 32767.0, -32767.0, 32767.0));
+        }
+        return out;
+    };
+
+    // Low dull buzz/bonk descending 220 Hz -> 155 Hz with soft-clipped odd harmonics
+    auto synthLowBuzz = [&](double startHz, double endHz, int ms, double gain) -> QByteArray {
+        const int samples = std::max(1, (sampleRate * ms) / 1000);
+        QByteArray out(samples * int(sizeof(qint16)), Qt::Uninitialized);
+        auto *dst = reinterpret_cast<qint16 *>(out.data());
+        const double attack = std::max(1.0, sampleRate * 0.008);
+        const double decay = std::max(1.0, sampleRate * 0.030);
+        double phase = 0.0;
+        for (int i = 0; i < samples; ++i) {
+            const double t = double(i) / double(samples);
+            const double hz = startHz + (endHz - startHz) * t;
+            phase += twoPi * hz / double(sampleRate);
+            const double env = std::min(1.0, std::min(i / attack, (samples - 1 - i) / decay));
+            const double harm = std::sin(phase) + 0.45 * std::sin(3.0 * phase) + 0.20 * std::sin(5.0 * phase);
+            const double clipped = std::tanh(2.0 * harm);
+            const double s = clipped * env * gain;
+            dst[i] = static_cast<qint16>(std::clamp(s * 32767.0, -32767.0, 32767.0));
+        }
+        return out;
+    };
+
+    auto silence = [&](int ms) -> QByteArray {
+        const int samples = std::max(0, (sampleRate * ms) / 1000);
+        return QByteArray(samples * int(sizeof(qint16)), char(0));
+    };
+
+    switch (tone) {
+    case FeedbackTone::NewPart:
+        // 1. ScanAdded: crisp single bright high chime (C6 1046.5 Hz, 90 ms)
+        return synthSine(1046.5, 90, 0.24);
+    case FeedbackTone::MergedPart:
+        // 5. DuplicateMerged: quick soft double-tick (1320 Hz E6: 35 ms + 35 ms gap + 45 ms = 115 ms)
+        return synthSine(1320.0, 35, 0.20) + silence(35) + synthSine(1320.0, 45, 0.22);
+    case FeedbackTone::DrawerSwitched:
+        // 6. DrawerSwitched: short neutral woodblock/click (~620 Hz, 45 ms percussive pop)
+        return synthWoodblock(620.0, 45, 0.24);
+    case FeedbackTone::VariantOrLowConfidence:
+        // 2. VariantOrLowConfidence: loud rich descending 2-tone attention chime (G5 784 -> C5 523.25, ~350 ms, ~1.5x)
+        return synthRichChime(784.0, 130, 0.36) + silence(30) + synthRichChime(523.25, 190, 0.36);
+    case FeedbackTone::NotRecognized:
+        // 3. NotRecognized: unmistakable low dull buzz/bonk (220 Hz -> 155 Hz, 260 ms)
+        return synthLowBuzz(220.0, 155.0, 260, 0.34);
+    case FeedbackTone::NewDrawer:
+        // 4. NewDrawer: bright upbeat ascending 3-note arpeggio (C5 -> E5 -> G5, ~241 ms)
+        return synthRichChime(523.25, 75, 0.28) + silence(8)
+             + synthRichChime(659.25, 75, 0.28) + silence(8)
+             + synthRichChime(784.00, 75, 0.30);
+    case FeedbackTone::RowDeleted:
+        // 7. RowDeleted: quiet low downward drop (440 Hz -> 260 Hz, 110 ms glide)
+        return synthGlide(440.0, 260.0, 110, 0.18);
+    case FeedbackTone::RowUndone:
+        // 8. RowUndone: tiny crisp upward pop (587.33 Hz D5 -> 880 Hz A5, 85 ms chirp)
+        return synthGlide(587.33, 880.0, 85, 0.20);
+    case FeedbackTone::RareColor:
+        // 9. RareColor: quick bright sparkle shimmer (D6 1175 -> G6 1568 -> C7 2093, ~179 ms)
+        return synthSine(1174.66, 55, 0.24) + silence(7)
+             + synthSine(1567.98, 55, 0.25) + silence(7)
+             + synthSine(2093.00, 55, 0.27);
+    }
+    return {};
 }
 
 void View::playFeedbackTone(FeedbackTone tone)
@@ -1523,7 +1677,7 @@ void View::playFeedbackTone(FeedbackTone tone)
     if (isAudioMuted())
         return;
     const int toneIdx = static_cast<int>(tone);
-    if (toneIdx >= 0 && toneIdx < 4)
+    if (toneIdx >= 0 && toneIdx < 9)
         ++s_feedbackToneCounts[toneIdx];
     if (qEnvironmentVariableIsSet("BS_DISABLE_AUDIO")
         || QCoreApplication::applicationName().contains(u"tst_"_qs)
@@ -1542,46 +1696,30 @@ void View::playFeedbackTone(FeedbackTone tone)
     if (!dev.isFormatSupported(fmt))
         return;
 
-    auto synth = [&](double freqHz, int ms, double gain) -> QByteArray {
-        const int samples = (fmt.sampleRate() * ms) / 1000;
-        QByteArray out(samples * int(sizeof(qint16)), Qt::Uninitialized);
-        auto *dst = reinterpret_cast<qint16 *>(out.data());
-        constexpr double twoPi = 6.283185307179586;
-        for (int i = 0; i < samples; ++i) {
-            const double env = std::min(1.0, std::min(i / 110.0, (samples - i) / 180.0));
-            const double s = std::sin(twoPi * freqHz * double(i) / double(fmt.sampleRate())) * env * gain;
-            dst[i] = static_cast<qint16>(std::clamp(s * 32767.0, -32767.0, 32767.0));
-        }
-        return out;
-    };
-    auto silence = [&](int ms) -> QByteArray {
-        const int samples = (fmt.sampleRate() * ms) / 1000;
-        return QByteArray(samples * int(sizeof(qint16)), char(0));
-    };
+    const QByteArray pcm = synthesizeFeedbackTonePcm(tone, fmt.sampleRate());
+    if (pcm.isEmpty())
+        return;
 
-    QByteArray pcm;
-    switch (tone) {
-    case FeedbackTone::NewPart:
-        pcm = synth(880.0, 65, 0.14);
-        break;
-    case FeedbackTone::MergedPart:
-        pcm = synth(660.0, 45, 0.13) + synth(990.0, 55, 0.14);
-        break;
-    case FeedbackTone::DrawerSwitched:
-        pcm = synth(520.0, 55, 0.12);
-        break;
-    case FeedbackTone::VariantOrLowConfidence:
-        pcm = synth(1046.5, 60, 0.16) + silence(65) + synth(1046.5, 60, 0.16);
-        break;
+    // Cancel/replace any currently playing sink cleanly so back-to-back tones never drop or mask on Windows ARM64
+    static QPointer<QAudioSink> s_activeSink;
+    if (s_activeSink) {
+        s_activeSink->disconnect();
+        s_activeSink->stop();
+        s_activeSink->deleteLater();
+        s_activeSink = nullptr;
     }
 
     auto *sink = new QAudioSink(dev, fmt, qApp);
+    s_activeSink = sink;
     auto *buf = new QBuffer(sink);
     buf->setData(pcm);
     buf->open(QIODevice::ReadOnly);
     QObject::connect(sink, &QAudioSink::stateChanged, sink, [sink](QAudio::State st) {
-        if (st == QAudio::IdleState || st == QAudio::StoppedState)
+        if (st == QAudio::IdleState || st == QAudio::StoppedState) {
+            if (s_activeSink == sink)
+                s_activeSink = nullptr;
             sink->deleteLater();
+        }
     });
     sink->start(buf);
 #else
@@ -1670,46 +1808,49 @@ enum class ColorTintFamily : int {
     Purples,
     Browns,
     Tans,
-    Neutrals,
+    WBGrays,
     Count
 };
 
 struct TintFamilyMeta {
     ColorTintFamily family;
     const char *label;
+    const char *arcLabel;
     const char *dotHex;
 };
 
 static const TintFamilyMeta kTintFamilies[] = {
-    { ColorTintFamily::Blues,    "Blues",    "#2B7DE9" },
-    { ColorTintFamily::Teals,    "Teals",    "#00A3A6" },
-    { ColorTintFamily::Greens,   "Greens",   "#2E7D32" },
-    { ColorTintFamily::Limes,    "Limes",    "#A5D610" },
-    { ColorTintFamily::Yellows,  "Yellows",  "#F4C430" },
-    { ColorTintFamily::Oranges,  "Oranges",  "#F57C00" },
-    { ColorTintFamily::Reds,     "Reds",     "#D32F2F" },
-    { ColorTintFamily::Purples,  "Purples",  "#8E24AA" },
-    { ColorTintFamily::Browns,   "Browns",   "#6D4C41" },
-    { ColorTintFamily::Tans,     "Tans",     "#D7B889" },
-    { ColorTintFamily::Neutrals, "Neutrals", "#94A3B8" },
+    { ColorTintFamily::Blues,   "Blues",     "Blues",  "#2B7DE9" },
+    { ColorTintFamily::Teals,   "Teals",     "Teals",  "#00A3A6" },
+    { ColorTintFamily::Greens,  "Greens",    "Greens", "#2E7D32" },
+    { ColorTintFamily::Limes,   "Limes",     "Limes",  "#A5D610" },
+    { ColorTintFamily::Yellows, "Yellows",   "Yellow", "#F4C430" },
+    { ColorTintFamily::Oranges, "Oranges",   "Orange", "#F57C00" },
+    { ColorTintFamily::Reds,    "Reds",      "Reds",   "#D32F2F" },
+    { ColorTintFamily::Purples, "Purples",   "Purple", "#8E24AA" },
+    { ColorTintFamily::Browns,  "Browns",    "Browns", "#6D4C41" },
+    { ColorTintFamily::Tans,    "Tans",      "Tans",   "#D7B889" },
+    { ColorTintFamily::WBGrays, "W/B/Grays", "W/B/G",  "#F1F5F9" },
 };
 
 static ColorTintFamily classifyColorFamily(const BrickLink::Color *col)
 {
     if (!col)
-        return ColorTintFamily::Neutrals;
+        return ColorTintFamily::WBGrays;
     const QString name = col->name().toLower();
     const QColor c = col->color();
     int h = 0, sat = 0, l = 0;
     c.getHsl(&h, &sat, &l);
 
+    if (col->id() == 1 || col->id() == 11 || col->id() == 86 || col->id() == 85)
+        return ColorTintFamily::WBGrays;
     if (col->isTransparent() && (sat < 35 || name.contains(u"clear"_qs) || name.contains(u"black"_qs)))
-        return ColorTintFamily::Neutrals;
+        return ColorTintFamily::WBGrays;
     if (sat < 26 || l < 24 || l > 240
         || name.contains(u"gray"_qs) || name.contains(u"grey"_qs)
         || name.contains(u"white"_qs) || name.contains(u"black"_qs)
         || name.contains(u"silver"_qs) || name.contains(u"chrome"_qs))
-        return ColorTintFamily::Neutrals;
+        return ColorTintFamily::WBGrays;
 
     if (name.contains(u"tan"_qs) || name.contains(u"nougat"_qs) || name.contains(u"flesh"_qs)
         || (name.contains(u"sand"_qs) && (h >= 20 && h <= 55)))
@@ -1741,22 +1882,56 @@ static ColorTintFamily classifyColorFamily(const BrickLink::Color *col)
     return ColorTintFamily::Reds;
 }
 
+static QIcon makeColorSquareIcon(const BrickLink::Color *col, int sz = 14)
+{
+    QPixmap pm(sz, sz);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setBrush(col ? col->color() : QColor(u"#64748b"_qs));
+    p.setPen(QPen(QColor(255, 255, 255, 90), 1.0));
+    p.drawRoundedRect(QRectF(0.5, 0.5, sz - 1.0, sz - 1.0), 3.0, 3.0);
+    return QIcon(pm);
+}
+
+static QIcon makeSplitWBIcon(int sz = 12)
+{
+    QPixmap pm(sz, sz);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF r(1.0, 1.0, sz - 2.0, sz - 2.0);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(u"#ffffff"_qs));
+    p.drawPie(r, 90 * 16, 180 * 16);
+    p.setBrush(QColor(u"#111827"_qs));
+    p.drawPie(r, 270 * 16, 180 * 16);
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(QColor(u"#94a3b8"_qs), 1.0));
+    p.drawEllipse(r);
+    return QIcon(pm);
+}
+
 class CockpitColorSwatchButton : public QToolButton
 {
 public:
-    CockpitColorSwatchButton(const BrickLink::Color *col, int setCount, bool isCurrent, QWidget *parent = nullptr)
+    CockpitColorSwatchButton(const BrickLink::Color *col, int setCount, bool isCurrent, bool isSuggested,
+                             QSize fixedSz = QSize(48, 36), const QString &objPrefix = u"CockpitColorSwatch_"_qs,
+                             QWidget *parent = nullptr)
         : QToolButton(parent)
         , m_color(col)
         , m_setCount(setCount)
         , m_isCurrent(isCurrent)
+        , m_isSuggested(isSuggested)
     {
-        setObjectName(u"CockpitColorSwatch_"_qs + QString::number(col ? col->id() : 0));
+        setObjectName(objPrefix + QString::number(col ? col->id() : 0));
         setProperty("colorId", col ? col->id() : 0);
         setProperty("setCount", setCount);
+        setProperty("isSuggested", isSuggested);
         setCursor(Qt::PointingHandCursor);
-        setFixedSize(46, 36);
+        setFixedSize(fixedSz);
         setAutoRaise(true);
-        setToolTip(QString()); // Hover readout bar handles display; keep swatches clean
+        setToolTip(QString());
     }
 
     const BrickLink::Color *brickColor() const { return m_color; }
@@ -1782,35 +1957,48 @@ protected:
             fill.setAlphaF(0.38f);
 
         p.setBrush(fill);
-        if (m_isCurrent) {
-            p.setPen(QPen(QColor(u"#EEAC28"_qs), 2.2));
+        if (m_isSuggested) {
+            p.setPen(QPen(QColor(u"#EEAC28"_qs), 2.3));
+        } else if (m_isCurrent) {
+            p.setPen(QPen(QColor(u"#38bdf8"_qs), 2.2));
         } else if (m_setCount == 0) {
             QPen dashed(QColor(u"#6e7681"_qs), 1.1, Qt::DashLine);
             p.setPen(dashed);
         } else if (underMouse()) {
             p.setPen(QPen(QColor(u"#ffffff"_qs), 1.8));
         } else {
-            p.setPen(QPen(QColor(255, 255, 255, 45), 1.0));
+            p.setPen(QPen(QColor(255, 255, 255, 55), 1.0));
         }
-        p.drawRoundedRect(r, 7.0, 7.0);
+        p.drawRoundedRect(r, 6.5, 6.5);
 
-        // Per-part set count ONLY (no color name on swatches)
         const double luma = 0.299 * fill.red() + 0.587 * fill.green() + 0.114 * fill.blue();
         QColor txt = (m_setCount == 0)
             ? QColor(u"#94a3b8"_qs)
             : ((luma > 148.0) ? QColor(u"#0f172a"_qs) : QColor(u"#f8fafc"_qs));
         QFont f = font();
         f.setBold(true);
-        f.setPointSize(9);
+        f.setPointSize(height() < 30 ? 8 : 9);
         p.setFont(f);
         p.setPen(txt);
         p.drawText(r, Qt::AlignCenter, QString::number(m_setCount));
 
-        // Gold rarity dot for rare colors (1..5 sets)
+        // Gold ★ mark on recommended swatch (top-left)
+        if (m_isSuggested) {
+            QFont sf = font();
+            sf.setBold(true);
+            sf.setPointSize(8);
+            p.setFont(sf);
+            p.setPen(QColor(u"#111827"_qs));
+            p.drawText(QRectF(r.left() + 2.5, r.top() + 0.5, 11, 11), Qt::AlignCenter, u"★"_qs);
+            p.setPen(QColor(u"#EEAC28"_qs));
+            p.drawText(QRectF(r.left() + 1.8, r.top() - 0.2, 11, 11), Qt::AlignCenter, u"★"_qs);
+        }
+
+        // Gold rarity dot for rare colors (1..5 sets) (top-right)
         if (m_setCount >= 1 && m_setCount <= 5) {
             p.setPen(QPen(QColor(u"#111827"_qs), 1.0));
             p.setBrush(QColor(u"#EEAC28"_qs));
-            p.drawEllipse(QPointF(r.right() - 6.0, r.top() + 6.0), 3.4, 3.4);
+            p.drawEllipse(QPointF(r.right() - 5.5, r.top() + 5.5), 3.0, 3.0);
         }
     }
 
@@ -1818,11 +2006,378 @@ private:
     const BrickLink::Color *m_color = nullptr;
     int m_setCount = 0;
     bool m_isCurrent = false;
+    bool m_isSuggested = false;
+};
+
+// Real QPainter-drawn circular radial color wheel widget (~384x316)
+class CockpitRadialColorWheelWidget : public QWidget
+{
+public:
+    struct WedgeHit {
+        const BrickLink::Color *color = nullptr;
+        int setCount = 0;
+        double startDeg = 0.0;
+        double spanDeg = 0.0;
+        double rInner = 0.0;
+        double rOuter = 0.0;
+    };
+
+    explicit CockpitRadialColorWheelWidget(QWidget *parent = nullptr)
+        : QWidget(parent)
+    {
+        setObjectName(u"CockpitRadialColorWheelWidget"_qs);
+        setMouseTracking(true);
+        setFixedSize(384, 316);
+        setCursor(Qt::PointingHandCursor);
+    }
+
+    void setWheelData(ColorTintFamily activeFamily,
+                      const QVector<const BrickLink::Color *> &familyColors,
+                      const QHash<const BrickLink::Color *, int> &setCounts,
+                      const BrickLink::Color *currentColor,
+                      const BrickLink::Color *suggestedColor)
+    {
+        m_activeFamily = activeFamily;
+        m_familyColors = familyColors;
+        m_setCounts = setCounts;
+        m_currentColor = currentColor;
+        m_suggestedColor = suggestedColor;
+        m_hoveredWedge = -1;
+        m_hoveredFamily = -1;
+        rebuildGeometry();
+        update();
+    }
+
+    std::function<void(ColorTintFamily)> onFamilyClicked;
+    std::function<void(const BrickLink::Color *)> onColorClicked;
+    std::function<void(const BrickLink::Color *, int)> onColorHovered;
+
+    int wedgeCount() const { return static_cast<int>(m_wedges.size()); }
+
+protected:
+    void leaveEvent(QEvent *e) override
+    {
+        m_hoveredWedge = -1;
+        m_hoveredFamily = -1;
+        update();
+        QWidget::leaveEvent(e);
+    }
+
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        const QPointF pt = e->position();
+        int newFam = -1;
+        int newWedge = -1;
+        hitTest(pt, newFam, newWedge);
+        if (newFam != m_hoveredFamily || newWedge != m_hoveredWedge) {
+            m_hoveredFamily = newFam;
+            m_hoveredWedge = newWedge;
+            if (newWedge >= 0 && newWedge < m_wedges.size() && onColorHovered)
+                onColorHovered(m_wedges[newWedge].color, m_wedges[newWedge].setCount);
+            update();
+        }
+        QWidget::mouseMoveEvent(e);
+    }
+
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (e->button() != Qt::LeftButton) {
+            QWidget::mousePressEvent(e);
+            return;
+        }
+        int fam = -1;
+        int wedge = -1;
+        hitTest(e->position(), fam, wedge);
+        if (wedge >= 0 && wedge < m_wedges.size()) {
+            if (onColorClicked && m_wedges[wedge].color)
+                onColorClicked(m_wedges[wedge].color);
+            return;
+        }
+        if (fam >= 0 && fam < int(ColorTintFamily::Count)) {
+            if (onFamilyClicked)
+                onFamilyClicked(static_cast<ColorTintFamily>(fam));
+            return;
+        }
+        QWidget::mousePressEvent(e);
+    }
+
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QPointF center(width() / 2.0, height() / 2.0);
+        constexpr double kOuterR = 148.0;
+        constexpr double kOuterInR = 115.0;
+        constexpr double kHubR = 42.0;
+
+        const int famCount = int(ColorTintFamily::Count);
+        const double famSpan = 360.0 / double(famCount);
+
+        auto makeAnnularPath = [&](double rIn, double rOut, double startDeg, double spanDeg) -> QPainterPath {
+            QPainterPath path;
+            const QRectF ro(center.x() - rOut, center.y() - rOut, rOut * 2.0, rOut * 2.0);
+            const QRectF ri(center.x() - rIn, center.y() - rIn, rIn * 2.0, rIn * 2.0);
+            path.arcMoveTo(ro, startDeg);
+            path.arcTo(ro, startDeg, spanDeg);
+            path.arcTo(ri, startDeg + spanDeg, -spanDeg);
+            path.closeSubpath();
+            return path;
+        };
+
+        // 1. Outer ring: 11 tint families
+        for (int i = 0; i < famCount; ++i) {
+            const auto &meta = kTintFamilies[i];
+            const double startDeg = 90.0 - double(i) * famSpan - famSpan + 1.2;
+            const double spanDeg = famSpan - 2.4;
+            const bool isActive = (meta.family == m_activeFamily);
+            const bool isHover = (i == m_hoveredFamily);
+
+            const QPainterPath arcPath = makeAnnularPath(kOuterInR, isActive ? kOuterR + 3.0 : kOuterR, startDeg, spanDeg);
+            QColor fill(QString::fromLatin1(meta.dotHex));
+            if (!isActive && !isHover)
+                fill = fill.darker(118);
+
+            p.setBrush(fill);
+            if (isActive) {
+                p.setPen(QPen(QColor(u"#EEAC28"_qs), 2.6));
+            } else if (meta.family == ColorTintFamily::WBGrays) {
+                p.setPen(QPen(QColor(u"#334155"_qs), 1.4));
+            } else if (isHover) {
+                p.setPen(QPen(QColor(u"#ffffff"_qs), 1.6));
+            } else {
+                p.setPen(QPen(QColor(u"#1c2128"_qs), 1.2));
+            }
+            p.drawPath(arcPath);
+
+            // Family short label along arc center
+            const double midRad = qDegreesToRadians(startDeg + spanDeg * 0.5);
+            const double lr = (kOuterInR + kOuterR) * 0.5;
+            const QPointF lp(center.x() + lr * std::cos(midRad), center.y() - lr * std::sin(midRad));
+            const double luma = 0.299 * fill.red() + 0.587 * fill.green() + 0.114 * fill.blue();
+            QFont lf = font();
+            lf.setBold(isActive);
+            lf.setPointSize(7);
+            p.setFont(lf);
+            p.setPen(luma > 145.0 ? QColor(u"#0f172a"_qs) : QColor(u"#f8fafc"_qs));
+            p.drawText(QRectF(lp.x() - 22.0, lp.y() - 8.0, 44.0, 16.0), Qt::AlignCenter,
+                       QString::fromLatin1(meta.arcLabel));
+        }
+
+        // 2. Inner radial ring(s): active family color wedges
+        for (int i = 0; i < m_wedges.size(); ++i) {
+            const auto &w = m_wedges.at(i);
+            const bool isSugg = (w.color && w.color == m_suggestedColor);
+            const bool isCur = (w.color && w.color == m_currentColor);
+            const bool isHover = (i == m_hoveredWedge);
+
+            const QPainterPath wPath = makeAnnularPath(w.rInner, w.rOuter, w.startDeg, w.spanDeg);
+            QColor fill = w.color ? w.color->color() : QColor(u"#475569"_qs);
+            if (w.setCount == 0)
+                fill.setAlphaF(0.36f);
+
+            p.setBrush(fill);
+            if (isSugg) {
+                p.setPen(QPen(QColor(u"#EEAC28"_qs), 2.5));
+            } else if (isCur) {
+                p.setPen(QPen(QColor(u"#38bdf8"_qs), 2.2));
+            } else if (isHover) {
+                p.setPen(QPen(QColor(u"#ffffff"_qs), 1.9));
+            } else if (w.setCount == 0) {
+                p.setPen(QPen(QColor(u"#6e7681"_qs), 1.0, Qt::DashLine));
+            } else {
+                p.setPen(QPen(QColor(u"#1c2128"_qs), 1.2));
+            }
+            p.drawPath(wPath);
+
+            // Set count ONLY inside wedge (no color names on swatches)
+            const double midRad = qDegreesToRadians(w.startDeg + w.spanDeg * 0.5);
+            const double mr = (w.rInner + w.rOuter) * 0.5;
+            const QPointF mp(center.x() + mr * std::cos(midRad), center.y() - mr * std::sin(midRad));
+            const double luma = 0.299 * fill.red() + 0.587 * fill.green() + 0.114 * fill.blue();
+            const QColor txt = (w.setCount == 0)
+                ? QColor(u"#94a3b8"_qs)
+                : ((luma > 148.0) ? QColor(u"#0f172a"_qs) : QColor(u"#f8fafc"_qs));
+            QFont wf = font();
+            wf.setBold(true);
+            wf.setPointSize((w.rOuter - w.rInner) < 36.0 ? 8 : 9);
+            p.setFont(wf);
+            p.setPen(txt);
+            p.drawText(QRectF(mp.x() - 20.0, mp.y() - 9.0, 40.0, 18.0), Qt::AlignCenter,
+                       QString::number(w.setCount));
+
+            // Gold ★ on recommended wedge
+            if (isSugg) {
+                const double sr = w.rOuter - 8.5;
+                const QPointF sp(center.x() + sr * std::cos(midRad), center.y() - sr * std::sin(midRad));
+                QFont sf = font();
+                sf.setBold(true);
+                sf.setPointSize(8);
+                p.setFont(sf);
+                p.setPen(QColor(u"#111827"_qs));
+                p.drawText(QRectF(sp.x() - 6.0, sp.y() - 6.0, 12.0, 12.0), Qt::AlignCenter, u"★"_qs);
+                p.setPen(QColor(u"#EEAC28"_qs));
+                p.drawText(QRectF(sp.x() - 6.6, sp.y() - 6.6, 12.0, 12.0), Qt::AlignCenter, u"★"_qs);
+            }
+
+            // Small gold rarity dot for rare colors (1..5 sets)
+            if (w.setCount >= 1 && w.setCount <= 5) {
+                const double dr = w.rInner + 7.0;
+                const QPointF dp(center.x() + dr * std::cos(midRad), center.y() - dr * std::sin(midRad));
+                p.setPen(QPen(QColor(u"#111827"_qs), 0.9));
+                p.setBrush(QColor(u"#EEAC28"_qs));
+                p.drawEllipse(dp, 2.8, 2.8);
+            }
+        }
+
+        // 3. Center hub
+        p.setBrush(QColor(u"#161b22"_qs));
+        p.setPen(QPen(QColor(u"#373e47"_qs), 1.5));
+        p.drawEllipse(center, kHubR, kHubR);
+
+        if (m_hoveredWedge >= 0 && m_hoveredWedge < m_wedges.size()) {
+            const auto &hw = m_wedges.at(m_hoveredWedge);
+            p.setBrush(hw.color ? hw.color->color() : QColor(u"#475569"_qs));
+            p.setPen(QPen(QColor(255, 255, 255, 90), 1.0));
+            p.drawEllipse(QPointF(center.x(), center.y() - 10.0), 11.0, 11.0);
+            QFont hf = font();
+            hf.setBold(true);
+            hf.setPointSize(9);
+            p.setFont(hf);
+            p.setPen(QColor(u"#e6edf3"_qs));
+            p.drawText(QRectF(center.x() - 34.0, center.y() + 4.0, 68.0, 18.0), Qt::AlignCenter,
+                       QString::number(hw.setCount) + u" sets"_qs);
+        } else {
+            const auto &meta = kTintFamilies[int(m_activeFamily)];
+            QFont hf = font();
+            hf.setBold(true);
+            hf.setPointSize(9);
+            p.setFont(hf);
+            p.setPen(QColor(u"#e6edf3"_qs));
+            p.drawText(QRectF(center.x() - 36.0, center.y() - 15.0, 72.0, 16.0), Qt::AlignCenter,
+                       QString::fromLatin1(meta.label));
+            QFont sf = font();
+            sf.setPointSize(8);
+            p.setFont(sf);
+            p.setPen(QColor(u"#8b949e"_qs));
+            p.drawText(QRectF(center.x() - 36.0, center.y() + 2.0, 72.0, 16.0), Qt::AlignCenter,
+                       tr("%1 colors").arg(m_wedges.size()));
+        }
+    }
+
+private:
+    void rebuildGeometry()
+    {
+        m_wedges.clear();
+        const int n = static_cast<int>(m_familyColors.size());
+        if (n <= 0)
+            return;
+
+        if (n <= 12) {
+            const double gap = (n > 1) ? 1.8 : 0.0;
+            const double span = 360.0 / double(n);
+            for (int i = 0; i < n; ++i) {
+                const auto *col = m_familyColors.at(i);
+                WedgeHit wh;
+                wh.color = col;
+                wh.setCount = m_setCounts.value(col, 0);
+                wh.startDeg = 90.0 - double(i + 1) * span + gap * 0.5;
+                wh.spanDeg = std::max(4.0, span - gap);
+                wh.rInner = 46.0;
+                wh.rOuter = 109.0;
+                m_wedges.append(wh);
+            }
+        } else {
+            // Split cleanly into two concentric inner rings when 13+ colors
+            const int capped = std::min(n, 30);
+            const int outerCount = (capped * 3 + 2) / 5;
+            const int innerCount = capped - outerCount;
+            const double outerSpan = 360.0 / double(outerCount);
+            const double innerSpan = 360.0 / double(std::max(1, innerCount));
+            for (int i = 0; i < outerCount; ++i) {
+                const auto *col = m_familyColors.at(i);
+                WedgeHit wh;
+                wh.color = col;
+                wh.setCount = m_setCounts.value(col, 0);
+                wh.startDeg = 90.0 - double(i + 1) * outerSpan + 0.8;
+                wh.spanDeg = std::max(4.0, outerSpan - 1.6);
+                wh.rInner = 79.0;
+                wh.rOuter = 109.0;
+                m_wedges.append(wh);
+            }
+            for (int i = 0; i < innerCount; ++i) {
+                const auto *col = m_familyColors.at(outerCount + i);
+                WedgeHit wh;
+                wh.color = col;
+                wh.setCount = m_setCounts.value(col, 0);
+                wh.startDeg = 90.0 - double(i + 1) * innerSpan + 1.0;
+                wh.spanDeg = std::max(4.0, innerSpan - 2.0);
+                wh.rInner = 46.0;
+                wh.rOuter = 76.0;
+                m_wedges.append(wh);
+            }
+        }
+    }
+
+    void hitTest(const QPointF &pt, int &outFamily, int &outWedge) const
+    {
+        outFamily = -1;
+        outWedge = -1;
+        const QPointF center(width() / 2.0, height() / 2.0);
+        const double dx = pt.x() - center.x();
+        const double dy = center.y() - pt.y(); // Qt y-down -> math y-up
+        const double dist = std::hypot(dx, dy);
+        double deg = qRadiansToDegrees(std::atan2(dy, dx));
+        if (deg < 0.0)
+            deg += 360.0;
+
+        auto angleInSpan = [](double a, double startDeg, double spanDeg) -> bool {
+            double s = std::fmod(startDeg, 360.0);
+            if (s < 0.0)
+                s += 360.0;
+            double rel = std::fmod(a - s, 360.0);
+            if (rel < 0.0)
+                rel += 360.0;
+            return rel >= 0.0 && rel <= spanDeg;
+        };
+
+        // Check inner wedges first
+        for (int i = 0; i < m_wedges.size(); ++i) {
+            const auto &w = m_wedges.at(i);
+            if (dist >= w.rInner && dist <= w.rOuter && angleInSpan(deg, w.startDeg, w.spanDeg)) {
+                outWedge = i;
+                return;
+            }
+        }
+
+        // Check outer tint-family arcs
+        if (dist >= 113.0 && dist <= 152.0) {
+            const int famCount = int(ColorTintFamily::Count);
+            const double famSpan = 360.0 / double(famCount);
+            for (int i = 0; i < famCount; ++i) {
+                const double startDeg = 90.0 - double(i) * famSpan - famSpan;
+                if (angleInSpan(deg, startDeg, famSpan)) {
+                    outFamily = i;
+                    return;
+                }
+            }
+        }
+    }
+
+    ColorTintFamily m_activeFamily = ColorTintFamily::Blues;
+    QVector<const BrickLink::Color *> m_familyColors;
+    QHash<const BrickLink::Color *, int> m_setCounts;
+    const BrickLink::Color *m_currentColor = nullptr;
+    const BrickLink::Color *m_suggestedColor = nullptr;
+    QVector<WedgeHit> m_wedges;
+    int m_hoveredWedge = -1;
+    int m_hoveredFamily = -1;
 };
 
 class CockpitColorWheelPopup : public QFrame
 {
 public:
+    enum Mode { ModeWheel = 0, ModeGroups = 1, ModeList = 2 };
+
     CockpitColorWheelPopup(View *view, BrickLink::Lot *lot, QWidget *parent = nullptr)
         : QFrame(parent, Qt::Popup | Qt::FramelessWindowHint)
         , m_view(view)
@@ -1830,7 +2385,7 @@ public:
     {
         setObjectName(u"CockpitColorWheelPopup"_qs);
         setAttribute(Qt::WA_DeleteOnClose);
-        setFixedWidth(408);
+        setFixedWidth(412);
 
         const BrickLink::Item *item = lot ? lot->item() : nullptr;
         if (item) {
@@ -1846,17 +2401,27 @@ public:
                 m_allColors.append(&col);
         }
 
+        // Determine highest-set-count known color for secondary fallback when no scan recommendation exists
+        int bestCount = -1;
+        for (const auto *col : std::as_const(m_knownColors)) {
+            const int cnt = setCountFor(col);
+            if (col && cnt > bestCount) {
+                bestCount = cnt;
+                m_mostCommon = col;
+            }
+        }
+
         m_suggested = view ? view->suggestedColorForLot(lot) : nullptr;
         m_showAll = m_knownColors.isEmpty();
 
         const BrickLink::Color *focusCol = (lot && lot->color() && lot->color()->id() != 0)
             ? lot->color()
-            : m_suggested;
+            : (m_suggested ? m_suggested : m_mostCommon);
         m_activeFamily = focusCol ? classifyColorFamily(focusCol) : ColorTintFamily::Blues;
 
         setStyleSheet(
             u"QFrame#CockpitColorWheelPopup { background: #1c2128; color: #e6edf3; border: 1px solid #373e47; border-radius: 10px; } "
-            "QToolButton { background: #262c34; color: #c9d1d9; border: 1px solid #373e47; border-radius: 6px; padding: 3px 6px; font-size: 11px; font-weight: 600; } "
+            "QToolButton { background: #262c34; color: #c9d1d9; border: 1px solid #373e47; border-radius: 6px; padding: 3px 7px; font-size: 11px; font-weight: 600; } "
             "QToolButton:hover { background: #2f3640; color: #ffffff; } "
             "QToolButton:checked { background: #0b5b75; color: #ffffff; border-color: #1f8fb3; } "
             "QLineEdit { background: #161b22; color: #e6edf3; border: 1px solid #373e47; border-radius: 6px; padding: 4px 8px; font-size: 12px; } "
@@ -1866,25 +2431,12 @@ public:
 
         auto *root = new QVBoxLayout(this);
         root->setContentsMargins(10, 10, 10, 10);
-        root->setSpacing(8);
+        root->setSpacing(7);
 
-        // Top bar: optional Suggested chip + Known/All toggle + Wheel | List toggle
+        // Row 1: Known/All toggle + 3-way Wheel | Groups | List toggle
         auto *topBar = new QHBoxLayout();
         topBar->setContentsMargins(0, 0, 0, 0);
-        topBar->setSpacing(6);
-
-        if (m_suggested && m_suggested->id() != 0) {
-            auto *suggBtn = new QToolButton(this);
-            suggBtn->setObjectName(u"CockpitColorSuggestedChip"_qs);
-            suggBtn->setText(u"★ "_qs + m_suggested->name());
-            suggBtn->setStyleSheet(
-                u"QToolButton { background: #2b2416; color: #EEAC28; border: 1px solid #EEAC28; border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 700; } "
-                "QToolButton:hover { background: #3b301c; }"_qs);
-            connect(suggBtn, &QToolButton::clicked, this, [this]() { pickColor(m_suggested); });
-            topBar->addWidget(suggBtn);
-        }
-
-        topBar->addStretch(1);
+        topBar->setSpacing(5);
 
         m_knownAllBtn = new QToolButton(this);
         m_knownAllBtn->setObjectName(u"CockpitColorKnownAllBtn"_qs);
@@ -1894,90 +2446,147 @@ public:
         connect(m_knownAllBtn, &QToolButton::toggled, this, [this](bool all) {
             m_showAll = all;
             m_knownAllBtn->setText(all ? tr("All") : tr("Known"));
-            rebuildWheelSwatches();
+            rebuildQuickStrip();
+            rebuildWheelAndGroups();
             rebuildList();
         });
         topBar->addWidget(m_knownAllBtn);
+        topBar->addStretch(1);
 
         m_wheelModeBtn = new QToolButton(this);
         m_wheelModeBtn->setObjectName(u"CockpitColorWheelBtn"_qs);
         m_wheelModeBtn->setText(tr("Wheel"));
         m_wheelModeBtn->setCheckable(true);
 
+        m_groupsModeBtn = new QToolButton(this);
+        m_groupsModeBtn->setObjectName(u"CockpitColorGroupsBtn"_qs);
+        m_groupsModeBtn->setText(tr("Groups"));
+        m_groupsModeBtn->setCheckable(true);
+
         m_listModeBtn = new QToolButton(this);
         m_listModeBtn->setObjectName(u"CockpitColorListBtn"_qs);
         m_listModeBtn->setText(tr("List"));
         m_listModeBtn->setCheckable(true);
 
-        connect(m_wheelModeBtn, &QToolButton::clicked, this, [this]() { setMode(false); });
-        connect(m_listModeBtn, &QToolButton::clicked, this, [this]() { setMode(true); });
+        connect(m_wheelModeBtn, &QToolButton::clicked, this, [this]() { setMode(ModeWheel); });
+        connect(m_groupsModeBtn, &QToolButton::clicked, this, [this]() { setMode(ModeGroups); });
+        connect(m_listModeBtn, &QToolButton::clicked, this, [this]() { setMode(ModeList); });
         topBar->addWidget(m_wheelModeBtn);
+        topBar->addWidget(m_groupsModeBtn);
         topBar->addWidget(m_listModeBtn);
         root->addLayout(topBar);
 
+        // Row 2: Dedicated Recommended / Most Common top bar (always visible above all 3 views)
+        if (m_suggested && m_suggested->id() != 0) {
+            auto *suggBtn = new QToolButton(this);
+            suggBtn->setObjectName(u"CockpitColorSuggestedChip"_qs);
+            suggBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            suggBtn->setIcon(makeColorSquareIcon(m_suggested, 14));
+            suggBtn->setIconSize(QSize(14, 14));
+            const int sc = setCountFor(m_suggested);
+            suggBtn->setText(tr("★ Recommended: %1 (%2 sets)").arg(m_suggested->name()).arg(sc));
+            suggBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            suggBtn->setStyleSheet(
+                u"QToolButton { background: #2b2416; color: #EEAC28; border: 1.5px solid #EEAC28; border-radius: 7px; padding: 4px 10px; font-size: 11px; font-weight: 700; text-align: left; } "
+                "QToolButton:hover { background: #3b301c; }"_qs);
+            connect(suggBtn, &QToolButton::clicked, this, [this]() { pickColor(m_suggested); });
+            root->addWidget(suggBtn);
+        } else if (m_mostCommon && m_mostCommon->id() != 0) {
+            auto *commonBtn = new QToolButton(this);
+            commonBtn->setObjectName(u"CockpitColorMostCommonChip"_qs);
+            commonBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            commonBtn->setIcon(makeColorSquareIcon(m_mostCommon, 14));
+            commonBtn->setIconSize(QSize(14, 14));
+            const int mc = setCountFor(m_mostCommon);
+            commonBtn->setText(tr("Most common: %1 (%2 sets)").arg(m_mostCommon->name()).arg(mc));
+            commonBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            commonBtn->setStyleSheet(
+                u"QToolButton { background: #21262d; color: #c9d1d9; border: 1px solid #373e47; border-radius: 7px; padding: 4px 10px; font-size: 11px; font-weight: 600; text-align: left; } "
+                "QToolButton:hover { background: #2b313a; color: #ffffff; }"_qs);
+            connect(commonBtn, &QToolButton::clicked, this, [this]() { pickColor(m_mostCommon); });
+            root->addWidget(commonBtn);
+        }
+
+        // Row 3: Fast Quick-Color Strip (White, Black, LBG, DBG, Red, Blue) — visible in Wheel & Groups
+        m_quickStripHost = new QWidget(this);
+        m_quickStripHost->setObjectName(u"CockpitQuickColorStrip"_qs);
+        m_quickStripLayout = new QHBoxLayout(m_quickStripHost);
+        m_quickStripLayout->setContentsMargins(0, 0, 0, 0);
+        m_quickStripLayout->setSpacing(5);
+        root->addWidget(m_quickStripHost);
+
         m_stack = new QStackedWidget(this);
 
-        // Page 0: Wheel View
+        // Page 0: Wheel View (real QPainter radial color wheel)
         auto *wheelPage = new QWidget(m_stack);
         auto *wheelLay = new QVBoxLayout(wheelPage);
         wheelLay->setContentsMargins(0, 0, 0, 0);
-        wheelLay->setSpacing(8);
+        wheelLay->setSpacing(4);
 
-        // Compact tint-family ring/grid (2 rows of 6/5 pills)
+        m_radialWheel = new CockpitRadialColorWheelWidget(wheelPage);
+        m_radialWheel->onFamilyClicked = [this](ColorTintFamily fam) {
+            m_activeFamily = fam;
+            updateFamilyButtons();
+            rebuildWheelAndGroups();
+        };
+        m_radialWheel->onColorClicked = [this](const BrickLink::Color *col) { pickColor(col); };
+        m_radialWheel->onColorHovered = [this](const BrickLink::Color *col, int cnt) { updateHoverReadout(col, cnt); };
+        wheelLay->addWidget(m_radialWheel, 0, Qt::AlignHCenter);
+        m_stack->addWidget(wheelPage);
+
+        // Page 1: Groups View (v2.1 grouped pills + swatch grid with W/B/Grays)
+        auto *groupsPage = new QWidget(m_stack);
+        auto *groupsLay = new QVBoxLayout(groupsPage);
+        groupsLay->setContentsMargins(0, 0, 0, 0);
+        groupsLay->setSpacing(8);
+
         auto *famGrid = new QGridLayout();
         famGrid->setContentsMargins(0, 0, 0, 0);
         famGrid->setHorizontalSpacing(4);
         famGrid->setVerticalSpacing(4);
         for (int i = 0; i < int(ColorTintFamily::Count); ++i) {
             const auto &meta = kTintFamilies[i];
-            auto *fb = new QToolButton(wheelPage);
+            auto *fb = new QToolButton(groupsPage);
             fb->setObjectName(u"CockpitColorFamily_"_qs + QString::fromLatin1(meta.label));
             fb->setText(QString::fromLatin1(meta.label));
             fb->setCheckable(true);
             fb->setChecked(meta.family == m_activeFamily);
-            QPixmap dot(10, 10);
-            dot.fill(Qt::transparent);
-            {
+            if (meta.family == ColorTintFamily::WBGrays) {
+                fb->setIcon(makeSplitWBIcon(11));
+                fb->setIconSize(QSize(11, 11));
+            } else {
+                QPixmap dot(10, 10);
+                dot.fill(Qt::transparent);
                 QPainter dp(&dot);
                 dp.setRenderHint(QPainter::Antialiasing, true);
                 dp.setPen(Qt::NoPen);
                 dp.setBrush(QColor(QString::fromLatin1(meta.dotHex)));
                 dp.drawEllipse(1, 1, 8, 8);
+                fb->setIcon(QIcon(dot));
+                fb->setIconSize(QSize(10, 10));
             }
-            fb->setIcon(QIcon(dot));
-            fb->setIconSize(QSize(10, 10));
             fb->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
             fb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             connect(fb, &QToolButton::clicked, this, [this, fam = meta.family]() {
                 m_activeFamily = fam;
                 updateFamilyButtons();
-                rebuildWheelSwatches();
+                rebuildWheelAndGroups();
             });
             m_familyButtons.append(fb);
             famGrid->addWidget(fb, i / 4, i % 4);
         }
-        wheelLay->addLayout(famGrid);
+        groupsLay->addLayout(famGrid);
 
-        // Swatch cluster container
-        m_swatchContainer = new QWidget(wheelPage);
+        m_swatchContainer = new QWidget(groupsPage);
         m_swatchGrid = new QGridLayout(m_swatchContainer);
         m_swatchGrid->setContentsMargins(0, 2, 0, 2);
         m_swatchGrid->setHorizontalSpacing(6);
         m_swatchGrid->setVerticalSpacing(6);
-        wheelLay->addWidget(m_swatchContainer);
+        groupsLay->addWidget(m_swatchContainer);
+        groupsLay->addStretch(1);
+        m_stack->addWidget(groupsPage);
 
-        // 1-line hover readout bar at bottom
-        m_hoverReadout = new QLabel(wheelPage);
-        m_hoverReadout->setObjectName(u"CockpitColorHoverReadout"_qs);
-        m_hoverReadout->setTextFormat(Qt::RichText);
-        m_hoverReadout->setFixedHeight(26);
-        m_hoverReadout->setStyleSheet(
-            u"QLabel { background: #161b22; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 3px 8px; font-size: 12px; }"_qs);
-        wheelLay->addWidget(m_hoverReadout);
-
-        m_stack->addWidget(wheelPage);
-
-        // Page 1: List View
+        // Page 2: List View
         auto *listPage = new QWidget(m_stack);
         auto *listLay = new QVBoxLayout(listPage);
         listLay->setContentsMargins(0, 0, 0, 0);
@@ -1991,8 +2600,8 @@ public:
 
         m_listWidget = new QListWidget(listPage);
         m_listWidget->setObjectName(u"CockpitColorListWidget"_qs);
-        m_listWidget->setMinimumHeight(210);
-        m_listWidget->setMaximumHeight(260);
+        m_listWidget->setMinimumHeight(230);
+        m_listWidget->setMaximumHeight(280);
         connect(m_listWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
             if (!it)
                 return;
@@ -2001,14 +2610,30 @@ public:
                 pickColor(col);
         });
         listLay->addWidget(m_listWidget);
-
         m_stack->addWidget(listPage);
+
         root->addWidget(m_stack);
 
+        // Shared 1-line hover readout bar at bottom (visible in Wheel & Groups)
+        m_hoverReadout = new QLabel(this);
+        m_hoverReadout->setObjectName(u"CockpitColorHoverReadout"_qs);
+        m_hoverReadout->setTextFormat(Qt::RichText);
+        m_hoverReadout->setFixedHeight(26);
+        m_hoverReadout->setStyleSheet(
+            u"QLabel { background: #161b22; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 3px 8px; font-size: 12px; }"_qs);
+        root->addWidget(m_hoverReadout);
+
         const QString savedMode = Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, u"wheel"_qs).toString();
-        setMode(savedMode == u"list"_qs);
-        rebuildWheelSwatches();
+        Mode initMode = ModeWheel;
+        if (savedMode == u"groups"_qs)
+            initMode = ModeGroups;
+        else if (savedMode == u"list"_qs)
+            initMode = ModeList;
+
+        rebuildQuickStrip();
+        rebuildWheelAndGroups();
         rebuildList();
+        setMode(initMode);
         updateHoverReadout(focusCol, focusCol ? setCountFor(focusCol) : 0);
     }
 
@@ -2019,11 +2644,10 @@ protected:
             close();
             return;
         }
-        // Typing any printable character immediately switches to List search and filters
         const QString t = e->text();
         if (!t.isEmpty() && t.at(0).isPrint() && !(e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
-            if (m_stack->currentIndex() != 1)
-                setMode(true);
+            if (m_stack->currentIndex() != ModeList)
+                setMode(ModeList);
             m_searchEdit->setFocus();
             m_searchEdit->setText(m_searchEdit->text() + t);
             e->accept();
@@ -2038,13 +2662,18 @@ private:
         return col ? m_setCounts.value(col, 0) : 0;
     }
 
-    void setMode(bool listMode)
+    void setMode(Mode mode)
     {
-        m_stack->setCurrentIndex(listMode ? 1 : 0);
-        m_wheelModeBtn->setChecked(!listMode);
-        m_listModeBtn->setChecked(listMode);
-        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, listMode ? u"list"_qs : u"wheel"_qs);
-        if (listMode)
+        m_stack->setCurrentIndex(int(mode));
+        m_wheelModeBtn->setChecked(mode == ModeWheel);
+        m_groupsModeBtn->setChecked(mode == ModeGroups);
+        m_listModeBtn->setChecked(mode == ModeList);
+        const bool showVisualExtras = (mode != ModeList);
+        m_quickStripHost->setVisible(showVisualExtras);
+        m_hoverReadout->setVisible(showVisualExtras);
+        const QString key = (mode == ModeGroups) ? u"groups"_qs : ((mode == ModeList) ? u"list"_qs : u"wheel"_qs);
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, key);
+        if (mode == ModeList)
             m_searchEdit->setFocus();
         adjustSize();
     }
@@ -2060,7 +2689,7 @@ private:
         if (!m_hoverReadout)
             return;
         if (!col) {
-            m_hoverReadout->setText(tr("Hover a swatch to see color name and set count"));
+            m_hoverReadout->setText(tr("Hover a color to see name and set count"));
             return;
         }
         QString html = u"<b>"_qs + col->name().toHtmlEscaped() + u"</b> &mdash; "_qs + QString::number(count);
@@ -2080,28 +2709,58 @@ private:
         close();
     }
 
-    void rebuildWheelSwatches()
+    void rebuildQuickStrip()
     {
-        while (QLayoutItem *li = m_swatchGrid->takeAt(0)) {
+        while (QLayoutItem *li = m_quickStripLayout->takeAt(0)) {
             delete li->widget();
             delete li;
         }
+        auto *lbl = new QLabel(tr("Quick:"), m_quickStripHost);
+        lbl->setStyleSheet(u"QLabel { color: #8b949e; font-size: 10px; font-weight: 700; }"_qs);
+        m_quickStripLayout->addWidget(lbl);
 
+        static constexpr uint kQuickIds[] = { 1, 11, 86, 85, 5, 7 }; // White, Black, LBG, DBG, Red, Blue
+        QVector<const BrickLink::Color *> quickCols;
+        for (uint cid : kQuickIds) {
+            const auto *col = BrickLink::core()->color(cid);
+            if (!col)
+                continue;
+            if (m_showAll || m_knownColors.contains(col))
+                quickCols.append(col);
+        }
+        if (quickCols.isEmpty()) {
+            for (uint cid : kQuickIds) {
+                if (const auto *col = BrickLink::core()->color(cid))
+                    quickCols.append(col);
+            }
+        }
+        for (const auto *col : quickCols) {
+            const int cnt = setCountFor(col);
+            const bool isCur = (m_lot && m_lot->color() == col);
+            const bool isSugg = (m_suggested && m_suggested == col);
+            auto *btn = new CockpitColorSwatchButton(col, cnt, isCur, isSugg, QSize(44, 26),
+                                                     u"CockpitQuickSwatch_"_qs, m_quickStripHost);
+            btn->onHover = [this](const BrickLink::Color *hc, int hcnt) { updateHoverReadout(hc, hcnt); };
+            connect(btn, &QToolButton::clicked, this, [this, col]() { pickColor(col); });
+            m_quickStripLayout->addWidget(btn);
+        }
+        m_quickStripLayout->addStretch(1);
+    }
+
+    QVector<const BrickLink::Color *> colorsForActiveFamily() const
+    {
         const QVector<const BrickLink::Color *> &source = m_showAll ? m_allColors : m_knownColors;
         QVector<const BrickLink::Color *> familyColors;
         for (const auto *col : source) {
             if (col && classifyColorFamily(col) == m_activeFamily)
                 familyColors.append(col);
         }
-        // If "Known" has none in this family, fall back to all colors in this family (shown dimmed with 0 sets)
         if (familyColors.isEmpty()) {
             for (const auto *col : m_allColors) {
                 if (col && classifyColorFamily(col) == m_activeFamily)
                     familyColors.append(col);
             }
         }
-
-        // Order perceptually by hue then lightness (keeping non-zero counts readable)
         std::sort(familyColors.begin(), familyColors.end(), [](const BrickLink::Color *a, const BrickLink::Color *b) {
             int ha = 0, sa = 0, la = 0, hb = 0, sb = 0, lb = 0;
             a->color().getHsl(&ha, &sa, &la);
@@ -2110,17 +2769,30 @@ private:
                 return ha < hb;
             return la > lb;
         });
+        return familyColors;
+    }
 
+    void rebuildWheelAndGroups()
+    {
+        const auto familyColors = colorsForActiveFamily();
+        if (m_radialWheel)
+            m_radialWheel->setWheelData(m_activeFamily, familyColors, m_setCounts,
+                                        m_lot ? m_lot->color() : nullptr, m_suggested);
+
+        while (QLayoutItem *li = m_swatchGrid->takeAt(0)) {
+            delete li->widget();
+            delete li;
+        }
         constexpr int cols = 7;
         const int limit = std::min<int>(static_cast<int>(familyColors.size()), 28);
         for (int i = 0; i < limit; ++i) {
             const auto *col = familyColors.at(i);
             const int cnt = setCountFor(col);
             const bool isCur = (m_lot && m_lot->color() == col);
-            auto *btn = new CockpitColorSwatchButton(col, cnt, isCur, m_swatchContainer);
-            btn->onHover = [this](const BrickLink::Color *hc, int hcnt) {
-                updateHoverReadout(hc, hcnt);
-            };
+            const bool isSugg = (m_suggested && m_suggested == col);
+            auto *btn = new CockpitColorSwatchButton(col, cnt, isCur, isSugg, QSize(48, 36),
+                                                     u"CockpitColorSwatch_"_qs, m_swatchContainer);
+            btn->onHover = [this](const BrickLink::Color *hc, int hcnt) { updateHoverReadout(hc, hcnt); };
             connect(btn, &QToolButton::clicked, this, [this, col]() { pickColor(col); });
             m_swatchGrid->addWidget(btn, i / cols, i % cols);
         }
@@ -2154,10 +2826,17 @@ private:
             const int cnt = setCountFor(col);
             QString label = col->name();
             if (col == m_suggested)
-                label += u"  ★"_qs;
+                label += u"  ★ Recommended"_qs;
             label += u"  ("_qs + QString::number(cnt) + u")"_qs;
             auto *it = new QListWidgetItem(QIcon(QPixmap::fromImage(col->sampleImage(16, 16))), label, m_listWidget);
             it->setData(Qt::UserRole, col->id());
+            if (col == m_suggested) {
+                it->setBackground(QColor(u"#2b2416"_qs));
+                it->setForeground(QColor(u"#EEAC28"_qs));
+                QFont bf = it->font();
+                bf.setBold(true);
+                it->setFont(bf);
+            }
             if (m_lot && m_lot->color() == col)
                 m_listWidget->setCurrentItem(it);
         }
@@ -2166,6 +2845,7 @@ private:
     QPointer<View> m_view;
     BrickLink::Lot *m_lot = nullptr;
     const BrickLink::Color *m_suggested = nullptr;
+    const BrickLink::Color *m_mostCommon = nullptr;
     QHash<const BrickLink::Color *, int> m_setCounts;
     QVector<const BrickLink::Color *> m_knownColors;
     QVector<const BrickLink::Color *> m_allColors;
@@ -2174,8 +2854,12 @@ private:
 
     QToolButton *m_knownAllBtn = nullptr;
     QToolButton *m_wheelModeBtn = nullptr;
+    QToolButton *m_groupsModeBtn = nullptr;
     QToolButton *m_listModeBtn = nullptr;
+    QWidget *m_quickStripHost = nullptr;
+    QHBoxLayout *m_quickStripLayout = nullptr;
     QStackedWidget *m_stack = nullptr;
+    CockpitRadialColorWheelWidget *m_radialWheel = nullptr;
     QVector<QToolButton *> m_familyButtons;
     QWidget *m_swatchContainer = nullptr;
     QGridLayout *m_swatchGrid = nullptr;
@@ -2226,6 +2910,11 @@ void View::setLotScanCandidates(const BrickLink::Lot *lot,
             sugg = cand.color;
             break;
         }
+    }
+    if (!sugg) {
+        const auto prev = m_lotScanMeta.constFind(lot);
+        if (prev != m_lotScanMeta.cend() && prev.value().suggestedColor)
+            sugg = prev.value().suggestedColor;
     }
     if (!sugg && lot->color() && (lot->color()->id() != 0))
         sugg = lot->color();
