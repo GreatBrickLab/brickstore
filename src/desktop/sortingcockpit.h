@@ -30,6 +30,7 @@ QT_FORWARD_DECLARE_CLASS(QScrollArea)
 QT_FORWARD_DECLARE_CLASS(QSpinBox)
 QT_FORWARD_DECLARE_CLASS(QStackedWidget)
 QT_FORWARD_DECLARE_CLASS(QVideoSink)
+class CatalogSidebarWidget;
 class PictureWidget;
 QT_FORWARD_DECLARE_CLASS(QPushButton)
 QT_FORWARD_DECLARE_CLASS(QVideoFrame)
@@ -93,12 +94,16 @@ public:
     void applyTheme();
 
     QPushButton *newDrawerButton() const { return m_newDrawerBtn; }
+    QPushButton *drawerRowButton(const QString &drawerKey) const;
 
 signals:
     void newDrawerRequested();
+    void partDroppedOnDrawer(const BrickLink::Item *item, const BrickLink::Color *color,
+                             const QString &drawerKey);
 
 protected:
     void changeEvent(QEvent *e) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void disconnectModel();
@@ -118,6 +123,7 @@ private:
     QScrollArea *m_listScroll = nullptr;
     QWidget *m_listContainer = nullptr;
     QVBoxLayout *m_listLayout = nullptr;
+    QHash<QString, QPushButton *> m_drawerButtons;
 };
 
 class CockpitTopBar : public QFrame
@@ -277,6 +283,7 @@ public:
     QWidget *variantsPanel() const { return m_variantsPanel; }
     QWidget *analyticsPanel() const { return m_analyticsPanel; }
     QWidget *catalogPanel() const { return m_catalogPanel; }
+    CatalogSidebarWidget *catalogSidebar() const { return m_catalogSidebar; }
     QWidget *webcamPanel() const { return m_webcamPanel; }
 
     QToolButton *autoAddButton() const { return m_autoAddBtn; }
@@ -288,6 +295,7 @@ public:
 signals:
     void connectPhoneRequested();
     void openClassicCatalogRequested();
+    void catalogQuickAddRequested(const BrickLink::Item *item, const BrickLink::Color *color);
     void panelActivationRequested(Tab tab);
 
 protected:
@@ -443,6 +451,9 @@ private:
     QPushButton *m_swapPreviewBtn = nullptr;
     const BrickLink::Item *m_previewVariant = nullptr;
     QHash<QToolButton *, const BrickLink::Item *> m_variantTiles;
+    QPoint m_variantDragStartPos;
+    QPointer<QToolButton> m_variantDragTile;
+    CatalogSidebarWidget *m_catalogSidebar = nullptr;
 
     // Catalog tab widgets
     QLineEdit *m_catSearchEdit = nullptr;

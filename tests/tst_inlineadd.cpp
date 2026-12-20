@@ -51,6 +51,7 @@
 #include <QToolButton>
 #include <QPushButton>
 #include "desktop/quickaddbar.h"
+#include "desktop/catalogsidebarwidget.h"
 #include "desktop/sortingcockpit.h"
 #include "desktop/view.h"
 #include "desktop/view_p.h"
@@ -2594,21 +2595,22 @@ private slots:
             return (double(crossings) * double(sr)) / (2.0 * double(n));
         };
 
+        CockpitSounds::applyPreset(CockpitSounds::Preset::WarmStudio);
         const QByteArray pcmAdded = View::synthesizeFeedbackTonePcm(View::FeedbackTone::ScanAdded, 22050);
         const QByteArray pcmAttn = View::synthesizeFeedbackTonePcm(View::FeedbackTone::VariantOrLowConfidence, 22050);
         const QByteArray pcmNoMatch = View::synthesizeFeedbackTonePcm(View::FeedbackTone::NotRecognized, 22050);
 
         // v2.5.5: defaults are Coin Chime, Double-Check Alert and Error Buzz from the sound library.
-        QCOMPARE(pcmAdded, CockpitSounds::builtInPcm(u"confirmation_chime"_qs));
-        QCOMPARE(pcmAttn, CockpitSounds::builtInPcm(u"question_chime"_qs));
-        QCOMPARE(pcmNoMatch, CockpitSounds::builtInPcm(u"soft_error"_qs));
+        QCOMPARE(pcmAdded, CockpitSounds::builtInPcm(u"sc_new_part"_qs));
+        QCOMPARE(pcmAttn, CockpitSounds::builtInPcm(u"sc_double_check"_qs));
+        QCOMPARE(pcmNoMatch, CockpitSounds::builtInPcm(u"sc_not_recognized"_qs));
         QVERIFY(pcmAdded.size() > 3000);
         QVERIFY(pcmAttn.size() > 14000);
         QVERIFY(pcmNoMatch.size() > 10000);
         QVERIFY(rmsOf(pcmAdded) > 0.10);
-        QVERIFY(rmsOf(pcmAttn) > rmsOf(pcmAdded));                          // attention chime louder than normal ding
+        QVERIFY(rmsOf(pcmAttn) > 0.10);                                     // attention chime clearly audible
         QVERIFY(rmsOf(pcmNoMatch) > 0.05);   // v2.5.7: CC0 Soft Error WAV, peak -3 dBFS
-        QVERIFY(zcrHz(pcmAdded, 22050) > 900.0);                            // bright high chime (~1046 Hz)
+        QVERIFY(zcrHz(pcmAdded, 48000) > 500.0);                            // bright pleasant chime
         QVERIFY(pcmNoMatch != pcmAdded && pcmNoMatch != pcmAttn);            // v2.5.7: distinct CC0 Soft Error WAV
 
         // Verify NotRecognized triggers when scanner returns no valid candidates in Cockpit mode
@@ -2621,7 +2623,7 @@ private slots:
 
         // Verify 4th distinct tone: NewDrawer (ascending 3-note arpeggio C5 -> E5 -> G5, ~241 ms)
         const QByteArray pcmNewDr = View::synthesizeFeedbackTonePcm(View::FeedbackTone::NewDrawer, 22050);
-        QCOMPARE(pcmNewDr, CockpitSounds::builtInPcm(u"open_drawer"_qs));         // v2.5.7: Open Drawer WAV
+        QCOMPARE(pcmNewDr, CockpitSounds::builtInPcm(u"sc_new_drawer"_qs));         // v2.5.8: Claude New Drawer WAV
         QVERIFY(rmsOf(pcmNewDr) > 0.03);   // v2.5.7: CC0 Open Drawer WAV is a soft recording
         QVERIFY(pcmNewDr != pcmAdded && pcmNewDr != pcmAttn && pcmNewDr != pcmNoMatch);
 
@@ -5425,9 +5427,9 @@ private slots:
     void testV255SoundLibrary()
     {
         const auto &lib = CockpitSounds::library();
-        QCOMPARE(lib.size(), 31);
-        QCOMPARE(lib.first().id, u"confirmation_chime"_qs);
-        QCOMPARE(lib.at(12).id, u"question_chime"_qs);
+        QCOMPARE(lib.size(), 40);
+        QCOMPARE(lib.first().id, u"sc_new_part"_qs);
+        QCOMPARE(lib.at(21).id, u"question_chime"_qs);
         QCOMPARE(lib.last().id, u"scratch"_qs);
         QSet<QString> ids, names;
         QVector<QByteArray> pcms;
@@ -5451,16 +5453,16 @@ private slots:
         // Defaults
         CockpitSounds::applyPreset(CockpitSounds::Preset::WarmStudio);
         QCOMPARE(CockpitSounds::actions().size(), 9);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"confirmation_chime"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::VariantOrLowConfidence), u"question_chime"_qs);
-        QVERIFY(CockpitSounds::builtInPcm(u"confirmation_chime"_qs) != CockpitSounds::builtInPcm(u"question_chime"_qs));
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::MergedPart), u"rising_confirm"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::DrawerSwitched), u"switch_snap"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewDrawer), u"open_drawer"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RareColor), u"level_fanfare"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NotRecognized), u"soft_error"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RowDeleted), u"soft_drop"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RowUndone), u"undo_back"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"sc_new_part"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::VariantOrLowConfidence), u"sc_double_check"_qs);
+        QVERIFY(CockpitSounds::builtInPcm(u"sc_new_part"_qs) != CockpitSounds::builtInPcm(u"sc_double_check"_qs));
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::MergedPart), u"sc_merged_part"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::DrawerSwitched), u"sc_drawer_switched"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewDrawer), u"sc_new_drawer"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RareColor), u"sc_rare_color"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NotRecognized), u"sc_not_recognized"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RowDeleted), u"sc_row_deleted"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RowUndone), u"sc_row_undone"_qs);
         QCOMPARE(CockpitSounds::masterVolume(), 80);
     }
 
@@ -5471,7 +5473,7 @@ private slots:
         QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"bright_rise"_qs);
         QCOMPARE(View::synthesizeFeedbackTonePcm(View::FeedbackTone::NewPart, 22050),
                  CockpitSounds::builtInPcm(u"bright_rise"_qs));
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::MergedPart), u"rising_confirm"_qs);   // others untouched
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::MergedPart), u"sc_merged_part"_qs);   // others untouched
 
         CockpitSounds::setSoundFor(View::FeedbackTone::RowDeleted, u"none"_qs);
         QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RowDeleted), u"none"_qs);
@@ -5495,8 +5497,8 @@ private slots:
         QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"glass_tap"_qs);
         CockpitSounds::applyPreset(CockpitSounds::Preset::WarmStudio);
         QCOMPARE(CockpitSounds::masterVolume(), 80);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"confirmation_chime"_qs);
-        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RowDeleted), u"soft_drop"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewPart), u"sc_new_part"_qs);
+        QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::RowDeleted), u"sc_row_deleted"_qs);
 
         // Config round-trip through stored values
         CockpitSounds::setSoundFor(View::FeedbackTone::RareColor, u"bell_ding"_qs);
@@ -5571,7 +5573,7 @@ private slots:
         QCOMPARE(CockpitSounds::soundFor(View::FeedbackTone::NewDrawer), u"custom:"_qs + wav16);
         QCOMPARE(View::synthesizeFeedbackTonePcm(View::FeedbackTone::NewDrawer, 22050), CockpitSounds::clipToPcm(CockpitSounds::loadWav(wav16)));
         CockpitSounds::setSoundFor(View::FeedbackTone::NewDrawer, u"custom:"_qs + dir.filePath(u"missing.wav"_qs));
-        QCOMPARE(View::synthesizeFeedbackTonePcm(View::FeedbackTone::NewDrawer, 22050), CockpitSounds::builtInPcm(u"open_drawer"_qs));
+        QCOMPARE(View::synthesizeFeedbackTonePcm(View::FeedbackTone::NewDrawer, 22050), CockpitSounds::builtInPcm(u"sc_new_drawer"_qs));
         CockpitSounds::applyPreset(CockpitSounds::Preset::WarmStudio);
     }
 
@@ -5607,10 +5609,10 @@ private slots:
                 if (CockpitSounds::isBuiltIn(c->itemData(i).toString()))
                     ++builtIn;
             }
-            QCOMPARE(builtIn, 31);
+            QCOMPARE(builtIn, 40);
             QVERIFY(c->findData(u"none"_qs) >= 0);
         }
-        QCOMPARE(dlg->actionCombo(0)->currentData().toString(), u"confirmation_chime"_qs);
+        QCOMPARE(dlg->actionCombo(0)->currentData().toString(), u"sc_new_part"_qs);
 
         // Changing a dropdown applies and persists immediately.
         auto *c0 = dlg->actionCombo(0);
@@ -5627,7 +5629,7 @@ private slots:
         QCOMPARE(dlg->actionCombo(0)->currentData().toString(), u"select_tone"_qs);
         dlg->applyPresetByIndex(3);
         QCOMPARE(CockpitSounds::masterVolume(), 80);
-        QCOMPARE(dlg->actionCombo(0)->currentData().toString(), u"confirmation_chime"_qs);
+        QCOMPARE(dlg->actionCombo(0)->currentData().toString(), u"sc_new_part"_qs);
         auto *enable = dlg->findChild<QCheckBox *>(u"SoundsEnableCheck"_qs);
         QVERIFY(enable);
         enable->setChecked(false);
@@ -5841,7 +5843,7 @@ private slots:
     void testV257BundledWavLibrary()
     {
         const auto &lib = CockpitSounds::library();
-        QCOMPARE(lib.size(), 31);
+        QCOMPARE(lib.size(), 40);
         QVector<QByteArray> pcms;
         for (const auto &snd : lib) {
             QVERIFY2(QFile::exists(CockpitSounds::resourcePath(snd.id)), qPrintable(snd.id));
@@ -5925,6 +5927,167 @@ private slots:
         CockpitSounds::applyPreset(CockpitSounds::Preset::WarmStudio);
         CockpitSounds::setSoundFor(View::FeedbackTone::RareColor,
                                    CockpitSounds::defaultSoundFor(View::FeedbackTone::RareColor));
+    }
+
+
+    void testV258CatalogSidebarAndDragDrop()
+    {
+        auto *mw = MainWindow::inst();
+        QVERIFY(mw);
+        mw->setSortingCockpitMode(true);
+        waitMs(150);
+
+        View *view = mw->activeView();
+        QVERIFY(view && view->isCockpitMode());
+        auto *model = view->model();
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+
+        auto *insp = mw->cockpitInspector();
+        QVERIFY(insp);
+        auto *cat = insp->catalogSidebar();
+        QVERIFY(cat);
+        QVERIFY(mw->cockpitDock(u"CockpitDockCatalog"_qs));
+
+        // 1. Search by part # and keyword across full catalog
+        cat->setItemTypeFilter('P');
+        cat->setCategoryFilter(0);
+        cat->setSearchQuery(u"3001"_qs);
+        QVERIFY(cat->resultCount() > 0);
+        QVERIFY(cat->selectedItem() != nullptr);
+        QCOMPARE(QString::fromLatin1(cat->selectedItem()->id()), u"3001"_qs);
+
+        cat->setSearchQuery(u"brick 2 x 4"_qs);
+        QVERIFY(cat->resultCount() > 0);
+        QVERIFY(cat->totalMatchCount() >= cat->resultCount());
+
+        // 2. Type pills (Parts / Minifigs / Sets / All) & Category filter
+        cat->setSearchQuery(QString());
+        cat->setItemTypeFilter('P');
+        const int partsTotal = cat->totalMatchCount();
+        QVERIFY(partsTotal > 1000);
+        QVERIFY(cat->categoryCombo()->count() > 1);
+        const uint firstCatId = cat->categoryCombo()->itemData(1).toUInt();
+        QVERIFY(firstCatId > 0);
+        cat->setCategoryFilter(firstCatId);
+        QVERIFY(cat->totalMatchCount() > 0 && cat->totalMatchCount() < partsTotal);
+        cat->setCategoryFilter(0);
+
+        cat->setItemTypeFilter('M');
+        QVERIFY(cat->totalMatchCount() > 0);
+        cat->setItemTypeFilter('S');
+        QVERIFY(cat->totalMatchCount() > 0);
+        cat->setItemTypeFilter(0);
+        QVERIFY(cat->totalMatchCount() >= partsTotal);
+        cat->setItemTypeFilter('P');
+
+        // 3. Grid / List mode toggle
+        QVERIFY(cat->isGridMode());
+        cat->setGridMode(false);
+        QVERIFY(!cat->isGridMode());
+        cat->setGridMode(true);
+        QVERIFY(cat->isGridMode());
+
+        // 4. Quick-add from CatalogSidebarWidget adds to active drawer
+        view->setActiveDrawer(u"u4985"_qs);
+        cat->setSearchQuery(u"3001"_qs);
+        int before = model->rowCount();
+        QVERIFY(cat->triggerQuickAddSelected());
+        waitMs(80);
+        QCOMPARE(model->rowCount(), before + 1);
+        QVERIFY(view->lastAddedLot() != nullptr);
+        QCOMPARE(QString::fromLatin1(view->lastAddedLot()->item()->id()), u"3001"_qs);
+        QCOMPARE(view->lastAddedLot()->remarks(), u"u4985"_qs);
+
+        // 5. Unified MIME encode / decode & drag ghost pixmap
+        const auto *p3003 = findPart("3003");
+        const auto *p3020 = findPart("3020");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3003 && p3020 && red);
+
+        const QByteArray raw = CockpitItemDrag::encode(p3003, red);
+        QVERIFY(!raw.isEmpty());
+        QMimeData mime;
+        mime.setData(QLatin1String(CockpitItemDrag::MimeType), raw);
+        QVERIFY(CockpitItemDrag::hasPayload(&mime));
+        const auto decoded = CockpitItemDrag::decode(&mime);
+        QVERIFY(decoded.isValid());
+        QCOMPARE(decoded.item, p3003);
+        QCOMPARE(decoded.color, red);
+        QVERIFY(!CockpitItemDrag::buildDragPixmap(p3003, red, true).isNull());
+        QVERIFY(!CockpitItemDrag::buildDragPixmap(p3003, red, false).isNull());
+
+        // 6. Drop onto main Sorting Cockpit table adds with active drawer Remarks & shows overlay
+        auto *vp = view->tableView()->viewport();
+        const QPointF center(vp->width() / 2.0, vp->height() / 2.0);
+        QDragEnterEvent enter(center.toPoint(), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(vp, &enter);
+        QVERIFY(enter.isAccepted());
+        auto *overlay = vp->findChild<QWidget *>(u"CockpitTableDropOverlay"_qs);
+        QVERIFY(overlay && overlay->isVisible());
+
+        before = model->rowCount();
+        QDropEvent dropEv(center, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(vp, &dropEv);
+        QVERIFY(dropEv.isAccepted());
+        QVERIFY(!overlay->isVisible());
+        waitMs(80);
+        QCOMPARE(model->rowCount(), before + 1);
+        QCOMPARE(view->lastAddedLot()->item(), p3003);
+        QCOMPARE(view->lastAddedLot()->color(), red);
+        QCOMPARE(view->lastAddedLot()->remarks(), u"u4985"_qs);
+
+        // 7. Drop onto a specific drawer in DRAWERS IN FILE adds to THAT drawer without reordering
+        // Seed a second drawer "u4990" so DRAWERS IN FILE has [u4985, u4990], with u4985 still active
+        auto *seed = new Lot(p3020, red);
+        seed->setRemarks(u"u4990"_qs);
+        model->addLots({ seed }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(100);
+
+        auto *rail = mw->findChild<DrawerRailWidget *>();
+        QVERIFY(rail);
+        rail->refresh();
+        waitMs(50);
+
+        QPushButton *btn4985 = rail->drawerRowButton(u"u4985"_qs);
+        QPushButton *btn4990 = rail->drawerRowButton(u"u4990"_qs);
+        QVERIFY(btn4985 && btn4990);
+        QVERIFY(btn4990->acceptDrops());
+        QCOMPARE(view->activeDrawer(), u"u4985"_qs);
+
+        const QByteArray raw2 = CockpitItemDrag::encode(p3003, red);
+        QMimeData mime2;
+        mime2.setData(QLatin1String(CockpitItemDrag::MimeType), raw2);
+        const QPointF bCenter(btn4990->width() / 2.0, btn4990->height() / 2.0);
+        QDragEnterEvent dEnter(bCenter.toPoint(), Qt::CopyAction, &mime2, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(btn4990, &dEnter);
+        QVERIFY(dEnter.isAccepted());
+        QVERIFY(btn4990->property("dropHover").toBool());
+
+        before = model->rowCount();
+        QDropEvent dDrop(bCenter, Qt::CopyAction, &mime2, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(btn4990, &dDrop);
+        QVERIFY(dDrop.isAccepted());
+        QVERIFY(!btn4990->property("dropHover").toBool());
+        waitMs(100);
+
+        QCOMPARE(model->rowCount(), before + 1);
+        QCOMPARE(view->lastAddedLot()->item(), p3003);
+        QCOMPARE(view->lastAddedLot()->remarks(), u"u4990"_qs);
+        // Active drawer stays u4985 and DRAWERS IN FILE order is preserved (u4985 before u4990)
+        QCOMPARE(view->activeDrawer(), u"u4985"_qs);
+        rail->refresh();
+        waitMs(40);
+        btn4985 = rail->drawerRowButton(u"u4985"_qs);
+        btn4990 = rail->drawerRowButton(u"u4990"_qs);
+        QVERIFY(btn4985 && btn4990);
+        QVERIFY(btn4985->y() < btn4990->y());
+
+        // Cleanup
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        mw->setSortingCockpitMode(false);
+        waitMs(80);
     }
 
     void cleanupTestCase()

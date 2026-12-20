@@ -119,6 +119,8 @@ qt_add_library(desktop_module STATIC
     settopriceguidedialog.ui
     smartvalidator.cpp
     smartvalidator.h
+    catalogsidebarwidget.cpp
+    catalogsidebarwidget.h
     sortingcockpit.cpp
     sortingcockpit.h
     systeminfodialog.cpp

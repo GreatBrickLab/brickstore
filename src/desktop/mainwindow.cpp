@@ -59,6 +59,8 @@
 #include "mainwindow_p.h"
 #include "progresscircle.h"
 #include "quickaddbar.h"
+#include <QPainter>
+#include "catalogsidebarwidget.h"
 #include "sortingcockpit.h"
 #include "rendersettingsdialog.h"
 #include "taskwidgets.h"
@@ -167,6 +169,64 @@ QCoro::Task<> MainWindow::shutdown()
 
 // v2.5.3: drag items from the Cockpit "Comes In" panel onto the lot table, and route its
 // "Add Item..." action to a direct add into the active drawer while in Sorting Cockpit mode.
+class CockpitTableDropOverlay : public QWidget
+{
+public:
+    explicit CockpitTableDropOverlay(QWidget *parent)
+        : QWidget(parent)
+    {
+        setObjectName(u"CockpitTableDropOverlay"_qs);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+        hide();
+    }
+
+    void setLabel(const QString &label)
+    {
+        if (m_label != label) {
+            m_label = label;
+            update();
+        }
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+
+        const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+        const QColor wash = dark ? QColor(26, 127, 138, 36) : QColor(26, 127, 138, 28);
+        const QColor accent = QColor(u"#EEAC28"_qs);
+
+        const QRectF frame = QRectF(rect()).adjusted(6.0, 6.0, -6.0, -6.0);
+        p.setBrush(wash);
+        QPen pen(accent, 2.5, Qt::DashLine);
+        pen.setDashPattern({ 6.0, 4.0 });
+        p.setPen(pen);
+        p.drawRoundedRect(frame, 10.0, 10.0);
+
+        if (!m_label.isEmpty()) {
+            QFont f = font();
+            f.setPointSize(11);
+            f.setBold(true);
+            p.setFont(f);
+            const QFontMetrics fm(f);
+            const int pw = fm.horizontalAdvance(m_label) + 32;
+            const int ph = fm.height() + 16;
+            const QRectF pill((width() - pw) / 2.0, (height() - ph) / 2.0, pw, ph);
+            p.setPen(QPen(accent, 1.8));
+            p.setBrush(dark ? QColor(22, 27, 34, 238) : QColor(255, 255, 255, 242));
+            p.drawRoundedRect(pill, ph / 2.0, ph / 2.0);
+            p.setPen(dark ? QColor(u"#f0f6fc"_qs) : QColor(u"#0f172a"_qs));
+            p.drawText(pill, Qt::AlignCenter, m_label);
+        }
+    }
+
+private:
+    QString m_label;
+};
+
 class ComesInDragDropFilter : public QObject
 {
 public:
@@ -184,6 +244,7 @@ public:
             return;
         for (auto *tv : comesIn->findChildren<QTreeView *>()) {
             tv->viewport()->installEventFilter(this);
+            tv->viewport()->setCursor(Qt::OpenHandCursor);
             m_trees.append(tv);
         }
         m_addAction = comesIn->findChild<QAction *>(u"comesInAddItem"_qs);
@@ -251,26 +312,26 @@ protected:
             case QEvent::DragEnter:
             case QEvent::DragMove: {
                 auto *de = static_cast<QDragMoveEvent *>(event);
-                if (de->mimeData()->hasFormat(QLatin1String(MimeType))) {
+                if (CockpitItemDrag::hasPayload(de->mimeData())) {
                     de->setDropAction(Qt::CopyAction);
                     de->accept();
+                    showOverlay(w);
                     return true;
                 }
                 break;
             }
+            case QEvent::DragLeave:
+                hideOverlay(w);
+                return true;
             case QEvent::Drop: {
                 auto *de = static_cast<QDropEvent *>(event);
-                if (de->mimeData()->hasFormat(QLatin1String(MimeType))) {
-                    const QByteArray payload = de->mimeData()->data(QLatin1String(MimeType));
-                    const QList<QByteArray> parts = payload.split('|');
-                    if (parts.size() >= 3 && !parts.at(0).isEmpty()) {
-                        const auto *item = BrickLink::core()->item(parts.at(0).at(0), parts.at(1));
-                        const auto *color = BrickLink::core()->color(parts.at(2).toUInt());
-                        if (item && addItem(item, color)) {
-                            de->setDropAction(Qt::CopyAction);
-                            de->accept();
-                            return true;
-                        }
+                hideOverlay(w);
+                const auto payload = CockpitItemDrag::decode(de->mimeData());
+                if (payload.isValid()) {
+                    if (addItem(payload.item, payload.color)) {
+                        de->setDropAction(Qt::CopyAction);
+                        de->accept();
+                        return true;
                     }
                     de->ignore();
                     return true;
@@ -287,6 +348,12 @@ protected:
 public:
     BrickLink::Lot *addItem(const BrickLink::Item *item, const BrickLink::Color *color)
     {
+        return addItemToDrawer(item, color, QString());
+    }
+
+    BrickLink::Lot *addItemToDrawer(const BrickLink::Item *item, const BrickLink::Color *color,
+                                    const QString &targetDrawer)
+    {
         View *view = m_mw->activeView();
         if (!view || !item)
             return nullptr;
@@ -294,7 +361,7 @@ public:
         if (m_mw->quickAddBar() && m_mw->quickAddBar()->conditionCombo()) {
             cond = static_cast<BrickLink::Condition>(m_mw->quickAddBar()->conditionCombo()->currentData().toInt());
         }
-        BrickLink::Lot *lot = view->addComesInItem(item, color, cond);
+        BrickLink::Lot *lot = view->addComesInItem(item, color, cond, targetDrawer);
         if (lot) {
             const QModelIndex idx = view->model()->index(lot);
             if (idx.isValid()) {
@@ -306,6 +373,28 @@ public:
     }
 
 private:
+    void showOverlay(QWidget *vp)
+    {
+        CockpitTableDropOverlay *ov = m_overlays.value(vp).data();
+        if (!ov) {
+            ov = new CockpitTableDropOverlay(vp);
+            m_overlays.insert(vp, ov);
+        }
+        View *view = m_viewportViews.value(vp, nullptr);
+        const QString dr = view ? view->activeDrawer().trimmed() : QString();
+        ov->setLabel(dr.isEmpty() ? QObject::tr("Drop to add to list")
+                                  : QObject::tr("Drop to add to %1").arg(dr));
+        ov->setGeometry(vp->rect());
+        ov->show();
+        ov->raise();
+    }
+
+    void hideOverlay(QWidget *vp)
+    {
+        if (CockpitTableDropOverlay *ov = m_overlays.value(vp).data())
+            ov->hide();
+    }
+
     void startDrag(QWidget *viewport)
     {
         if (!m_comesIn)
@@ -313,16 +402,18 @@ private:
         const auto sel = m_comesIn->selected();
         if (!sel.m_item)
             return;
+        const QByteArray payload = CockpitItemDrag::encode(sel.m_item, sel.m_color);
         auto *mime = new QMimeData();
-        const QByteArray payload = QByteArray(1, sel.m_item->itemTypeId()) + '|'
-                                   + sel.m_item->id() + '|'
-                                   + QByteArray::number(sel.m_color ? sel.m_color->id() : 0);
+        mime->setData(QLatin1String(CockpitItemDrag::MimeType), payload);
         mime->setData(QLatin1String(MimeType), payload);
+        mime->setText(QString::fromLatin1(sel.m_item->id()));
         auto *drag = new QDrag(viewport);
         drag->setMimeData(mime);
-        if (auto pic = BrickLink::core()->pictureCache()->picture(sel.m_item, sel.m_color, false);
-            pic && pic->isValid() && !pic->image().isNull()) {
-            drag->setPixmap(QPixmap::fromImage(pic->image().scaled(48, 48, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+        const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+        const QPixmap pm = CockpitItemDrag::buildDragPixmap(sel.m_item, sel.m_color, dark);
+        if (!pm.isNull()) {
+            drag->setPixmap(pm);
+            drag->setHotSpot(QPoint(24, 26));
         }
         drag->exec(Qt::CopyAction);
     }
@@ -332,6 +423,7 @@ private:
     QVector<QPointer<QTreeView>> m_trees;
     QVector<QPointer<QWidget>> m_viewports;
     QHash<QWidget *, QPointer<View>> m_viewportViews;
+    QHash<QWidget *, QPointer<CockpitTableDropOverlay>> m_overlays;
     QAction *m_addAction = nullptr;
     QString m_classicAddText;
     QPoint m_pressPos;
@@ -784,6 +876,16 @@ void MainWindow::createCentralWidget()
         if (m_quickAddBar)
             m_quickAddBar->promptNewDrawer();
     });
+    connect(m_drawerRail, &DrawerRailWidget::partDroppedOnDrawer, this,
+            [this](const BrickLink::Item *item, const BrickLink::Color *color, const QString &drawerKey) {
+                if (m_comesInDragDrop)
+                    m_comesInDragDrop->addItemToDrawer(item, color, drawerKey);
+            });
+    connect(m_cockpitInspector, &CockpitInspectorWidget::catalogQuickAddRequested, this,
+            [this](const BrickLink::Item *item, const BrickLink::Color *color) {
+                if (m_comesInDragDrop)
+                    m_comesInDragDrop->addItem(item, color);
+            });
     connect(m_cockpitTopBar, &CockpitTopBar::quickAddToggled, this, [this](bool expanded) {
         setCockpitQuickAddExpanded(expanded);
     });

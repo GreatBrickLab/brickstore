@@ -64,6 +64,15 @@ qt_add_resources(tst_inlineadd tst_brickstore_qrc
 )
 
 qt_add_resources(tst_inlineadd tst_cockpit_sounds_qrc PREFIX /cockpit-sounds BASE ../src/desktop/sounds FILES
+    ../src/desktop/sounds/sc_double_check.wav
+    ../src/desktop/sounds/sc_drawer_switched.wav
+    ../src/desktop/sounds/sc_merged_part.wav
+    ../src/desktop/sounds/sc_new_drawer.wav
+    ../src/desktop/sounds/sc_new_part.wav
+    ../src/desktop/sounds/sc_not_recognized.wav
+    ../src/desktop/sounds/sc_rare_color.wav
+    ../src/desktop/sounds/sc_row_deleted.wav
+    ../src/desktop/sounds/sc_row_undone.wav
     ../src/desktop/sounds/alert_descent.wav
     ../src/desktop/sounds/bell_ding.wav
     ../src/desktop/sounds/bright_rise.wav

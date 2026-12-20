@@ -119,7 +119,16 @@ Clip parseWav(const QByteArray &d, QString *error)
 const QVector<SoundInfo> &library()
 {
     static const QVector<SoundInfo> lib = {
-        { u"confirmation_chime"_qs, QStringLiteral("Confirmation Chime"), QStringLiteral("Confirm") },
+        { u"sc_new_part"_qs,        QStringLiteral("Claude — New Part"),          QStringLiteral("Sorting Cockpit") },
+        { u"sc_merged_part"_qs,     QStringLiteral("Claude — Quantity +1"),       QStringLiteral("Sorting Cockpit") },
+        { u"sc_double_check"_qs,    QStringLiteral("Claude — Double-Check Bell"), QStringLiteral("Sorting Cockpit") },
+        { u"sc_not_recognized"_qs,  QStringLiteral("Claude — Not Recognized"),    QStringLiteral("Sorting Cockpit") },
+        { u"sc_new_drawer"_qs,      QStringLiteral("Claude — New Drawer"),        QStringLiteral("Sorting Cockpit") },
+        { u"sc_drawer_switched"_qs, QStringLiteral("Claude — Drawer Switch"),     QStringLiteral("Sorting Cockpit") },
+        { u"sc_row_deleted"_qs,     QStringLiteral("Claude — Row Deleted"),       QStringLiteral("Sorting Cockpit") },
+        { u"sc_row_undone"_qs,      QStringLiteral("Claude — Row Restored"),      QStringLiteral("Sorting Cockpit") },
+        { u"sc_rare_color"_qs,      QStringLiteral("Claude — Rare Color"),        QStringLiteral("Sorting Cockpit") },
+        { u"confirmation_chime"_qs, QStringLiteral("Confirmation Chime"),         QStringLiteral("Confirm") },
         { u"rising_confirm"_qs,     QStringLiteral("Rising Confirm"),     QStringLiteral("Confirm") },
         { u"soft_confirm"_qs,       QStringLiteral("Soft Confirm"),       QStringLiteral("Confirm") },
         { u"glass_ping"_qs,         QStringLiteral("Soft Glass Ping"),    QStringLiteral("Confirm") },
@@ -157,15 +166,15 @@ const QVector<SoundInfo> &library()
 const QVector<ActionInfo> &actions()
 {
     static const QVector<ActionInfo> a = {
-        { View::FeedbackTone::NewPart,                u"NewPart"_qs,                QStringLiteral("New part added"),    QStringLiteral("A scan or Quick-Add adds a new lot"),      u"confirmation_chime"_qs },
-        { View::FeedbackTone::MergedPart,             u"MergedPart"_qs,             QStringLiteral("Quantity increased"), QStringLiteral("An added part merges into an existing lot"), u"rising_confirm"_qs },
-        { View::FeedbackTone::VariantOrLowConfidence, u"VariantOrLowConfidence"_qs, QStringLiteral("Needs double-check"), QStringLiteral("Look-alike or low-confidence scan match"),  u"question_chime"_qs },
-        { View::FeedbackTone::NotRecognized,          u"NotRecognized"_qs,          QStringLiteral("Not recognized"),     QStringLiteral("A scan or entry found no match"),           u"soft_error"_qs },
-        { View::FeedbackTone::NewDrawer,              u"NewDrawer"_qs,              QStringLiteral("New drawer"),         QStringLiteral("A new drawer becomes the active drawer"),   u"open_drawer"_qs },
-        { View::FeedbackTone::DrawerSwitched,         u"DrawerSwitched"_qs,         QStringLiteral("Drawer switched"),    QStringLiteral("The active drawer changes"),                u"switch_snap"_qs },
-        { View::FeedbackTone::RowDeleted,             u"RowDeleted"_qs,             QStringLiteral("Row deleted"),        QStringLiteral("A lot is deleted"),                         u"soft_drop"_qs },
-        { View::FeedbackTone::RowUndone,              u"RowUndone"_qs,              QStringLiteral("Row restored"),       QStringLiteral("A deleted lot is undone or restored"),      u"undo_back"_qs },
-        { View::FeedbackTone::RareColor,              u"RareColor"_qs,              QStringLiteral("Rare color"),         QStringLiteral("A scan adds a part in a rare color"),       u"level_fanfare"_qs },
+        { View::FeedbackTone::NewPart,                u"NewPart"_qs,                QStringLiteral("New part added"),    QStringLiteral("A scan or Quick-Add adds a new lot"),      u"sc_new_part"_qs },
+        { View::FeedbackTone::MergedPart,             u"MergedPart"_qs,             QStringLiteral("Quantity increased"), QStringLiteral("An added part merges into an existing lot"), u"sc_merged_part"_qs },
+        { View::FeedbackTone::VariantOrLowConfidence, u"VariantOrLowConfidence"_qs, QStringLiteral("Needs double-check"), QStringLiteral("Look-alike or low-confidence scan match"),  u"sc_double_check"_qs },
+        { View::FeedbackTone::NotRecognized,          u"NotRecognized"_qs,          QStringLiteral("Not recognized"),     QStringLiteral("A scan or entry found no match"),           u"sc_not_recognized"_qs },
+        { View::FeedbackTone::NewDrawer,              u"NewDrawer"_qs,              QStringLiteral("New drawer"),         QStringLiteral("A new drawer becomes the active drawer"),   u"sc_new_drawer"_qs },
+        { View::FeedbackTone::DrawerSwitched,         u"DrawerSwitched"_qs,         QStringLiteral("Drawer switched"),    QStringLiteral("The active drawer changes"),                u"sc_drawer_switched"_qs },
+        { View::FeedbackTone::RowDeleted,             u"RowDeleted"_qs,             QStringLiteral("Row deleted"),        QStringLiteral("A lot is deleted"),                         u"sc_row_deleted"_qs },
+        { View::FeedbackTone::RowUndone,              u"RowUndone"_qs,              QStringLiteral("Row restored"),       QStringLiteral("A deleted lot is undone or restored"),      u"sc_row_undone"_qs },
+        { View::FeedbackTone::RareColor,              u"RareColor"_qs,              QStringLiteral("Rare color"),         QStringLiteral("A scan adds a part in a rare color"),       u"sc_rare_color"_qs },
     };
     return a;
 }
@@ -302,7 +311,7 @@ QString defaultSoundFor(View::FeedbackTone tone)
         if (a.tone == tone)
             return a.defaultSound;
     }
-    return u"confirmation_chime"_qs;
+    return u"sc_new_part"_qs;
 }
 
 QString soundFor(View::FeedbackTone tone)
@@ -320,7 +329,7 @@ QString soundFor(View::FeedbackTone tone)
             return a.defaultSound;
         }
     }
-    return u"confirmation_chime"_qs;
+    return u"sc_new_part"_qs;
 }
 
 void setSoundFor(View::FeedbackTone tone, const QString &choice)

@@ -1136,7 +1136,7 @@ QString View::suggestNextDrawer(const QString &previous)
 }
 
 BrickLink::Lot *View::addComesInItem(const BrickLink::Item *item, const BrickLink::Color *color,
-                                    BrickLink::Condition condition)
+                                    BrickLink::Condition condition, const QString &targetDrawer)
 {
     if (!item || !m_model)
         return nullptr;
@@ -1159,6 +1159,8 @@ BrickLink::Lot *View::addComesInItem(const BrickLink::Item *item, const BrickLin
     lot->setCondition(condition);
     if (item->itemType() && item->itemType()->hasSubConditions())
         lot->setSubCondition(BrickLink::SubCondition::Complete);
+    if (!targetDrawer.isEmpty())
+        lot->setRemarks(targetDrawer);
     if (!addLotWithDrawer(lot, true))
         return nullptr; // lot deleted by the empty-drawer guard
     return lastAddedLot();

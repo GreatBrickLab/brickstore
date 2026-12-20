@@ -69,6 +69,14 @@
 #if defined(BS_HAS_PHONE_CAMERA)
 #include "scanner/phonecamera.h"
 #endif
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QMouseEvent>
+#include <QStyle>
+
+#include "catalogsidebarwidget.h"
 #include "sortingcockpit.h"
 #include "sortingsoundsdialog.h"
 #include "view.h"
@@ -374,6 +382,11 @@ DrawerRailWidget::DrawerRailWidget(QWidget *parent)
     listHeader->setObjectName(u"CockpitSectionCaption"_qs);
     root->addWidget(listHeader, 0);
 
+    auto *dropHint = new QLabel(tr("Click to filter · Drop a part onto a drawer"), this);
+    dropHint->setObjectName(u"CockpitMutedText"_qs);
+    dropHint->setWordWrap(true);
+    root->addWidget(dropHint, 0);
+
     m_listScroll = new QScrollArea(this);
     m_listScroll->setObjectName(u"CockpitRailScroll"_qs);
     m_listScroll->setWidgetResizable(true);
@@ -476,6 +489,12 @@ void DrawerRailWidget::applyTheme()
             border: 1px solid %7;
             font-weight: 700;
         }
+        QPushButton[cockpitRow="true"][dropHover="true"] {
+            background: %9;
+            border: 2px solid %8;
+            color: %12;
+            font-weight: 700;
+        }
     )").arg(p.surfaceBg, p.cardBg, p.cardHoverBg, p.border, p.textPrimary, p.textMuted,
             p.navy, p.gold, p.activePillBg, p.navyHover, p.activeRowBg, p.activePillFg));
 
@@ -542,6 +561,7 @@ void DrawerRailWidget::refresh()
     m_activeDrawerCount->setText(tr("%1 pcs").arg(activePieces));
     m_newDrawerBtn->setEnabled(m_view != nullptr);
 
+    m_drawerButtons.clear();
     clearLayout(m_listLayout);
 
     {
@@ -596,8 +616,15 @@ void DrawerRailWidget::refresh()
         const QString key = ds.key;
         const bool isNamed = (key != u"__EMPTY__"_qs);
         rowBtn->setToolTip(isNamed
-            ? tr("Click to filter to %1 (also sets %1 as Active Drawer)").arg(ds.label)
+            ? tr("Click to filter to %1 (also sets %1 as Active Drawer)\nDrop any part here to add it directly to %1").arg(ds.label)
             : tr("Click to filter to items without a drawer"));
+        if (isNamed) {
+            rowBtn->setAcceptDrops(true);
+            rowBtn->setProperty("drawerKey", key);
+            rowBtn->setProperty("normalText", rowBtn->text());
+            rowBtn->installEventFilter(this);
+            m_drawerButtons.insert(key, rowBtn);
+        }
         connect(rowBtn, &QPushButton::clicked, this, [this, key, isNamed]() {
             if (!m_view)
                 return;
@@ -609,6 +636,65 @@ void DrawerRailWidget::refresh()
     }
 
     m_listLayout->addStretch(1);
+}
+
+QPushButton *DrawerRailWidget::drawerRowButton(const QString &drawerKey) const
+{
+    return m_drawerButtons.value(drawerKey, nullptr);
+}
+
+bool DrawerRailWidget::eventFilter(QObject *watched, QEvent *event)
+{
+    auto *btn = qobject_cast<QPushButton *>(watched);
+    if (!btn || !btn->property("drawerKey").isValid())
+        return QFrame::eventFilter(watched, event);
+
+    const QString key = btn->property("drawerKey").toString();
+    auto setDropHover = [](QPushButton *b, bool on, const QString &k) {
+        if (b->property("dropHover").toBool() == on)
+            return;
+        b->setProperty("dropHover", on);
+        if (on)
+            b->setText(tr("⬇ Drop into %1").arg(k));
+        else
+            b->setText(b->property("normalText").toString());
+        b->style()->unpolish(b);
+        b->style()->polish(b);
+        b->update();
+    };
+
+    switch (event->type()) {
+    case QEvent::DragEnter:
+    case QEvent::DragMove: {
+        auto *de = static_cast<QDragMoveEvent *>(event);
+        if (CockpitItemDrag::hasPayload(de->mimeData())) {
+            de->setDropAction(Qt::CopyAction);
+            de->accept();
+            setDropHover(btn, true, key);
+            return true;
+        }
+        break;
+    }
+    case QEvent::DragLeave:
+        setDropHover(btn, false, key);
+        return true;
+    case QEvent::Drop: {
+        auto *de = static_cast<QDropEvent *>(event);
+        setDropHover(btn, false, key);
+        const auto payload = CockpitItemDrag::decode(de->mimeData());
+        if (payload.isValid()) {
+            de->setDropAction(Qt::CopyAction);
+            de->accept();
+            emit partDroppedOnDrawer(payload.item, payload.color, key);
+            return true;
+        }
+        de->ignore();
+        return true;
+    }
+    default:
+        break;
+    }
+    return QFrame::eventFilter(watched, event);
 }
 
 // ============================================================================
@@ -631,7 +717,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     hLayout->setContentsMargins(8, 5, 8, 5);
     hLayout->setSpacing(5);
 
-    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.5.7"), m_headerBar);
+    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.5.8"), m_headerBar);
     m_brandBadge->setObjectName(u"CockpitBrandBadge"_qs);
 
     m_docTitleEdit = new QLineEdit(tr("Untitled"), m_headerBar);
@@ -2106,6 +2192,11 @@ QWidget *CockpitInspectorWidget::buildScanPage()
     m_candidatesHeading->setObjectName(u"CockpitSectionCaption"_qs);
     varLayout->addWidget(m_candidatesHeading);
 
+    auto *varHint = new QLabel(tr("Click to preview 3D · Double-click to swap · ⋮⋮ Drag to add"), varPage);
+    varHint->setObjectName(u"CockpitMutedSmall"_qs);
+    varHint->setWordWrap(true);
+    varLayout->addWidget(varHint);
+
     auto *candCard = new QFrame(varPage);
     candCard->setObjectName(u"CockpitCard"_qs);
     auto *cl = new QVBoxLayout(candCard);
@@ -2124,121 +2215,20 @@ QWidget *CockpitInspectorWidget::buildScanPage()
 
 QWidget *CockpitInspectorWidget::buildCatalogPage()
 {
-    auto *page = new QWidget(nullptr);
-    page->setObjectName(u"CockpitInspectorPage"_qs);
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(12, 12, 12, 12);
-    layout->setSpacing(8);
-
-    auto *heading = new QLabel(tr("BUILT-IN VISUAL CATALOG"), page);
-    heading->setObjectName(u"CockpitSectionCaption"_qs);
-    layout->addWidget(heading);
-
-    m_catSearchEdit = new QLineEdit(page);
-    m_catSearchEdit->setObjectName(u"CockpitCatalogSearch"_qs);
-    m_catSearchEdit->setPlaceholderText(tr("Search Item ID or description (e.g. 3001, slope)..."));
-    m_catSearchEdit->setClearButtonEnabled(true);
-
-    m_catSearchTimer = new QTimer(this);
-    m_catSearchTimer->setSingleShot(true);
-    m_catSearchTimer->setInterval(80);
-    connect(m_catSearchEdit, &QLineEdit::textChanged, this, [this]() { m_catSearchTimer->start(); });
-    connect(m_catSearchTimer, &QTimer::timeout, this, &CockpitInspectorWidget::updateCatalogResults);
-    layout->addWidget(m_catSearchEdit);
-
-    auto *filterRow = new QHBoxLayout();
-    filterRow->setSpacing(6);
-
-    m_catTypeCombo = new QComboBox(page);
-    m_catTypeCombo->addItem(tr("All Types"), QVariant(0));
-    if (BrickLink::core()) {
-        for (const auto &it : BrickLink::core()->itemTypes())
-            m_catTypeCombo->addItem(it.name(), QVariant(int(it.id())));
-    }
-    // Default to Part ('P') if available
-    if (const int partIdx = m_catTypeCombo->findData(int('P')); partIdx >= 0)
-        m_catTypeCombo->setCurrentIndex(partIdx);
-
-    m_catCategoryCombo = new QComboBox(page);
-    m_catCategoryCombo->addItem(tr("All Categories"), QVariant(0u));
-    if (BrickLink::core()) {
-        QVector<const BrickLink::Category *> cats;
-        for (const auto &cat : BrickLink::core()->categories())
-            cats.append(&cat);
-        std::sort(cats.begin(), cats.end(), [](const BrickLink::Category *a, const BrickLink::Category *b) {
-            return a->name().compare(b->name(), Qt::CaseInsensitive) < 0;
-        });
-        for (const auto *cat : cats)
-            m_catCategoryCombo->addItem(cat->name(), QVariant(cat->id()));
-    }
-
-    connect(m_catTypeCombo, &QComboBox::currentIndexChanged, this, &CockpitInspectorWidget::updateCatalogResults);
-    connect(m_catCategoryCombo, &QComboBox::currentIndexChanged, this, &CockpitInspectorWidget::updateCatalogResults);
-
-    filterRow->addWidget(m_catTypeCombo, 1);
-    filterRow->addWidget(m_catCategoryCombo, 1);
-    layout->addLayout(filterRow);
-
-    m_catResultList = new QListWidget(page);
-    m_catResultList->setObjectName(u"CockpitCatalogList"_qs);
-    m_catResultList->setIconSize(QSize(44, 34));
-    m_catResultList->setUniformItemSizes(false);
-    m_catResultList->setWordWrap(true);
-    m_catResultList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    connect(m_catResultList, &QListWidget::currentRowChanged, this, &CockpitInspectorWidget::onCatalogSelectionChanged);
-    connect(m_catResultList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *) {
-        addSelectedCatalogItem();
-    });
-    layout->addWidget(m_catResultList, 1);
-
-    // Compact Add Card
-    auto *addCard = new QFrame(page);
-    addCard->setObjectName(u"CockpitCard"_qs);
-    auto *al = new QVBoxLayout(addCard);
-    al->setContentsMargins(10, 8, 10, 8);
-    al->setSpacing(6);
-
-    m_catColorCombo = new QComboBox(addCard);
-    m_catColorCombo->setMaxVisibleItems(18);
-    al->addWidget(m_catColorCombo);
-
-    auto *qcRow = new QHBoxLayout();
-    qcRow->setSpacing(6);
-    m_catCondCombo = new QComboBox(addCard);
-    m_catCondCombo->addItem(tr("Used"), int(BrickLink::Condition::Used));
-    m_catCondCombo->addItem(tr("New"), int(BrickLink::Condition::New));
-
-    m_catQtySpin = new QSpinBox(addCard);
-    m_catQtySpin->setRange(1, 99999);
-    m_catQtySpin->setValue(1);
-    m_catQtySpin->setPrefix(tr("Qty: "));
-
-    qcRow->addWidget(m_catCondCombo, 1);
-    qcRow->addWidget(m_catQtySpin, 1);
-    al->addLayout(qcRow);
-
-    m_catAddBtn = new QPushButton(tr("+ Add to Active Drawer"), addCard);
-    m_catAddBtn->setObjectName(u"CockpitPrimaryBtn"_qs);
-    m_catAddBtn->setCursor(Qt::PointingHandCursor);
-    m_catAddBtn->setEnabled(false);
-    connect(m_catAddBtn, &QPushButton::clicked, this, [this]() { addSelectedCatalogItem(); });
-    al->addWidget(m_catAddBtn);
-
-    m_catStatusLabel = new QLabel(addCard);
-    m_catStatusLabel->setObjectName(u"CockpitMutedSmall"_qs);
-    m_catStatusLabel->setVisible(false);
-    al->addWidget(m_catStatusLabel);
-
-    layout->addWidget(addCard, 0);
-
-    m_openClassicCatalogBtn = new QPushButton(tr("Classic Add Dialog ↗"), page);
-    m_openClassicCatalogBtn->setObjectName(u"CockpitLinkBtn"_qs);
-    m_openClassicCatalogBtn->setCursor(Qt::PointingHandCursor);
-    connect(m_openClassicCatalogBtn, &QPushButton::clicked, this, &CockpitInspectorWidget::openClassicCatalogRequested);
-    layout->addWidget(m_openClassicCatalogBtn, 0, Qt::AlignRight);
-
-    updateCatalogResults();
-    return page;
+    m_catalogSidebar = new CatalogSidebarWidget(nullptr);
+    connect(m_catalogSidebar, &CatalogSidebarWidget::openClassicCatalogRequested,
+            this, &CockpitInspectorWidget::openClassicCatalogRequested);
+    connect(m_catalogSidebar, &CatalogSidebarWidget::itemQuickAddRequested,
+            this, [this](const BrickLink::Item *item, const BrickLink::Color *color) {
+                if (!item)
+                    return;
+                if (receivers(SIGNAL(catalogQuickAddRequested(const BrickLink::Item*,const BrickLink::Color*))) > 0) {
+                    emit catalogQuickAddRequested(item, color);
+                } else if (m_view) {
+                    m_view->addComesInItem(item, color, BrickLink::Condition::Used);
+                }
+            });
+    return m_catalogSidebar;
 }
 
 void CockpitInspectorWidget::changeEvent(QEvent *e)
@@ -2489,10 +2479,12 @@ void CockpitInspectorWidget::applyTheme()
             font-weight: 700;
         }
     )").arg(p.surfaceBg, p.cardBg, p.border, p.textPrimary, p.gold, p.goldSoftBg, p.successBg, p.successFg);
-    for (QWidget *panel : { m_scannerPanel, m_webcamPanel, m_viewer3DPanel, m_variantsPanel, m_analyticsPanel, m_catalogPanel }) {
+    for (QWidget *panel : { m_scannerPanel, m_webcamPanel, m_viewer3DPanel, m_variantsPanel, m_analyticsPanel }) {
         if (panel)
             panel->setStyleSheet(sheet);
     }
+    if (m_catalogSidebar)
+        m_catalogSidebar->applyTheme();
 
     m_applyingTheme = false;
 }
@@ -2826,12 +2818,35 @@ void CockpitInspectorWidget::swapStickyToItem(const BrickLink::Item *alt)
 
 bool CockpitInspectorWidget::eventFilter(QObject *watched, QEvent *event)
 {
-    if (event->type() == QEvent::MouseButtonDblClick) {
-        auto *tile = qobject_cast<QToolButton *>(watched);
-        if (tile && m_variantTiles.contains(tile)) {
+    auto *tile = qobject_cast<QToolButton *>(watched);
+    if (tile && m_variantTiles.contains(tile)) {
+        if (event->type() == QEvent::MouseButtonDblClick) {
+            m_variantDragTile = nullptr;
             const BrickLink::Item *alt = m_variantTiles.value(tile);
             QTimer::singleShot(0, this, [this, alt]() { swapStickyToItem(alt); });
             return true;
+        }
+        if (event->type() == QEvent::MouseButtonPress) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            if (me->button() == Qt::LeftButton) {
+                m_variantDragTile = tile;
+                m_variantDragStartPos = me->pos();
+            }
+        } else if (event->type() == QEvent::MouseMove && m_variantDragTile == tile) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            if ((me->buttons() & Qt::LeftButton)
+                && (me->pos() - m_variantDragStartPos).manhattanLength() >= QApplication::startDragDistance()) {
+                m_variantDragTile = nullptr;
+                const BrickLink::Item *alt = m_variantTiles.value(tile);
+                const BrickLink::Color *col = (m_stickyLot && m_stickyLot->color())
+                    ? m_stickyLot->color()
+                    : (alt ? alt->defaultColor() : nullptr);
+                if (alt)
+                    CockpitItemDrag::startDrag(tile, alt, col);
+                return true;
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease) {
+            m_variantDragTile = nullptr;
         }
     }
     return QFrame::eventFilter(watched, event);
@@ -2947,7 +2962,7 @@ void CockpitInspectorWidget::refreshScanTab()
             tile->setText(QString::fromLatin1(alt->id()));
             tile->setToolTip(QString::fromLatin1(alt->id()) + u"  "_qs + alt->name());
             tile->setAccessibleName(tr("Swap to %1").arg(QString::fromLatin1(alt->id())));
-            tile->setCursor(Qt::PointingHandCursor);
+            tile->setCursor(Qt::OpenHandCursor);
             const bool current = (alt == item);
             tile->setStyleSheet(QStringLiteral(
                 "QToolButton { background: %1; border: %2px solid %3; border-radius: 6px; font-size: 9px; color: %4; padding: 1px; }"
@@ -2960,7 +2975,7 @@ void CockpitInspectorWidget::refreshScanTab()
             tile->setProperty("altVariant", true);
             tile->setAccessibleName(tr("Preview %1 in 3D").arg(QString::fromLatin1(alt->id())));
             tile->setToolTip(QString::fromLatin1(alt->id()) + u"  "_qs + alt->name()
-                             + u"\n"_qs + tr("Click to preview in 3D, double-click to swap"));
+                             + u"\n"_qs + tr("Click to preview 3D · Double-click to swap · ⋮⋮ Drag to add"));
             if (m_previewVariant && (alt == m_previewVariant) && !current) {
                 tile->setStyleSheet(tile->styleSheet()
                     + QStringLiteral("QToolButton { border: 2px dashed #58a6ff; }"));
@@ -3561,23 +3576,19 @@ void CockpitInspectorWidget::captureWebcamFrame(bool multiPartMode)
 
 void CockpitInspectorWidget::refreshCatalogTab()
 {
-    if (m_catResults.isEmpty())
-        updateCatalogResults();
-    if (m_catAddBtn)
-        m_catAddBtn->setEnabled(m_view != nullptr && m_catSelectedItem != nullptr);
+    if (m_catalogSidebar && m_catalogSidebar->resultCount() == 0)
+        m_catalogSidebar->refreshResults();
 }
 
 void CockpitInspectorWidget::setCatalogSearch(const QString &query)
 {
-    if (!m_catSearchEdit)
-        return;
-    m_catSearchEdit->setText(query);
-    updateCatalogResults();
+    if (m_catalogSidebar)
+        m_catalogSidebar->setSearchQuery(query);
 }
 
 int CockpitInspectorWidget::catalogResultCount() const
 {
-    return m_catResultList ? m_catResultList->count() : 0;
+    return m_catalogSidebar ? m_catalogSidebar->resultCount() : 0;
 }
 
 void CockpitInspectorWidget::updateCatalogResults()
@@ -3680,28 +3691,9 @@ void CockpitInspectorWidget::onCatalogSelectionChanged()
 
 bool CockpitInspectorWidget::addSelectedCatalogItem()
 {
-    if (!m_view || !m_view->model() || !m_catSelectedItem)
+    if (!m_catalogSidebar || !m_view || !m_view->model())
         return false;
-
-    const uint colorId = m_catColorCombo ? m_catColorCombo->currentData().toUInt() : 0u;
-    const auto *col = BrickLink::core()->color(colorId);
-    auto *lot = new BrickLink::Lot(m_catSelectedItem, col);
-    lot->setQuantity(m_catQtySpin ? m_catQtySpin->value() : 1);
-    lot->setCondition(m_catCondCombo
-        ? static_cast<BrickLink::Condition>(m_catCondCombo->currentData().toInt())
-        : BrickLink::Condition::Used);
-    if (lot->itemType() && lot->itemType()->hasSubConditions())
-        lot->setSubCondition(BrickLink::SubCondition::Complete);
-
-    const bool ok = m_view->addLotWithDrawer(lot, true);
-    if (ok && m_catStatusLabel) {
-        const QString dr = m_view->activeDrawer();
-        m_catStatusLabel->setText(dr.isEmpty()
-            ? tr("✓ Added %1× %2").arg(m_catQtySpin->value()).arg(QString::fromLatin1(m_catSelectedItem->id()))
-            : tr("✓ Added %1× %2 to %3").arg(m_catQtySpin->value()).arg(QString::fromLatin1(m_catSelectedItem->id()), dr));
-        m_catStatusLabel->setVisible(true);
-    }
-    return ok;
+    return m_catalogSidebar->triggerQuickAddSelected();
 }
 
 #if defined(BS_HAS_QT_MULTIMEDIA)

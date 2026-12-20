@@ -70,7 +70,8 @@ public:
     bool addLotWithDrawer(BrickLink::Lot *lot, bool merge);
     // Adds an item picked from the Comes In panel (drag & drop or Add to Active Drawer) into the active drawer.
     BrickLink::Lot *addComesInItem(const BrickLink::Item *item, const BrickLink::Color *color,
-                                  BrickLink::Condition condition);
+                                  BrickLink::Condition condition,
+                                  const QString &targetDrawer = QString());
     BrickLink::Lot *lastAddedLot() const { return m_lastAddedLot; }
 
     // Cockpit "Empty Drawer" guardrail: asks once per document before adding with no drawer.
