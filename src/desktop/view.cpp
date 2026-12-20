@@ -5762,13 +5762,59 @@ void CockpitColorPickerWidget::refreshSmartSections()
         }
     }
     auto pairs = (showEra && item) ? View::lookAlikePairsForItem(item) : QVector<View::LookAlikePair>();
-    if (d->lot && d->lot->color()) {
-        const auto *cur = d->lot->color();
-        std::stable_sort(pairs.begin(), pairs.end(), [cur](const View::LookAlikePair &a, const View::LookAlikePair &b) {
-            const bool am = (a.older == cur) || (a.newer == cur);
-            const bool bm = (b.older == cur) || (b.newer == cur);
-            return am && !bm;
-        });
+    // Smart filter: only the pair(s) for the lot's current color, or the #1 photo-matched color
+    // when this lot has a camera photo. Otherwise hide the section entirely.
+    {
+        QVector<const BrickLink::Color *> focus;
+        if (d->lot && d->lot->color())
+            focus.append(d->lot->color());
+        if (d->lot && d->view) {
+            const QImage photo = d->view->photoPatchForLot(d->lot);
+            if (!photo.isNull() && item) {
+                const auto top = View::photoMatchTopColors(item, photo, 1);
+                if (!top.isEmpty() && !focus.contains(top.constFirst()))
+                    focus.append(top.constFirst());
+            }
+        }
+        QVector<View::LookAlikePair> matched;
+        for (const auto &pr : std::as_const(pairs)) {
+            for (const auto *f : std::as_const(focus)) {
+                if (f && (pr.older == f || pr.newer == f)) {
+                    matched.append(pr);
+                    break;
+                }
+            }
+        }
+        // Blue belongs to two pairs: keep only the one whose companion has the higher set count.
+        if (matched.size() > 1) {
+            int blueRows = 0;
+            for (const auto &pr : std::as_const(matched)) {
+                if ((pr.older && pr.older->id() == 7) || (pr.newer && pr.newer->id() == 7))
+                    ++blueRows;
+            }
+            if (blueRows > 1) {
+                const BrickLink::Color *blue = BrickLink::core()->color(7);
+                int best = -1;
+                for (int i = 0; i < matched.size(); ++i) {
+                    const auto &pr = matched.at(i);
+                    if (pr.older != blue && pr.newer != blue)
+                        continue;
+                    const int comp = (pr.older == blue) ? pr.newerSets : pr.olderSets;
+                    const int bestComp = best < 0 ? -1 : ((matched.at(best).older == blue) ? matched.at(best).newerSets : matched.at(best).olderSets);
+                    if (comp > bestComp)
+                        best = i;
+                }
+                QVector<View::LookAlikePair> trimmed;
+                for (int i = 0; i < matched.size(); ++i) {
+                    const auto &pr = matched.at(i);
+                    const bool isBlue = (pr.older == blue) || (pr.newer == blue);
+                    if (!isBlue || i == best)
+                        trimmed.append(pr);
+                }
+                matched = trimmed;
+            }
+        }
+        pairs = matched;
     }
     if (d->eraHost)
         d->eraHost->setVisible(!pairs.isEmpty());

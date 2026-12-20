@@ -4219,6 +4219,84 @@ private slots:
         mw->setSortingCockpitMode(false);
     }
 
+
+    void testV252LookAlikeEraCompareSmartFilter()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        mw->setSortingCockpitMode(true);
+        waitMs(200);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3003 = findPart("3003");
+        const auto *white = BrickLink::core()->color(1);
+        const auto *lg = BrickLink::core()->color(9);
+        const auto *dg = BrickLink::core()->color(10);
+        QVERIFY(p3003 && white && lg && dg);
+        auto *lot = new BrickLink::Lot(p3003, white);
+        lot->setRemarks(u"A1-05"_qs);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        view->setLatestRow(0);
+        mw->cockpitColorsDock()->setVisible(true);
+        waitMs(100);
+        auto *picker = mw->cockpitColorPickerWidget();
+        QVERIFY(picker);
+        picker->setTarget(view, lot);
+        picker->refreshSmartSections();
+        waitMs(80);
+
+        auto *era = picker->findChild<QWidget *>(u"CockpitEraCompareSection"_qs);
+        QVERIFY(era);
+        auto eraCards = [&]() {
+            QSet<QString> names;
+            for (auto *b : era->findChildren<QToolButton *>()) {
+                if (b->objectName().startsWith(u"CockpitEraCard_"_qs))
+                    names.insert(b->objectName());
+            }
+            return names;
+        };
+        const int allPairs = View::lookAlikePairsForItem(p3003).size();
+        QVERIFY2(allPairs >= 2, qPrintable(QString::number(allPairs)));
+
+        // White: no look-alike pair -> section hidden
+        QVERIFY(era->isHidden());
+
+        auto setColor = [&](const BrickLink::Color *c) {
+            BrickLink::Lot upd(*lot);
+            upd.setColor(c);
+            model->changeLot(lot, upd);
+            picker->setTarget(view, lot);
+            picker->refreshSmartSections();
+            waitMs(80);
+        };
+
+        setColor(lg);
+        QVERIFY(!era->isHidden());
+        auto cards = eraCards();
+        QCOMPARE(cards.size(), 2);
+        QVERIFY(cards.contains(u"CockpitEraCard_9"_qs));
+        QVERIFY(cards.contains(u"CockpitEraCard_86"_qs));
+
+        setColor(dg);
+        QVERIFY(!era->isHidden());
+        cards = eraCards();
+        QCOMPARE(cards.size(), 2);
+        QVERIFY(cards.contains(u"CockpitEraCard_10"_qs));
+        QVERIFY(cards.contains(u"CockpitEraCard_85"_qs));
+
+        setColor(white);
+        QVERIFY(era->isHidden());
+
+        mw->cockpitColorsDock()->setVisible(false);
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
     void cleanupTestCase()
     {
         if (m_doc) {
