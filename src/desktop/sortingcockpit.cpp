@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include <QApplication>
+#include <QClipboard>
 #include <QDateTime>
 #include <QMenu>
 #include <QBoxLayout>
@@ -547,8 +548,9 @@ void DrawerRailWidget::refresh()
         allBtn->setProperty("cockpitRow", true);
         allBtn->setProperty("selected", !filterActive);
         allBtn->setCursor(Qt::PointingHandCursor);
-        allBtn->setText(tr("All Drawers\n%1 lots · %2 pcs")
-                            .arg(analytics.totalLots)
+        auto lotLabel = [](int n) { return (n == 1) ? tr("1 lot") : tr("%1 lots").arg(n); };
+        allBtn->setText(tr("All Drawers\n%1 · %2 pcs")
+                            .arg(lotLabel(analytics.totalLots))
                             .arg(analytics.totalPieces));
         connect(allBtn, &QPushButton::clicked, this, [this]() {
             if (m_view)
@@ -557,7 +559,25 @@ void DrawerRailWidget::refresh()
         m_listLayout->addWidget(allBtn);
     }
 
-    for (const auto &ds : analytics.drawers) {
+    auto drawersList = analytics.drawers;
+    if (!activeDrawer.isEmpty()) {
+        bool foundActive = false;
+        for (const auto &ds : std::as_const(drawersList)) {
+            if (ds.key == activeDrawer) {
+                foundActive = true;
+                break;
+            }
+        }
+        if (!foundActive) {
+            decltype(analytics.drawers)::value_type emptyActive;
+            emptyActive.key = activeDrawer;
+            emptyActive.label = activeDrawer;
+            drawersList.append(emptyActive);
+        }
+    }
+
+    auto lotLabelRow = [](int n) { return (n == 1) ? tr("1 lot") : tr("%1 lots").arg(n); };
+    for (const auto &ds : std::as_const(drawersList)) {
         const bool isActive = !activeDrawer.isEmpty() && (ds.key == activeDrawer);
         const bool isSelected = filterActive && (currentFilter == ds.key);
 
@@ -568,9 +588,9 @@ void DrawerRailWidget::refresh()
         rowBtn->setCursor(Qt::PointingHandCursor);
 
         const QString titleLine = isActive ? tr("%1  ● Active").arg(ds.label) : ds.label;
-        rowBtn->setText(QStringLiteral("%1\n%2 lots · %3 pcs")
+        rowBtn->setText(QStringLiteral("%1\n%2 · %3 pcs")
                             .arg(titleLine)
-                            .arg(ds.lots)
+                            .arg(lotLabelRow(ds.lots))
                             .arg(ds.pieces));
         const QString key = ds.key;
         const bool isNamed = (key != u"__EMPTY__"_qs);
@@ -677,6 +697,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
 
     m_phoneQrBtn = new QToolButton(m_headerBar);
     m_phoneQrBtn->setObjectName(u"CockpitPhoneQrBtn"_qs);
+    m_phoneQrBtn->setMinimumWidth(116);
     m_phoneQrBtn->setCursor(Qt::PointingHandCursor);
     m_phoneQrBtn->setText(tr("Phone QR"));
     m_phoneQrBtn->setToolTip(tr("Show Phone Camera QR code or manage phone connection"));
@@ -950,11 +971,27 @@ void CockpitTopBar::showPhoneQrPopover()
     lay->addWidget(qrLbl, 0, Qt::AlignHCenter);
 
     const QString urlStr = m_quickAddBar ? m_quickAddBar->phoneSessionUrl() : QString();
-    auto *urlLbl = new QLabel(urlStr.isEmpty() ? tr("Starting local camera server...") : urlStr, pop);
-    urlLbl->setWordWrap(true);
-    urlLbl->setAlignment(Qt::AlignCenter);
-    urlLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    lay->addWidget(urlLbl);
+    auto *urlRow = new QHBoxLayout();
+    urlRow->setSpacing(6);
+    auto *urlEdit = new QLineEdit(urlStr.isEmpty() ? tr("Starting local camera server...") : urlStr, pop);
+    urlEdit->setObjectName(u"CockpitPhoneQrUrlEdit"_qs);
+    urlEdit->setReadOnly(true);
+    urlEdit->setCursorPosition(0);
+    urlEdit->setStyleSheet(u"QLineEdit { background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 4px 6px; font-size: 10px; }"_qs);
+    auto *copyBtn = new QPushButton(tr("Copy"), pop);
+    copyBtn->setObjectName(u"CockpitPhoneQrCopyBtn"_qs);
+    copyBtn->setEnabled(!urlStr.isEmpty());
+    connect(copyBtn, &QPushButton::clicked, pop, [copyBtn, urlStr]() {
+        if (!urlStr.isEmpty()) {
+            if (auto *cb = QApplication::clipboard())
+                cb->setText(urlStr);
+            copyBtn->setText(tr("Copied!"));
+            QTimer::singleShot(1400, copyBtn, [copyBtn]() { copyBtn->setText(tr("Copy")); });
+        }
+    });
+    urlRow->addWidget(urlEdit, 1);
+    urlRow->addWidget(copyBtn, 0);
+    lay->addLayout(urlRow);
 
     auto *btnRow = new QHBoxLayout();
     auto *discBtn = new QPushButton(tr("Disconnect"), pop);
@@ -997,8 +1034,9 @@ void CockpitTopBar::refreshSummary()
     }
 
     const auto stats = CockpitAnalytics::compute(m_model, m_view->activeDrawer());
-    m_summaryPill->setText(tr("%1 lots · %2 pcs · %3 oz")
-                               .arg(stats.totalLots)
+    const QString lotWord = (stats.totalLots == 1) ? tr("1 lot") : tr("%1 lots").arg(stats.totalLots);
+    m_summaryPill->setText(tr("%1 · %2 pcs · %3 oz")
+                               .arg(lotWord)
                                .arg(stats.totalPieces)
                                .arg(QString::number(stats.totalWeightOz(), 'f', 1)));
 }
@@ -1028,6 +1066,7 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
 
     m_drawerChip = new QLabel(tr("Drawer: Not Set"), this);
     m_drawerChip->setObjectName(u"CockpitStripDrawerPill"_qs);
+    m_drawerChip->setMinimumWidth(136);
 
     m_condBtn = makeBtn(tr("Used"), tr("Sticky condition for scanned & added parts (click to toggle Used / New)"), u"CockpitCondPill"_qs);
     m_condBtn->setCheckable(true);
@@ -2571,12 +2610,13 @@ void CockpitInspectorWidget::refreshAnalytics()
             auto *nameLbl = new QLabel(isActive ? tr("%1  ●").arg(ds.label) : ds.label, rowW);
             nameLbl->setObjectName(u"CockpitBodyBold"_qs);
 
+            const QString dsLotWord = (ds.lots == 1) ? tr("1 lot") : tr("%1 lots").arg(ds.lots);
             const QString metaStr = (ds.value > 0.0)
-                    ? tr("%1 pcs · %2 lots · %3")
+                    ? tr("%1 pcs · %2 · %3")
                           .arg(ds.pieces)
-                          .arg(ds.lots)
+                          .arg(dsLotWord)
                           .arg(formatCurrency(ds.value, ccode))
-                    : tr("%1 pcs · %2 lots").arg(ds.pieces).arg(ds.lots);
+                    : tr("%1 pcs · %2").arg(ds.pieces).arg(dsLotWord);
             auto *metaLbl = new QLabel(metaStr, rowW);
             metaLbl->setObjectName(u"CockpitMutedSmall"_qs);
 

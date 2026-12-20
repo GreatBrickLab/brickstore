@@ -3488,6 +3488,108 @@ private slots:
         model->undoStack()->clear();
     }
 
+    void testV24PolishSyncPluralizationQuickAddAndPhoneAction()
+    {
+        auto *mw = MainWindow::inst();
+        auto *view = mw->activeView();
+        auto *model = view->model();
+        auto *qab = mw->quickAddBar();
+        QVERIFY(mw && view && model && qab);
+
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        const auto *p3001 = findPart("3001");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(p3001 && red);
+
+        mw->setSortingCockpitMode(true);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        view->setActiveDrawer(u"b0001-1a"_qs);
+        view->setDrawerFilter(u"b0001-1a"_qs);
+        waitMs(50);
+
+        // 1. New empty active drawer appears in DrawerRail and stays synced with filter
+        mw->drawerRail()->refresh();
+        bool foundEmptyActive = false;
+        for (auto *btn : mw->drawerRail()->findChildren<QPushButton *>()) {
+            if (btn->property("cockpitRow").toBool() && btn->text().contains(u"b0001-1a"_qs)) {
+                foundEmptyActive = true;
+                QVERIFY(btn->property("activeDrawer").toBool());
+                QVERIFY(btn->property("selected").toBool());
+            }
+        }
+        QVERIFY(foundEmptyActive);
+
+        // 2. Quick-Add clears search text after adding + '1 lot' singularization
+        qab->searchEdit()->setText(u"3001"_qs);
+        waitMs(40);
+        QVERIFY(qab->addCurrentItem());
+        waitMs(50);
+        QCOMPARE(qab->searchEdit()->text(), QString());
+        mw->cockpitTopBar()->refreshSummary();
+        mw->drawerRail()->refresh();
+        auto *sumPill = mw->cockpitTopBar()->findChild<QLabel *>(u"CockpitSummaryPill"_qs);
+        QVERIFY(sumPill && sumPill->text().startsWith(u"1 lot ·"_qs));
+
+        // 3. Colors panel Known/All toggle syncs between popup and dockable Colors panel
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerShowAll"_qs, false);
+        mw->cockpitColorsDock()->setVisible(true);
+        waitMs(50);
+        auto *dockKnownBtn = mw->cockpitColorPickerWidget()->findChild<QToolButton *>(u"CockpitColorKnownAllBtn"_qs);
+        QVERIFY(dockKnownBtn != nullptr);
+        view->showQuickColorPopup(model->index(0, DocumentModel::Color));
+        waitMs(50);
+        auto *popup = view->findChild<QFrame *>(u"CockpitColorWheelPopup"_qs);
+        QVERIFY(popup != nullptr);
+        auto *popKnownBtn = popup->findChild<QToolButton *>(u"CockpitColorKnownAllBtn"_qs);
+        QVERIFY(popKnownBtn != nullptr);
+        QVERIFY(!popKnownBtn->isChecked());
+        QVERIFY(!dockKnownBtn->isChecked());
+        popKnownBtn->click();
+        waitMs(40);
+        QVERIFY(popKnownBtn->isChecked());
+        QVERIFY(dockKnownBtn->isChecked());
+        dockKnownBtn->click();
+        waitMs(40);
+        QVERIFY(!popKnownBtn->isChecked());
+        QVERIFY(!dockKnownBtn->isChecked());
+        popup->close();
+        mw->cockpitColorsDock()->setVisible(false);
+
+        // 4. PhoneCameraServer /api/action nextDrawer updates activeDrawer synchronously before returning JSON
+#if defined(BS_HAS_PHONE_CAMERA)
+        QVERIFY(qab->startPhoneCameraServer());
+        if (auto *srv = qab->phoneCameraServer()) {
+            srv->setActiveDrawer(u"b0001-1a"_qs);
+            QNetworkAccessManager nam;
+            QUrl url(qab->phoneSessionUrl());
+            url.setPath(url.path() + u"/api/action"_qs);
+            QNetworkRequest req(url);
+            req.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_qs);
+            auto *reply = nam.post(req, QByteArrayLiteral(R"({"action":"nextDrawer"})"));
+            QObject::connect(reply, &QNetworkReply::sslErrors, reply, [reply]() { reply->ignoreSslErrors(); });
+            QEventLoop loop;
+            QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+            QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+            loop.exec();
+            QVERIFY(reply->isFinished());
+            const auto doc = QJsonDocument::fromJson(reply->readAll()).object();
+            reply->deleteLater();
+            QVERIFY(doc.value(u"ok"_qs).toBool());
+            QCOMPARE(doc.value(u"activeDrawer"_qs).toString(), u"b0001-1b"_qs);
+        }
+        qab->stopPhoneCamera();
+#endif
+
+        view->clearDrawerFilter();
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
     void cleanupTestCase()
     {
         if (m_doc) {

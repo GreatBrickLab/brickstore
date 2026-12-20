@@ -2754,24 +2754,40 @@ struct CockpitColorPickerWidget::Impl {
             auto *it = new QListWidgetItem(QIcon(QPixmap::fromImage(col->sampleImage(16, 16))), label, listWidget);
             it->setData(Qt::UserRole, col->id());
             it->setData(Qt::UserRole + 1, cnt);
+            const bool isCur = (lot && lot->color() == col);
             if (col == suggested) {
                 it->setBackground(QColor(u"#2b2416"_qs));
                 it->setForeground(QColor(u"#EEAC28"_qs));
                 QFont bf = it->font();
                 bf.setBold(true);
                 it->setFont(bf);
+            } else if (isCur) {
+                it->setBackground(QColor(u"#0b5b75"_qs));
+                it->setForeground(QColor(u"#ffffff"_qs));
+                QFont bf = it->font();
+                bf.setBold(true);
+                it->setFont(bf);
             }
+            if (isCur)
+                listWidget->setCurrentItem(it);
         }
         // Always scroll to top so ★ Recommended / top-count colors are visible first!
         listWidget->scrollToTop();
     }
 };
 
+static QVector<QPointer<CockpitColorPickerWidget>> &liveColorPickers()
+{
+    static QVector<QPointer<CockpitColorPickerWidget>> s_pickers;
+    return s_pickers;
+}
+
 CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     : QWidget(parent)
     , d(std::make_unique<Impl>())
 {
     d->q = this;
+    liveColorPickers().append(this);
     setObjectName(u"CockpitColorPickerWidget"_qs);
     setStyleSheet(
         u"QWidget#CockpitColorPickerWidget { background: #1c2128; color: #e6edf3; } "
@@ -2804,9 +2820,27 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     connect(d->knownAllBtn, &QToolButton::toggled, this, [this](bool all) {
         d->showAll = all;
         d->knownAllBtn->setText(all ? tr("All") : tr("Known"));
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerShowAll"_qs, all);
         d->rebuildQuickStrip();
         d->rebuildWheelAndGroups();
         d->rebuildList();
+        auto &pickers = liveColorPickers();
+        pickers.removeIf([](const QPointer<CockpitColorPickerWidget> &p) { return p.isNull(); });
+        for (const auto &other : std::as_const(pickers)) {
+            if (other && other != this && other->d && other->d->showAll != all) {
+                if (!all && other->d->knownWithSets.isEmpty())
+                    continue;
+                other->d->showAll = all;
+                if (other->d->knownAllBtn) {
+                    const QSignalBlocker b(other->d->knownAllBtn);
+                    other->d->knownAllBtn->setChecked(all);
+                    other->d->knownAllBtn->setText(all ? tr("All") : tr("Known"));
+                }
+                other->d->rebuildQuickStrip();
+                other->d->rebuildWheelAndGroups();
+                other->d->rebuildList();
+            }
+        }
     });
     topBar->addWidget(d->knownAllBtn);
     topBar->addStretch(1);
@@ -3005,8 +3039,9 @@ void CockpitColorPickerWidget::setTarget(View *view, BrickLink::Lot *lot)
         }
     }
 
-    // Strict Known vs All: if the part has 0 colors with setCount > 0, auto-switch to All so never empty
-    d->showAll = d->knownWithSets.isEmpty();
+    // Strict Known vs All: honor synced preference, but if the part has 0 colors with setCount > 0, auto-switch to All so never empty
+    const bool prefShowAll = Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerShowAll"_qs, false).toBool();
+    d->showAll = d->knownWithSets.isEmpty() || prefShowAll;
     d->knownAllBtn->blockSignals(true);
     d->knownAllBtn->setChecked(d->showAll);
     d->knownAllBtn->setText(d->showAll ? tr("All") : tr("Known"));
@@ -3927,7 +3962,7 @@ void View::rebuildGroups()
             rowLayout->addWidget(badge);
         }
 
-        auto *counts = new QLabel(tr("%1 lots · %2 pcs").arg(st.lotCount).arg(st.pieceCount), rowFrame);
+        auto *counts = new QLabel(tr("%1 · %2 pcs").arg(st.lotCount == 1 ? tr("1 lot") : tr("%1 lots").arg(st.lotCount)).arg(st.pieceCount), rowFrame);
         rowLayout->addWidget(counts);
         rowLayout->addStretch(1);
 
@@ -4671,7 +4706,7 @@ void View::repositionMinifigBreakdownPanel()
     const QPoint topLeftInView = m_table->viewport()->mapTo(this, cellVp.bottomLeft());
     const int panelW = std::clamp(width() - 36, 360, 560);
     const int partCount = std::max(1, m_minifigBreakdownPanel->property("partCount").toInt());
-    const int idealH = 44 + partCount * 54 + 14;
+    const int idealH = 44 + partCount * 62 + 16;
     const int maxH = std::min(380, std::max(180, height() - 40));
     const int panelH = std::clamp(idealH, 110, maxH);
     int x = std::clamp(topLeftInView.x(), 12, std::max(12, width() - panelW - 12));
@@ -4818,7 +4853,8 @@ void View::toggleMinifigBreakdown(BrickLink::Lot *lot)
         idLbl->setObjectName(u"CockpitMinifigPartId"_qs);
         auto *nameLbl = new QLabel(cItem->name(), rowFrame);
         nameLbl->setObjectName(u"CockpitMinifigPartName"_qs);
-        nameLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        nameLbl->setWordWrap(true);
+        nameLbl->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         topLine->addWidget(idLbl, 0);
         topLine->addWidget(nameLbl, 1);
 

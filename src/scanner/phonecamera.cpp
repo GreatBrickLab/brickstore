@@ -433,21 +433,21 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
 #banner.variant{border-color:#EEAC28;background:#2b2416;color:#fde68a}
 #banner.nomatch{border-color:#ef4444;background:#2a1416;color:#fca5a5}
 #banner.drawer{border-color:#38bdf8;background:#0e2533;color:#bae6fd}
-.stage{flex:1;position:relative;overflow:hidden;background:#000;margin:6px 10px;border-radius:12px;touch-action:none}
-#video{width:100%;height:100%;object-fit:cover}
+.stage{flex:1;min-height:0;position:relative;overflow:hidden;background:#000;margin:6px 10px;border-radius:12px;touch-action:none}
+#video{width:100%;height:100%;object-fit:cover;transform-origin:center center;transition:transform .08s ease-out}
 #flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .12s}
 #flash.on{opacity:.55}
-.zoombar{display:flex;align-items:center;gap:6px;padding:4px 10px;background:#161b22}
-.zbtn{background:#21262d;color:#c9d1d9;border:1px solid #373e47;border-radius:6px;padding:4px 9px;font-size:12px;font-weight:700}
+.zoombar{display:flex;align-items:center;gap:6px;padding:6px 10px;background:#161b22}
+.zbtn{background:#21262d;color:#c9d1d9;border:1px solid #373e47;border-radius:8px;min-height:40px;padding:6px 11px;font-size:13px;font-weight:700}
 .zbtn.active{background:#0b5b75;color:#fff;border-color:#38bdf8}
-#zslider{flex:1;accent-color:#EEAC28}
-.actions{display:flex;gap:6px;padding:6px 10px;background:#161b22;border-top:1px solid #30363d}
-.abtn{flex:1;background:#21262d;color:#e6edf3;border:1px solid #373e47;border-radius:8px;padding:8px 6px;font-size:12px;font-weight:700}
+#zslider{flex:1;min-height:40px;accent-color:#EEAC28}
+.actions{display:flex;gap:8px;padding:6px 10px;background:#161b22;border-top:1px solid #30363d}
+.abtn{flex:1;min-height:44px;background:#21262d;color:#e6edf3;border:1px solid #373e47;border-radius:10px;padding:10px 6px;font-size:13px;font-weight:700}
 .abtn.on{background:#0b5b75;border-color:#38bdf8;color:#fff}
-.controls{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px calc(12px + env(safe-area-inset-bottom));background:#161b22}
-#shutter{width:72px;height:72px;border-radius:50%;border:4px solid #fff;background:#EEAC28;box-shadow:0 0 0 3px #161b22,0 4px 16px rgba(0,0,0,.5)}
+.controls{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 16px calc(10px + env(safe-area-inset-bottom));background:#161b22}
+#shutter{width:68px;height:68px;border-radius:50%;border:4px solid #fff;background:#EEAC28;box-shadow:0 0 0 3px #161b22,0 4px 16px rgba(0,0,0,.5)}
 #shutter:active{transform:scale(.93)}
-.sidebtn{background:#21262d;color:#e6edf3;border:1px solid #373e47;border-radius:10px;padding:10px 12px;font-size:12px;font-weight:700;min-width:86px;text-align:center}
+.sidebtn{min-height:44px;background:#21262d;color:#e6edf3;border:1px solid #373e47;border-radius:10px;padding:10px 14px;font-size:13px;font-weight:700;min-width:94px;text-align:center}
 #fallback{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;text-align:center;background:#0d1117}
 #fallback[hidden]{display:none}
 #drawerModal{position:fixed;inset:0;background:rgba(0,0,0,.68);display:flex;align-items:center;justify-content:center;padding:18px;z-index:20}
@@ -517,7 +517,7 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
       drawerPill = document.getElementById("drawerPill"), pendingPill = document.getElementById("pendingPill"),
       banner = document.getElementById("banner"), bDot = document.getElementById("bDot"), bTxt = document.getElementById("bTxt"),
       zslider = document.getElementById("zslider"), torchBtn = document.getElementById("torchBtn"), bcBtn = document.getElementById("bcBtn");
-  var stream = null, track = null, inFlight = 0, lastSeq = 0, zoomMin = 1, zoomMax = 4, curZoom = 1, torchOn = false, autoBc = false, bcBusy = false, lastBc = "", lastBcAt = 0;
+  var stream = null, track = null, inFlight = 0, lastSeq = 0, zoomMin = 1, zoomMax = 4, curZoom = 1, hasHwZoom = false, torchOn = false, autoBc = false, bcBusy = false, lastBc = "", lastBcAt = 0;
   var audioCtx = null;
 
   function beep(freqs, dur, type) {
@@ -550,27 +550,37 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
     pendingPill.className = inFlight > 0 ? "pill pending show" : "pill pending";
   }
 
+  function applyDigitalZoom() {
+    video.style.transform = (curZoom > 1.01) ? ("scale(" + curZoom.toFixed(2) + ")") : "";
+  }
+
   function applyZoom(z) {
     curZoom = Math.max(zoomMin, Math.min(zoomMax, z));
     zslider.value = curZoom.toFixed(1);
     document.querySelectorAll(".zoombar .zbtn").forEach(function(b) {
       b.classList.toggle("active", Math.abs(parseFloat(b.dataset.z) - curZoom) < 0.25);
     });
-    if (track && track.applyConstraints) {
-      try { track.applyConstraints({ advanced: [{ zoom: curZoom }] }); } catch (e) {}
+    if (hasHwZoom && track && track.applyConstraints) {
+      video.style.transform = "";
+      try {
+        var p = track.applyConstraints({ advanced: [{ zoom: curZoom }] });
+        if (p && p.catch) p.catch(function(){ hasHwZoom = false; applyDigitalZoom(); });
+      } catch (e) { hasHwZoom = false; applyDigitalZoom(); }
+    } else {
+      applyDigitalZoom();
     }
   }
 
   function sendUpload(blob, endpoint) {
     setPending(inFlight + 1);
     fetch("/s/" + T + endpoint, { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: blob })
-      .then(function(r) { return r.json(); })
+      .then(function(r) { if (!r.ok) throw new Error("http"); return r.json(); })
       .then(function(j) {
         if (endpoint === "/drawer-scan" && j && !j.ok && j.error) {
           banner.className = "nomatch"; bTxt.textContent = j.error;
         }
       })
-      .catch(function() { banner.className = "nomatch"; bTxt.textContent = "Upload failed — check Wi-Fi"; })
+      .catch(function() { banner.className = "nomatch"; bTxt.textContent = "Upload failed — check Wi-Fi"; edgeFlash("nomatch", false); })
       .then(function() { setPending(inFlight - 1); });
   }
 
@@ -578,19 +588,32 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
   function capture(endpoint) {
     if (!video.videoWidth) { pendingEndpoint = endpoint || "/upload"; fileInput.click(); return; }
     flash.classList.add("on"); setTimeout(function(){ flash.classList.remove("on"); }, 110);
-    var w = video.videoWidth, h = video.videoHeight, sc = Math.min(1, 1600 / Math.max(w, h));
-    var c = document.createElement("canvas"); c.width = Math.round(w * sc); c.height = Math.round(h * sc);
-    c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+    var vw = video.videoWidth, vh = video.videoHeight;
+    var cropZ = (!hasHwZoom && curZoom > 1.01) ? curZoom : 1;
+    var sw = vw / cropZ, sh = vh / cropZ, sx = (vw - sw) / 2, sy = (vh - sh) / 2;
+    var sc = Math.min(1, 1600 / Math.max(sw, sh));
+    var c = document.createElement("canvas"); c.width = Math.round(sw * sc); c.height = Math.round(sh * sc);
+    c.getContext("2d").drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);
     c.toBlob(function(b){ if (b) sendUpload(b, endpoint); }, "image/jpeg", 0.88);
   }
 
   function sendAction(act) {
     fetch("/s/" + T + "/api/action", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: act })
-    }).then(function(r){ return r.json(); }).then(function(j){
-      if (j && j.activeDrawer) drawerPill.textContent = "Drawer: " + j.activeDrawer;
+    }).then(function(r){ if (!r.ok) throw new Error("http"); return r.json(); }).then(function(j){
+      if (!j || !j.ok) throw new Error("bad");
+      if (j.activeDrawer) drawerPill.textContent = "Drawer: " + j.activeDrawer;
+      if (act === "plus1") {
+        banner.className = "matched"; bTxt.textContent = "+1 Qty applied"; edgeFlash("matched", false);
+      } else if (act === "undo") {
+        banner.className = "variant"; bTxt.textContent = "Last scan undone"; edgeFlash("variant", false);
+      } else if (act === "nextDrawer") {
+        banner.className = "drawer"; bTxt.textContent = "Active Drawer: " + (j.activeDrawer || "—"); edgeFlash("drawer", false);
+      }
       if (navigator.vibrate) navigator.vibrate(25);
-    }).catch(function(){});
+    }).catch(function(){
+      banner.className = "nomatch"; bTxt.textContent = "Connection lost — retry"; edgeFlash("nomatch", false);
+    });
   }
 )HTML";
 
@@ -657,8 +680,17 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
     var code = (drawerInput.value || "").trim();
     closeDrawerModal();
     if (code) {
-      drawerPill.textContent = "Drawer: " + code;
-      fetch("/s/" + T + "/set-drawer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ drawer: code }) }).catch(function(){});
+      fetch("/s/" + T + "/set-drawer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ drawer: code }) })
+        .then(function(r){ if (!r.ok) throw new Error("http"); return r.json(); })
+        .then(function(j){
+          if (!j || !j.ok) throw new Error("bad");
+          drawerPill.textContent = "Drawer: " + (j.drawer || code);
+          banner.className = "drawer"; bTxt.textContent = "Active Drawer: " + (j.drawer || code);
+          edgeFlash("drawer", false);
+        })
+        .catch(function(){
+          banner.className = "nomatch"; bTxt.textContent = "Failed to set drawer — retry"; edgeFlash("nomatch", false);
+        });
     }
   }
   document.getElementById("manualDrawerBtn").addEventListener("click", function(){
@@ -750,7 +782,9 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
           track.onunmute = function(){ video.play().catch(function(){}); };
           if (track.getCapabilities) {
             var cap = track.getCapabilities();
-            if (cap.zoom) { zoomMin = cap.zoom.min || 1; zoomMax = Math.min(8, cap.zoom.max || 4); zslider.min = zoomMin; zslider.max = zoomMax; }
+            hasHwZoom = Boolean(cap && cap.zoom);
+            if (hasHwZoom) { zoomMin = cap.zoom.min || 1; zoomMax = Math.min(8, cap.zoom.max || 4); zslider.min = zoomMin; zslider.max = zoomMax; }
+            else { zoomMin = 1; zoomMax = 4; zslider.min = 1; zslider.max = 4; }
             if (cap.torch) torchBtn.style.display = "inline-block";
           }
           if (curZoom > zoomMin) applyZoom(curZoom);
@@ -932,9 +966,13 @@ QHttpServerResponse PhoneCameraServerPrivate::handleAction(const QString &reques
     const QString act = doc.object().value(u"action"_qs).toString().trimmed();
     if (act != u"plus1"_qs && act != u"undo"_qs && act != u"nextDrawer"_qs)
         return jsonError(QHttpServerResponder::StatusCode::BadRequest, "invalid action");
-    QMetaObject::invokeMethod(q, [server = q, act]() {
-        emit server->actionRequested(act);
-    }, Qt::QueuedConnection);
+    if (q->thread() == QThread::currentThread()) {
+        emit q->actionRequested(act);
+    } else {
+        QMetaObject::invokeMethod(q, [server = q, act]() {
+            emit server->actionRequested(act);
+        }, Qt::BlockingQueuedConnection);
+    }
     return jsonObject({ { u"ok"_qs, true }, { u"action"_qs, act }, { u"activeDrawer"_qs, activeDrawer } });
 }
 
@@ -949,9 +987,14 @@ QHttpServerResponse PhoneCameraServerPrivate::handleSetDrawer(const QString &req
     const QString code = cleanDrawerCode(doc.object().value(u"drawer"_qs).toString());
     if (code.isEmpty())
         return jsonError(QHttpServerResponder::StatusCode::BadRequest, "missing drawer");
-    QMetaObject::invokeMethod(q, [server = q, code]() {
-        emit server->drawerCodeReceived(code);
-    }, Qt::QueuedConnection);
+    activeDrawer = code;
+    if (q->thread() == QThread::currentThread()) {
+        emit q->drawerCodeReceived(code);
+    } else {
+        QMetaObject::invokeMethod(q, [server = q, code]() {
+            emit server->drawerCodeReceived(code);
+        }, Qt::BlockingQueuedConnection);
+    }
     return jsonObject({ { u"ok"_qs, true }, { u"drawer"_qs, code } });
 }
 

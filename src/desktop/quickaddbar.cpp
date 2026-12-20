@@ -314,6 +314,8 @@ void QuickAddBar::promptNewDrawer()
 
     const QString trimmed = next.trimmed();
     setActiveDrawer(trimmed);
+    if (m_view && m_view->isCockpitMode() && !trimmed.isEmpty())
+        m_view->setDrawerFilter(trimmed);
     m_statusIsError = false;
     if (!trimmed.isEmpty())
         showStatus(tr("Drawer: %1").arg(trimmed), 4000);
@@ -702,8 +704,15 @@ bool QuickAddBar::addCurrentItem()
     m_statusIsError = false;
     showStatus(tr("✓ %1× %2").arg(qty).arg(itemId));
 
-    m_searchEdit->setFocus();
-    m_searchEdit->selectAll();
+    if (m_view && m_view->isCockpitMode()) {
+        m_searchEdit->clear();
+        m_currentItem = nullptr;
+        updateAddEnabled();
+        m_searchEdit->setFocus();
+    } else {
+        m_searchEdit->setFocus();
+        m_searchEdit->selectAll();
+    }
     return true;
 }
 
