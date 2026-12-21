@@ -38,16 +38,44 @@ class CockpitHelpHighlightOverlay : public QWidget
 public:
     explicit CockpitHelpHighlightOverlay(QWidget *parent = nullptr);
 
+    struct HighlightTarget {
+        QRect rect;
+        QString label;
+    };
+
     void setTargetRect(const QRect &rectInParent, const QString &label = {});
     void clearTarget();
     QRect targetRect() const { return m_targetRect; }
+
+    void showAllTargets(const QVector<HighlightTarget> &sections,
+                        const QVector<HighlightTarget> &controls);
+    void setHoverTarget(const QRect &rect, const QString &title);
+    void clearHoverTarget();
+    void clearAllTargets();
+    void syncToParentGeometry();
+
+    QVector<HighlightTarget> sectionTargets() const { return m_sections; }
+    QVector<HighlightTarget> controlTargets() const { return m_controls; }
+    int allTargetCount() const { return int(m_sections.size() + m_controls.size()); }
+    QRect hoverRect() const { return m_hoverRect; }
+    QString hoverTitle() const { return m_hoverTitle; }
+    bool isAllTargetsMode() const { return m_allMode; }
+    QString bannerText() const;
 
 protected:
     void paintEvent(QPaintEvent *event) override;
 
 private:
+    void paintFocusedTarget(QPaintEvent *event);
+    void drawPill(class QPainter &p, const QRect &anchor, const QString &text, bool above) const;
+
     QRect m_targetRect;
     QString m_label;
+    QVector<HighlightTarget> m_sections;
+    QVector<HighlightTarget> m_controls;
+    QRect m_hoverRect;
+    QString m_hoverTitle;
+    bool m_allMode = false;
 };
 
 class CockpitHelpCard : public QFrame
@@ -147,7 +175,10 @@ public:
     int guidedTourStepCount() const { return int(m_tourEntryIds.size()); }
 
     CockpitHelpCard *card() const { return m_card; }
+    CockpitHelpHighlightOverlay *overlay() const { return m_overlay; }
     void focusEntry(const QString &entryId, int tourStep = -1);
+    void refreshAllTargetsOverlay();
+    void updateHoverSpotlight(const QPoint &globalPos);
 
 signals:
     void activeChanged(bool active);
@@ -160,6 +191,7 @@ private:
     QWidget *findWidgetForEntry(const CockpitHelpEntry &entry) const;
     bool isHelpUiWidget(QWidget *w) const;
     bool isInsideMainWindow(QWidget *w) const;
+    void scheduleOverlayRefresh();
 
     QPointer<QWidget> m_mainWindow;
     QPointer<CockpitHelpHighlightOverlay> m_overlay;
@@ -168,4 +200,5 @@ private:
     QStringList m_tourEntryIds;
     bool m_active = false;
     int m_tourStep = -1;
+    bool m_overlayRefreshPending = false;
 };

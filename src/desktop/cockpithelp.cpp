@@ -2,6 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include <QApplication>
+#include <QSet>
+#include <QAbstractSpinBox>
+#include <QCursor>
+#include <QAbstractScrollArea>
+#include <QSlider>
+#include <QDockWidget>
+#include <QComboBox>
+#include <QAbstractButton>
 #include <QTimer>
 #include <QDesktopServices>
 #include <QClipboard>
@@ -21,6 +29,8 @@
 
 #include "desktop/cockpithelp.h"
 #include "desktop/mainwindow.h"
+#include "desktop/view.h"
+#include "desktop/view_p.h"
 #include "common/documentmodel.h"
 #include <QTableView>
 #include <QTabBar>
@@ -55,10 +65,14 @@ void CockpitHelpHighlightOverlay::clearTarget()
 {
     m_targetRect = QRect();
     m_label.clear();
+    if (m_allMode) {
+        update();
+        return;
+    }
     hide();
 }
 
-void CockpitHelpHighlightOverlay::paintEvent(QPaintEvent *)
+void CockpitHelpHighlightOverlay::paintFocusedTarget(QPaintEvent *)
 {
     if (!m_targetRect.isValid() || m_targetRect.isEmpty())
         return;
@@ -92,6 +106,168 @@ void CockpitHelpHighlightOverlay::paintEvent(QPaintEvent *)
         p.setPen(QColor(u"#111827"_qs));
         p.drawText(pill, Qt::AlignCenter, m_label);
     }
+}
+
+QString CockpitHelpHighlightOverlay::bannerText() const
+{
+    return tr("Help Mode — click any highlighted control or section · Press Esc or ? to exit");
+}
+
+void CockpitHelpHighlightOverlay::syncToParentGeometry()
+{
+    if (parentWidget() && geometry() != parentWidget()->rect())
+        setGeometry(parentWidget()->rect());
+}
+
+void CockpitHelpHighlightOverlay::showAllTargets(const QVector<HighlightTarget> &sections,
+                                                 const QVector<HighlightTarget> &controls)
+{
+    m_sections = sections;
+    m_controls = controls;
+    m_allMode = true;
+    syncToParentGeometry();
+    show();
+    raise();
+    update();
+}
+
+void CockpitHelpHighlightOverlay::setHoverTarget(const QRect &rect, const QString &title)
+{
+    if (m_hoverRect == rect && m_hoverTitle == title)
+        return;
+    m_hoverRect = rect;
+    m_hoverTitle = title;
+    update();
+}
+
+void CockpitHelpHighlightOverlay::clearHoverTarget()
+{
+    if (m_hoverRect.isNull() && m_hoverTitle.isEmpty())
+        return;
+    m_hoverRect = QRect();
+    m_hoverTitle.clear();
+    update();
+}
+
+void CockpitHelpHighlightOverlay::clearAllTargets()
+{
+    m_sections.clear();
+    m_controls.clear();
+    m_hoverRect = QRect();
+    m_hoverTitle.clear();
+    m_allMode = false;
+    m_targetRect = QRect();
+    m_label.clear();
+    hide();
+}
+
+void CockpitHelpHighlightOverlay::paintEvent(QPaintEvent *pe)
+{
+    if (!m_allMode) {
+        paintFocusedTarget(pe);
+        return;
+    }
+
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    // 1) Major sections: subtle dashed gold outline + tiny corner badge
+    QFont badgeFont = font();
+    badgeFont.setPointSizeF(std::max(7.0, badgeFont.pointSizeF() - 1.5));
+    badgeFont.setBold(true);
+    const QFontMetrics bfm(badgeFont);
+    for (const HighlightTarget &s : std::as_const(m_sections)) {
+        if (s.rect.isEmpty())
+            continue;
+        QPen pen(QColor(238, 172, 40, 115), 1.4, Qt::DashLine);
+        p.setPen(pen);
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(QRectF(s.rect).adjusted(1.5, 1.5, -1.5, -1.5), 6.0, 6.0);
+        if (!s.label.isEmpty()) {
+            const int bw = bfm.horizontalAdvance(s.label) + 10;
+            const int bh = bfm.height() + 2;
+            const QRect badge(s.rect.left() + 6, s.rect.top() + 3, bw, bh);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(238, 172, 40, 200));
+            p.drawRoundedRect(badge, 4.0, 4.0);
+            p.setFont(badgeFont);
+            p.setPen(QColor(u"#111827"_qs));
+            p.drawText(badge, Qt::AlignCenter, s.label);
+        }
+    }
+
+    // 2) Interactive controls: soft gold tint + crisp 1.5 px gold border
+    for (const HighlightTarget &c : std::as_const(m_controls)) {
+        if (c.rect.isEmpty())
+            continue;
+        p.setPen(QPen(QColor(238, 172, 40, 166), 1.5));
+        p.setBrush(QColor(238, 172, 40, 26));
+        p.drawRoundedRect(QRectF(c.rect).adjusted(-1.0, -1.0, 1.0, 1.0), 4.0, 4.0);
+    }
+
+    // 3) Focused entry (clicked) — keep its ring visible too
+    if (m_targetRect.isValid() && !m_targetRect.isEmpty() && m_targetRect != m_hoverRect) {
+        const QRectF fr = QRectF(m_targetRect).adjusted(-2.0, -2.0, 2.0, 2.0);
+        p.setPen(QPen(QColor(238, 172, 40, 90), 5.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(fr, 8.0, 8.0);
+        p.setPen(QPen(QColor(u"#EEAC28"_qs), 2.5));
+        p.drawRoundedRect(fr, 8.0, 8.0);
+    }
+
+    // 4) Hover spotlight: solid 3 px gold ring + brighter glow + title pill
+    if (m_hoverRect.isValid() && !m_hoverRect.isEmpty()) {
+        const QRectF hr = QRectF(m_hoverRect).adjusted(-2.0, -2.0, 2.0, 2.0);
+        p.setPen(QPen(QColor(238, 172, 40, 56), 8.0));
+        p.setBrush(QColor(238, 172, 40, 56));
+        p.drawRoundedRect(hr.adjusted(-2.0, -2.0, 2.0, 2.0), 8.0, 8.0);
+        p.setPen(QPen(QColor(u"#EEAC28"_qs), 3.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(hr, 7.0, 7.0);
+        if (!m_hoverTitle.isEmpty())
+            drawPill(p, m_hoverRect, m_hoverTitle, true);
+    }
+
+    // 5) Top-center banner pill
+    {
+        const QString banner = bannerText();
+        QFont f = font();
+        f.setPointSizeF(std::max(8.0, f.pointSizeF() - 0.5));
+        f.setBold(true);
+        p.setFont(f);
+        const QFontMetrics fm(f);
+        const int pw = std::min(width() - 12, fm.horizontalAdvance(banner) + 28);
+        const int ph = fm.height() + 10;
+        const QRect pill((width() - pw) / 2, 8, pw, ph);
+        p.setPen(QPen(QColor(u"#EEAC28"_qs), 1.5));
+        p.setBrush(QColor(17, 24, 39, 225));
+        p.drawRoundedRect(pill, ph / 2.0, ph / 2.0);
+        p.setPen(QColor(u"#FFE08A"_qs));
+        p.drawText(pill, Qt::AlignCenter, fm.elidedText(banner, Qt::ElideRight, pw - 16));
+    }
+}
+
+void CockpitHelpHighlightOverlay::drawPill(QPainter &p, const QRect &anchor, const QString &text, bool above) const
+{
+    QFont f = font();
+    f.setPointSize(9);
+    f.setBold(true);
+    p.setFont(f);
+    const QFontMetrics fm(f);
+    const int pw = fm.horizontalAdvance(text) + 14;
+    const int ph = fm.height() + 6;
+    const int lx = std::clamp(anchor.left(), 6, std::max(6, width() - pw - 6));
+    int ly = above ? anchor.top() - ph - 5 : anchor.bottom() + 5;
+    if (ly < 34)
+        ly = anchor.bottom() + 5;
+    if (ly + ph > height() - 4)
+        ly = std::max(4, anchor.top() - ph - 5);
+    const QRect pill(lx, ly, pw, ph);
+    p.setPen(QPen(QColor(u"#EEAC28"_qs), 1.0));
+    p.setBrush(QColor(17, 24, 39, 235));
+    p.drawRoundedRect(pill, 5.0, 5.0);
+    p.setPen(QColor(u"#FFE08A"_qs));
+    p.drawText(pill, Qt::AlignCenter, text);
 }
 
 // ============================================================================
@@ -1518,6 +1694,9 @@ void CockpitHelpController::setActive(bool active)
     if (m_active) {
         if (qApp)
             qApp->installEventFilter(this);
+        if (m_mainWindow)
+            m_mainWindow->installEventFilter(this);
+        refreshAllTargetsOverlay();
         if (m_card && m_mainWindow) {
             m_card->showWelcome();
             const QPoint g = m_mainWindow->mapToGlobal(
@@ -1529,8 +1708,10 @@ void CockpitHelpController::setActive(bool active)
     } else {
         if (qApp)
             qApp->removeEventFilter(this);
+        if (m_mainWindow)
+            m_mainWindow->removeEventFilter(this);
         if (m_overlay)
-            m_overlay->clearTarget();
+            m_overlay->clearAllTargets();
         if (m_card)
             m_card->hide();
     }
@@ -1563,6 +1744,11 @@ void CockpitHelpController::focusEntry(const QString &entryId, int tourStep)
     } else if (m_overlay) {
         m_overlay->clearTarget();
     }
+    if (m_overlay && m_overlay->isAllTargetsMode()) {
+        m_overlay->syncToParentGeometry();
+        m_overlay->show();
+        m_overlay->raise();
+    }
     m_card->show();
     m_card->raise();
 }
@@ -1594,6 +1780,195 @@ void CockpitHelpController::endGuidedTour()
     setActive(false);
 }
 
+
+static QRect cockpitVisibleRectIn(QWidget *w, QWidget *root, const QRect &localRect)
+{
+    if (!w || !root || !w->isVisible() || localRect.isEmpty())
+        return {};
+    QRect r(w->mapTo(root, localRect.topLeft()), localRect.size());
+    r = r.intersected(root->rect());
+    for (QWidget *p = w->parentWidget(); p && p != root; p = p->parentWidget()) {
+        if (!p->isVisible())
+            return {};
+        QRect pr(p->mapTo(root, QPoint(0, 0)), p->size());
+        if (auto *sa = qobject_cast<QAbstractScrollArea *>(p->parentWidget())) {
+            if (sa->viewport() == p)
+                pr = QRect(p->mapTo(root, QPoint(0, 0)), p->size());
+        }
+        r = r.intersected(pr);
+        if (r.isEmpty())
+            return {};
+    }
+    return r;
+}
+
+static QString cockpitSectionBadge(QWidget *w)
+{
+    if (auto *d = qobject_cast<QDockWidget *>(w))
+        return d->windowTitle();
+    const QString on = w->objectName();
+    if (on == u"CockpitTopBar"_qs || on == u"CockpitHeaderBar"_qs)
+        return CockpitHelpHighlightOverlay::tr("Top Bar");
+    if (on == u"CockpitTableActionStrip"_qs)
+        return CockpitHelpHighlightOverlay::tr("Action Bar");
+    if (on == u"QuickAddBar"_qs)
+        return CockpitHelpHighlightOverlay::tr("+ Add Bar");
+    if (on == u"CockpitWelcomeStrip"_qs)
+        return CockpitHelpHighlightOverlay::tr("Welcome");
+    return {};
+}
+
+void CockpitHelpController::refreshAllTargetsOverlay()
+{
+    if (!m_active || !m_overlay || !m_mainWindow)
+        return;
+
+    QVector<CockpitHelpHighlightOverlay::HighlightTarget> sections;
+    QVector<CockpitHelpHighlightOverlay::HighlightTarget> controls;
+    QSet<QWidget *> seen;
+
+    auto addSection = [&](QWidget *w) {
+        if (!w || seen.contains(w) || !w->isVisible())
+            return;
+        const QRect r = cockpitVisibleRectIn(w, m_mainWindow, w->rect());
+        if (r.width() < 12 || r.height() < 12)
+            return;
+        seen.insert(w);
+        sections.append({ r, cockpitSectionBadge(w) });
+    };
+
+    for (QDockWidget *d : m_mainWindow->findChildren<QDockWidget *>()) {
+        if (d->objectName().startsWith(u"CockpitDock"_qs))
+            addSection(d);
+    }
+    for (const QString &name : { u"CockpitTopBar"_qs, u"CockpitTableActionStrip"_qs,
+                                 u"QuickAddBar"_qs, u"CockpitWelcomeStrip"_qs }) {
+        for (QWidget *w : m_mainWindow->findChildren<QWidget *>(name))
+            addSection(w);
+    }
+    if (auto *mw = qobject_cast<MainWindow *>(m_mainWindow.data())) {
+        if (View *v = mw->activeView()) {
+            if (auto *tv = v->tableView(); tv && tv->isVisible()) {
+                const QRect r = cockpitVisibleRectIn(tv, m_mainWindow, tv->rect());
+                if (!r.isEmpty())
+                    sections.append({ r, tr("Parts Table") });
+                if (auto *hdr = v->headerView(); hdr && hdr->isVisible() && hdr->orientation() == Qt::Horizontal) {
+                    for (int i = 0; i < hdr->count(); ++i) {
+                        if (hdr->isSectionHidden(i))
+                            continue;
+                        const int x = hdr->sectionViewportPosition(i);
+                        const int sw = hdr->sectionSize(i);
+                        if (sw <= 2)
+                            continue;
+                        QWidget *vp = hdr->viewport();
+                        const QRect sec(x, 0, sw, vp->height());
+                        const QRect r2 = cockpitVisibleRectIn(vp, m_mainWindow, sec.intersected(vp->rect()));
+                        if (r2.width() < 4 || r2.isEmpty())
+                            continue;
+                        controls.append({ r2, {} });
+                    }
+                }
+            }
+        }
+    }
+
+    const auto widgets = m_mainWindow->findChildren<QWidget *>();
+    for (QWidget *w : widgets) {
+        if (!w->isVisible() || isHelpUiWidget(w))
+            continue;
+        const bool interactive = qobject_cast<QAbstractButton *>(w) || qobject_cast<QSlider *>(w)
+            || qobject_cast<QComboBox *>(w) || qobject_cast<QLineEdit *>(w)
+            || qobject_cast<QAbstractSpinBox *>(w) || qobject_cast<QTabBar *>(w);
+        if (!interactive)
+            continue;
+        // Skip line edits that live inside a combo/spin (the parent control is outlined instead)
+        if (qobject_cast<QLineEdit *>(w) && w->parentWidget()
+            && (qobject_cast<QComboBox *>(w->parentWidget()) || qobject_cast<QAbstractSpinBox *>(w->parentWidget())
+                || qobject_cast<QComboBox *>(w->parentWidget()->parentWidget())))
+            continue;
+        if (!resolveHelpId(w).isEmpty() || qobject_cast<QDockWidget *>(w->parentWidget())) {
+            const QRect r = cockpitVisibleRectIn(w, m_mainWindow, w->rect());
+            if (r.width() < 4 || r.height() < 4)
+                continue;
+            controls.append({ r, {} });
+        }
+    }
+
+    m_overlay->showAllTargets(sections, controls);
+    if (m_card && m_card->isVisible())
+        m_card->raise();
+}
+
+void CockpitHelpController::scheduleOverlayRefresh()
+{
+    if (!m_active || m_overlayRefreshPending)
+        return;
+    m_overlayRefreshPending = true;
+    QTimer::singleShot(60, this, [this]() {
+        m_overlayRefreshPending = false;
+        refreshAllTargetsOverlay();
+    });
+}
+
+void CockpitHelpController::updateHoverSpotlight(const QPoint &globalPos)
+{
+    if (!m_active || !m_overlay || !m_mainWindow)
+        return;
+    QWidget *w = QApplication::widgetAt(globalPos);
+    if (!w || !isInsideMainWindow(w) || isHelpUiWidget(w)) {
+        m_overlay->clearHoverTarget();
+        return;
+    }
+
+    QHeaderView *hdr = qobject_cast<QHeaderView *>(w);
+    QWidget *hdrVp = nullptr;
+    if (!hdr && w->parentWidget() && (hdr = qobject_cast<QHeaderView *>(w->parentWidget())))
+        hdrVp = w;
+    if (hdr && hdr->orientation() == Qt::Horizontal) {
+        QWidget *vp = hdr->viewport();
+        const QPoint hp = vp->mapFromGlobal(globalPos);
+        const int col = hdr->logicalIndexAt(hp);
+        if (col >= 0) {
+            const QRect sec(hdr->sectionViewportPosition(col), 0, hdr->sectionSize(col), vp->height());
+            const QRect r = cockpitVisibleRectIn(vp, m_mainWindow, sec.intersected(vp->rect()));
+            const auto *e = lookupEntryForTableColumn(col);
+            if (!r.isEmpty() && e) {
+                m_overlay->setHoverTarget(r, e->title);
+                return;
+            }
+        }
+        Q_UNUSED(hdrVp);
+    }
+
+    // Prefer the nearest interactive control, else the resolved section
+    QWidget *target = nullptr;
+    for (QWidget *cur = w; cur && cur != m_mainWindow; cur = cur->parentWidget()) {
+        if (qobject_cast<QAbstractButton *>(cur) || qobject_cast<QSlider *>(cur)
+            || qobject_cast<QComboBox *>(cur) || qobject_cast<QLineEdit *>(cur)
+            || qobject_cast<QAbstractSpinBox *>(cur)) {
+            target = cur;
+            break;
+        }
+    }
+    const auto *entry = lookupEntryForWidget(target ? target : w);
+    if (!entry) {
+        m_overlay->clearHoverTarget();
+        return;
+    }
+    if (!target) {
+        // section-level: use the dock / panel that owns this entry if visible, else the widget itself
+        target = findWidgetForEntry(*entry);
+        if (!target || !target->isVisible())
+            target = w;
+    }
+    const QRect r = cockpitVisibleRectIn(target, m_mainWindow, target->rect());
+    if (r.isEmpty()) {
+        m_overlay->clearHoverTarget();
+        return;
+    }
+    m_overlay->setHoverTarget(r, entry->title);
+}
+
 bool CockpitHelpController::eventFilter(QObject *watched, QEvent *event)
 {
     if (!m_active)
@@ -1605,6 +1980,48 @@ bool CockpitHelpController::eventFilter(QObject *watched, QEvent *event)
             setActive(false);
             return true;
         }
+    }
+
+    if (watched == m_mainWindow) {
+        switch (event->type()) {
+        case QEvent::Resize:
+        case QEvent::Move:
+        case QEvent::LayoutRequest:
+        case QEvent::Show:
+            if (m_overlay)
+                m_overlay->syncToParentGeometry();
+            scheduleOverlayRefresh();
+            break;
+        case QEvent::Hide:
+            setActive(false);
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+
+    switch (event->type()) {
+    case QEvent::MouseMove: {
+        auto *w = qobject_cast<QWidget *>(watched);
+        auto *me = static_cast<QMouseEvent *>(event);
+        if (w && me && isInsideMainWindow(w) && !isHelpUiWidget(w))
+            updateHoverSpotlight(me->globalPosition().toPoint());
+        break;
+    }
+    case QEvent::Leave:
+        if (m_overlay && watched == QApplication::widgetAt(QCursor::pos()))
+            m_overlay->clearHoverTarget();
+        break;
+    case QEvent::Show:
+    case QEvent::Hide:
+    case QEvent::Resize:
+    case QEvent::Move:
+        if (auto *w = qobject_cast<QWidget *>(watched); w && isInsideMainWindow(w) && !isHelpUiWidget(w))
+            scheduleOverlayRefresh();
+        break;
+    default:
+        break;
     }
 
     if (event->type() == QEvent::MouseButtonPress) {
@@ -1622,6 +2039,7 @@ bool CockpitHelpController::eventFilter(QObject *watched, QEvent *event)
         if (const auto *entry = lookupEntryForWidget(w, localPos)) {
             m_tourStep = -1;
             focusEntry(entry->id, -1);
+            scheduleOverlayRefresh();
             return true;
         }
     }

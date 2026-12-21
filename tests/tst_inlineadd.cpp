@@ -7069,6 +7069,75 @@ private slots:
         waitMs(60);
         mw->setSortingCockpitMode(false);
     }
+
+    void testV29HelpModeHighlightsAllClickableTargets()
+    {
+        auto *mw = MainWindow::inst();
+        QVERIFY(mw);
+        mw->setSortingCockpitMode(true);
+        mw->setCockpitQuickAddExpanded(true);
+        waitMs(120);
+
+        auto *help = mw->cockpitHelpController();
+        QVERIFY(help && help->overlay());
+        auto *ov = help->overlay();
+        QVERIFY(!help->isActive());
+
+        // 1. Entering ? Help Mode immediately lights up every clickable target
+        help->setActive(true);
+        waitMs(120);
+        QVERIFY(help->isActive());
+        QVERIFY(ov->isVisible());
+        QVERIFY(ov->isAllTargetsMode());
+        QVERIFY2(!ov->sectionTargets().isEmpty(), "expected highlighted sections/docks");
+        QVERIFY2(!ov->controlTargets().isEmpty(), "expected highlighted controls");
+        QVERIFY2(ov->allTargetCount() > 10,
+                 qPrintable(u"expected > 10 highlight targets, got %1"_qs.arg(ov->allTargetCount())));
+        QVERIFY(ov->bannerText().contains(u"Help Mode"_qs));
+        QCOMPARE(ov->geometry(), mw->rect());
+
+        // Every highlighted rect stays inside the main window (clipped, no bleed)
+        for (const auto &t : ov->sectionTargets())
+            QVERIFY(mw->rect().contains(t.rect));
+        for (const auto &t : ov->controlTargets())
+            QVERIFY(mw->rect().contains(t.rect));
+
+        // 2. Hovering a target shows the spotlight ring + title pill
+        auto *layoutsBtn = mw->cockpitTopBar() ? mw->cockpitTopBar()->layoutsButton() : nullptr;
+        QVERIFY(layoutsBtn && layoutsBtn->isVisible());
+        const QPoint g = layoutsBtn->mapToGlobal(layoutsBtn->rect().center());
+        help->updateHoverSpotlight(g);
+        QVERIFY(!ov->hoverRect().isEmpty());
+        QVERIFY(!ov->hoverTitle().isEmpty());
+        const QRect expect(layoutsBtn->mapTo(mw, QPoint(0, 0)), layoutsBtn->size());
+        QCOMPARE(ov->hoverRect(), expect);
+        const auto *le = help->lookupEntryForWidget(layoutsBtn);
+        QVERIFY(le);
+        QCOMPARE(ov->hoverTitle(), le->title);
+
+        // Hovering empty space outside the window clears the spotlight
+        help->updateHoverSpotlight(mw->mapToGlobal(QPoint(-50, -50)));
+        QVERIFY(ov->hoverRect().isEmpty());
+
+        // 3. Clicking a control keeps all targets lit and adds the focused ring
+        help->focusEntry(u"layouts"_qs, -1);
+        waitMs(100);
+        QVERIFY(ov->isVisible());
+        QVERIFY(ov->isAllTargetsMode());
+        QVERIFY(ov->allTargetCount() > 10);
+
+        // 4. Exiting clears everything and hides the overlay
+        help->setActive(false);
+        waitMs(60);
+        QVERIFY(!help->isActive());
+        QVERIFY(!ov->isVisible());
+        QVERIFY(!ov->isAllTargetsMode());
+        QCOMPARE(ov->allTargetCount(), 0);
+        QVERIFY(ov->hoverRect().isEmpty());
+
+        mw->setCockpitQuickAddExpanded(false);
+        mw->setSortingCockpitMode(false);
+    }
 };
 
 int main(int argc, char **argv)
