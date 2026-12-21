@@ -33,6 +33,7 @@ QT_FORWARD_DECLARE_CLASS(QVBoxLayout)
 class MainWindow;
 class Document;
 class TableView;
+class DocumentDelegate;
 class HeaderView;
 class StatusBar;
 class ColumnChangeWatcher;
@@ -88,6 +89,8 @@ public:
     BrickLink::Lot *selectedRowLot() const;
     // Brickognize alternates for the row, then BrickLink relationship (mold variant) items, deduplicated.
     QVector<const BrickLink::Item *> alternateItemsForLot(const BrickLink::Lot *lot) const;
+    int variantCountForLot(const BrickLink::Lot *lot) const;
+    static int variantCountForItem(const BrickLink::Item *item);
     const BrickLink::Color *suggestedColorForLot(const BrickLink::Lot *lot) const;
     // Color to request a variant thumbnail in: lotColor if the item came in it, else its default/first known color.
     static const BrickLink::Color *variantPictureColor(const BrickLink::Item *item, const BrickLink::Color *lotColor);
@@ -283,6 +286,7 @@ signals:
     void cockpitTextSizeChanged(int pt);
     void autoPriceChanged(bool enabled);
     void drawerModeChanged(bool enabled);
+    void showInCatalogRequested(const BrickLink::Item *item);
     void remarkLockChanged(bool enabled);
     void autoApplyColorChanged(bool enabled);
     void colorLockChanged(bool locked, const BrickLink::Color *color);
@@ -293,6 +297,7 @@ signals:
 
 protected:
     void resizeEvent(QResizeEvent *e) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void changeEvent(QEvent *e) override;
     EventFilter::Result zoomFilter(QObject *o, QEvent *e);
 
@@ -331,6 +336,9 @@ private:
     HeaderView *         m_header;
     ColumnChangeWatcher *m_ccw = nullptr;
     QMenu *              m_contextMenu = nullptr;
+    DocumentDelegate *   m_delegate = nullptr;
+    int                  m_hoveredRow = -1;
+    int                  m_hoveredCol = -1;
 
     QSizeGrip *          m_sizeGrip;
     QFrame *             m_blockOverlay;

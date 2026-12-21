@@ -2,16 +2,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include <algorithm>
+#include <cmath>
 
+#include <QAction>
 #include <QApplication>
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QDrag>
 #include <QEvent>
 #include <QHBoxLayout>
+#include <QHash>
+#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
+#include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
@@ -21,6 +26,7 @@
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QSet>
+#include <QSlider>
 #include <QTextLayout>
 #include <QTimer>
 #include <QToolButton>
@@ -30,7 +36,65 @@
 #include "bricklink/core.h"
 #include "bricklink/itemtype.h"
 #include "bricklink/picture.h"
+#include "bricklink/relationship.h"
+#include "common/config.h"
 #include "catalogsidebarwidget.h"
+
+namespace {
+
+static constexpr int kPhotoSteps[4] = { 40, 64, 96, 128 };
+
+int photoSizeToStep(int px)
+{
+    int best = 1;
+    int bestDist = std::abs(px - kPhotoSteps[1]);
+    for (int i = 0; i < 4; ++i) {
+        const int d = std::abs(px - kPhotoSteps[i]);
+        if (d < bestDist) {
+            bestDist = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+QIcon makeClearIcon(bool dark)
+{
+    const QSize sz(16, 16);
+    QPixmap pm(sz * 2);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setBrush(dark ? QColor(u"#30363d"_qs) : QColor(u"#cbd5e1"_qs));
+    p.setPen(Qt::NoPen);
+    p.drawEllipse(QRectF(1.5, 1.5, 13.0, 13.0));
+    p.setPen(QPen(dark ? QColor(u"#e6edf3"_qs) : QColor(u"#0f172a"_qs), 1.6, Qt::SolidLine, Qt::RoundCap));
+    p.drawLine(QPointF(5.2, 5.2), QPointF(10.8, 10.8));
+    p.drawLine(QPointF(10.8, 5.2), QPointF(5.2, 10.8));
+    return QIcon(pm);
+}
+
+QIcon makeColorSwatchIcon(const QColor &c, int sz = 14)
+{
+    QPixmap pm(sz * 2, sz * 2);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setBrush(c);
+    p.setPen(QPen(QColor(0, 0, 0, 90), 1.0));
+    p.drawRoundedRect(QRectF(1.0, 1.0, sz - 2.0, sz - 2.0), 3.0, 3.0);
+    return QIcon(pm);
+}
+
+QHash<const BrickLink::Item *, int> &setCountCache()
+{
+    static QHash<const BrickLink::Item *, int> cache;
+    return cache;
+}
+
+} // namespace
 
 namespace CockpitItemDrag {
 
@@ -98,7 +162,6 @@ QPixmap buildDragPixmap(const BrickLink::Item *item, const BrickLink::Color *col
     p.setPen(QPen(QColor(u"#EEAC28"_qs), 1.6));
     p.drawRoundedRect(card, 8.0, 8.0);
 
-    // Part thumbnail
     const QRect thumbRect(8, 6, 40, 40);
     const BrickLink::Color *picColor = color ? color : item->defaultColor();
     QImage img;
@@ -117,27 +180,24 @@ QPixmap buildDragPixmap(const BrickLink::Item *item, const BrickLink::Color *col
                     thumbRect.y() + (thumbRect.height() - ls.height()) / 2, s);
     }
 
-    // Part # + elided name
-    const QRect textRect(54, 7, logical.width() - 62, 38);
-    QFont boldF = p.font();
-    boldF.setPointSize(9);
-    boldF.setBold(true);
-    p.setFont(boldF);
-    p.setPen(dark ? QColor(u"#f0f6fc"_qs) : QColor(u"#0f172a"_qs));
-    p.drawText(QRect(textRect.x(), textRect.y(), textRect.width(), 17),
-               Qt::AlignLeft | Qt::AlignVCenter, QString::fromLatin1(item->id()));
+    QFont f = qApp ? qApp->font() : QFont();
+    f.setPointSize(9);
+    f.setBold(true);
+    p.setFont(f);
+    p.setPen(dark ? QColor(u"#e6edf3"_qs) : QColor(u"#0f172a"_qs));
+    const QFontMetrics fmB(f);
+    const QString idStr = QString::fromLatin1(item->id());
+    p.drawText(QRect(54, 7, 94, 17), Qt::AlignLeft | Qt::AlignVCenter,
+               fmB.elidedText(idStr, Qt::ElideRight, 94));
 
-    QFont subF = p.font();
-    subF.setPointSize(8);
-    subF.setBold(false);
-    p.setFont(subF);
-    p.setPen(dark ? QColor(u"#8b949e"_qs) : QColor(u"#475569"_qs));
-    const QFontMetrics sfm(subF);
-    p.drawText(QRect(textRect.x(), textRect.y() + 18, textRect.width(), 18),
-               Qt::AlignLeft | Qt::AlignVCenter,
-               sfm.elidedText(item->name(), Qt::ElideRight, textRect.width()));
+    f.setBold(false);
+    f.setPointSize(8);
+    p.setFont(f);
+    p.setPen(dark ? QColor(u"#9ca3af"_qs) : QColor(u"#475569"_qs));
+    const QFontMetrics fmN(f);
+    p.drawText(QRect(54, 25, 94, 18), Qt::AlignLeft | Qt::AlignVCenter,
+               fmN.elidedText(item->name(), Qt::ElideRight, 94));
 
-    p.end();
     return pm;
 }
 
@@ -148,18 +208,18 @@ void startDrag(QWidget *source, const BrickLink::Item *item, const BrickLink::Co
     const QByteArray payload = encode(item, color);
     if (payload.isEmpty())
         return;
-
     auto *mime = new QMimeData();
     mime->setData(QLatin1String(MimeType), payload);
+    mime->setData(QLatin1String(LegacyComesInMimeType), payload);
     mime->setText(QString::fromLatin1(item->id()));
 
     auto *drag = new QDrag(source);
     drag->setMimeData(mime);
-    const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+    const bool dark = source->palette().color(QPalette::Window).lightness() < 128;
     const QPixmap pm = buildDragPixmap(item, color, dark);
     if (!pm.isNull()) {
         drag->setPixmap(pm);
-        drag->setHotSpot(QPoint(24, 26));
+        drag->setHotSpot(QPoint(28, 26));
     }
     drag->exec(Qt::CopyAction);
 }
@@ -172,28 +232,13 @@ void startDrag(QWidget *source, const BrickLink::Item *item, const BrickLink::Co
 
 CatalogSidebarModel::CatalogSidebarModel(QObject *parent)
     : QAbstractListModel(parent)
-{
-    if (BrickLink::core() && BrickLink::core()->pictureCache()) {
-        connect(BrickLink::core()->pictureCache(), &BrickLink::PictureCache::pictureUpdated,
-                this, [this](const BrickLink::PictureRef &pic) {
-                    if (!pic || !pic->item() || m_visibleCount <= 0)
-                        return;
-                    const auto *target = pic->item();
-                    for (int r = 0; r < m_visibleCount; ++r) {
-                        if (m_allMatches.at(r) == target) {
-                            const QModelIndex idx = index(r, 0);
-                            emit dataChanged(idx, idx, { Qt::DecorationRole });
-                        }
-                    }
-                });
-    }
-}
+{ }
 
 void CatalogSidebarModel::setMatches(QVector<const BrickLink::Item *> matches)
 {
     beginResetModel();
     m_allMatches = std::move(matches);
-    m_visibleCount = std::min(int(m_allMatches.size()), kPageSize);
+    m_visibleCount = std::min<int>(int(m_allMatches.size()), kPageSize);
     endResetModel();
     emit visibleCountChanged();
 }
@@ -203,6 +248,28 @@ const BrickLink::Item *CatalogSidebarModel::itemAt(int row) const
     if (row < 0 || row >= m_visibleCount || row >= m_allMatches.size())
         return nullptr;
     return m_allMatches.at(row);
+}
+
+int CatalogSidebarModel::rowForItem(const BrickLink::Item *item) const
+{
+    if (!item)
+        return -1;
+    for (int i = 0; i < m_allMatches.size(); ++i) {
+        if (m_allMatches.at(i) == item)
+            return i;
+    }
+    return -1;
+}
+
+void CatalogSidebarModel::ensureRowVisible(int row)
+{
+    if (row < 0 || row >= m_allMatches.size() || row < m_visibleCount)
+        return;
+    const int nextCount = std::min<int>(int(m_allMatches.size()), std::max(row + 1, m_visibleCount + kPageSize));
+    beginInsertRows(QModelIndex(), m_visibleCount, nextCount - 1);
+    m_visibleCount = nextCount;
+    endInsertRows();
+    emit visibleCountChanged();
 }
 
 int CatalogSidebarModel::rowCount(const QModelIndex &parent) const
@@ -220,17 +287,25 @@ QVariant CatalogSidebarModel::data(const QModelIndex &index, int role) const
     switch (role) {
     case Qt::DisplayRole:
         return QStringLiteral("%1 — %2").arg(QString::fromLatin1(item->id()), item->name());
-    case Qt::ToolTipRole:
-        return QStringLiteral("%1 — %2\n%3")
+    case Qt::ToolTipRole: {
+        const QString cat = item->category() ? item->category()->name() : tr("Uncategorized");
+        const int sets = CatalogSidebarWidget::setCountForItem(item);
+        const QString setsStr = (sets > 0) ? tr(" · %n set(s)", "", sets) : QString();
+        return QStringLiteral("%1 — %2\n%3%4\n%5")
             .arg(QString::fromLatin1(item->id()),
                  item->name(),
+                 cat,
+                 setsStr,
                  tr("Drag into your list or onto a drawer, or click + to add"));
+    }
     case ItemPtrRole:
         return QVariant::fromValue(reinterpret_cast<quintptr>(item));
     case ItemIdRole:
         return QString::fromLatin1(item->id());
     case ItemNameRole:
         return item->name();
+    case SetCountRole:
+        return CatalogSidebarWidget::setCountForItem(item);
     default:
         return { };
     }
@@ -278,6 +353,16 @@ void CatalogSidebarDelegate::setHoveredIndex(const QModelIndex &idx, bool onPlus
     m_hoverOnPlus = onPlus;
 }
 
+int CatalogSidebarDelegate::cardHeight() const
+{
+    if (m_gridMode) {
+        if (m_photoOnly)
+            return m_photoSize + 24;
+        return m_photoSize + 68;
+    }
+    return std::max(44, std::min(96, m_photoSize + 10));
+}
+
 QRect CatalogSidebarDelegate::plusButtonRect(const QRect &itemRect) const
 {
     if (m_gridMode) {
@@ -291,8 +376,8 @@ QRect CatalogSidebarDelegate::plusButtonRect(const QRect &itemRect) const
 QSize CatalogSidebarDelegate::sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const
 {
     if (m_gridMode)
-        return QSize(std::max(104, m_cardWidth), 124);
-    return QSize(std::max(160, m_cardWidth), 48);
+        return QSize(std::max(60, m_cardWidth), cardHeight());
+    return QSize(std::max(140, m_cardWidth), cardHeight());
 }
 
 void CatalogSidebarDelegate::paint(QPainter *p, const QStyleOptionViewItem &option,
@@ -308,13 +393,14 @@ void CatalogSidebarDelegate::paint(QPainter *p, const QStyleOptionViewItem &opti
     p->setRenderHint(QPainter::SmoothPixmapTransform, true);
 
     const bool selected = (option.state & QStyle::State_Selected);
+    const bool highlighted = (m_highlightedItem == item);
     const bool hovered = (m_hoveredIndex == index) || (option.state & QStyle::State_MouseOver);
     const bool plusHovered = (m_hoveredIndex == index) && m_hoverOnPlus;
 
     const QColor cardBg = m_darkMode
-        ? (selected ? QColor(u"#18303b"_qs) : (hovered ? QColor(u"#262d36"_qs) : QColor(u"#1c2128"_qs)))
-        : (selected ? QColor(u"#e0f2fe"_qs) : (hovered ? QColor(u"#f1f5f9"_qs) : QColor(u"#ffffff"_qs)));
-    const QColor border = selected
+        ? (highlighted ? QColor(u"#2d2514"_qs) : (selected ? QColor(u"#18303b"_qs) : (hovered ? QColor(u"#262d36"_qs) : QColor(u"#1c2128"_qs))))
+        : (highlighted ? QColor(u"#fef3c7"_qs) : (selected ? QColor(u"#e0f2fe"_qs) : (hovered ? QColor(u"#f1f5f9"_qs) : QColor(u"#ffffff"_qs))));
+    const QColor border = (selected || highlighted)
         ? QColor(u"#EEAC28"_qs)
         : (hovered ? QColor(u"#1a7f8a"_qs) : (m_darkMode ? QColor(u"#30363d"_qs) : QColor(u"#cbd5e1"_qs)));
     const QColor textPrimary = m_darkMode ? QColor(u"#e6edf3"_qs) : QColor(u"#0f172a"_qs);
@@ -325,13 +411,13 @@ void CatalogSidebarDelegate::paint(QPainter *p, const QStyleOptionViewItem &opti
     const QRect card = m_gridMode ? option.rect.adjusted(3, 3, -3, -3)
                                   : option.rect.adjusted(4, 2, -4, -2);
     p->setBrush(cardBg);
-    p->setPen(QPen(border, selected ? 1.6 : 1.0));
+    p->setPen(QPen(border, (selected || highlighted) ? 1.8 : 1.0));
     p->drawRoundedRect(QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0);
 
-    // Fetch thumbnail (triggers async load if not cached yet)
+    // Fetch thumbnail tinted by selected Quick Color if set, else item default color
     QImage thumb;
     if (BrickLink::core() && BrickLink::core()->pictureCache()) {
-        const BrickLink::Color *c = item->defaultColor();
+        const BrickLink::Color *c = m_colorOverride ? m_colorOverride : item->defaultColor();
         if (auto pic = BrickLink::core()->pictureCache()->picture(item, c, true);
             pic && pic->isValid() && !pic->image().isNull()) {
             thumb = pic->image();
@@ -339,18 +425,41 @@ void CatalogSidebarDelegate::paint(QPainter *p, const QStyleOptionViewItem &opti
     }
 
     const qreal dpr = p->device() ? p->device()->devicePixelRatioF() : 1.0;
+    const int setCount = CatalogSidebarWidget::setCountForItem(item);
+
+    auto drawSetBadge = [&](const QRect &anchor, bool compact) {
+        if (setCount <= 0)
+            return;
+        QFont bf = option.font;
+        bf.setPointSize(7);
+        bf.setBold(true);
+        p->setFont(bf);
+        const QString text = compact ? QString::number(setCount) : tr("%1 sets").arg(setCount);
+        const QFontMetrics bfm(bf);
+        const int bw = std::min(anchor.width(), bfm.horizontalAdvance(text) + 8);
+        const int bh = bfm.height() + 2;
+        const QRect pill(anchor.left(), anchor.bottom() - bh + 1, bw, bh);
+        p->setPen(Qt::NoPen);
+        p->setBrush(m_darkMode ? QColor(15, 23, 42, 185) : QColor(226, 232, 240, 225));
+        p->drawRoundedRect(pill, bh / 2.0, bh / 2.0);
+        p->setPen(m_darkMode ? QColor(u"#cbd5e1"_qs) : QColor(u"#334155"_qs));
+        p->drawText(pill, Qt::AlignCenter, text);
+    };
 
     if (m_gridMode) {
-        // Subtle ⋮⋮ drag grip top-left
-        QFont gripFont = option.font;
-        gripFont.setPointSize(9);
-        gripFont.setBold(true);
-        p->setFont(gripFont);
-        p->setPen(gripColor);
-        p->drawText(QRect(card.left() + 5, card.top() + 3, 20, 18), Qt::AlignLeft | Qt::AlignVCenter, u"⋮⋮"_qs);
+        if (!m_photoOnly) {
+            QFont gripFont = option.font;
+            gripFont.setPointSize(9);
+            gripFont.setBold(true);
+            p->setFont(gripFont);
+            p->setPen(gripColor);
+            p->drawText(QRect(card.left() + 5, card.top() + 3, 20, 18), Qt::AlignLeft | Qt::AlignVCenter, u"⋮⋮"_qs);
+        }
 
-        // Thumbnail centered in upper area
-        const QRect thumbRect(card.left() + 18, card.top() + 8, std::max(24, card.width() - 36), 54);
+        const int thumbTop = m_photoOnly ? (card.top() + 6) : (card.top() + 8);
+        const int thumbSideMargin = m_photoOnly ? 6 : 12;
+        const QRect thumbRect(card.left() + thumbSideMargin, thumbTop,
+                              std::max(24, card.width() - thumbSideMargin * 2), m_photoSize);
         if (!thumb.isNull()) {
             const QSize target = thumb.size().scaled(thumbRect.size() * dpr, Qt::KeepAspectRatio);
             QImage s = thumb.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
@@ -361,50 +470,54 @@ void CatalogSidebarDelegate::paint(QPainter *p, const QStyleOptionViewItem &opti
         } else {
             p->setPen(Qt::NoPen);
             p->setBrush(m_darkMode ? QColor(255, 255, 255, 10) : QColor(15, 23, 42, 10));
-            p->drawRoundedRect(thumbRect.adjusted(6, 6, -6, -6), 5, 5);
+            p->drawRoundedRect(thumbRect.adjusted(4, 4, -4, -4), 5, 5);
         }
 
-        // Bold Part #
-        QFont idFont = option.font;
-        idFont.setPointSize(9);
-        idFont.setBold(true);
-        p->setFont(idFont);
-        p->setPen(textPrimary);
-        const QFontMetrics idFm(idFont);
-        const QRect idRect(card.left() + 7, card.top() + 65, card.width() - 14, 16);
-        p->drawText(idRect, Qt::AlignLeft | Qt::AlignVCenter,
-                    idFm.elidedText(QString::fromLatin1(item->id()), Qt::ElideRight, idRect.width()));
+        if (m_photoOnly) {
+            drawSetBadge(QRect(card.left() + 5, card.top() + 5, card.width() - 10, card.height() - 10), true);
+        } else {
+            drawSetBadge(QRect(card.left() + 6, thumbRect.top(), card.width() - 12, thumbRect.height()), false);
 
-        // 2-line elided Part Name
-        QFont nameFont = option.font;
-        nameFont.setPointSize(8);
-        nameFont.setBold(false);
-        p->setFont(nameFont);
-        p->setPen(textMuted);
-        const QFontMetrics nameFm(nameFont);
-        const QRect nameRect(card.left() + 7, card.top() + 82, card.width() - 14, 30);
-        const QString name = item->name();
-        QTextLayout tl(name, nameFont);
-        tl.beginLayout();
-        int y = nameRect.top();
-        for (int lineIdx = 0; lineIdx < 2; ++lineIdx) {
-            QTextLine line = tl.createLine();
-            if (!line.isValid())
-                break;
-            line.setLineWidth(nameRect.width());
-            const int start = line.textStart();
-            const int len = line.textLength();
-            const bool isLast = (lineIdx == 1) && (start + len < name.size());
-            const QString piece = isLast
-                ? nameFm.elidedText(name.mid(start), Qt::ElideRight, nameRect.width())
-                : name.mid(start, len);
-            p->drawText(QRect(nameRect.left(), y, nameRect.width(), nameFm.height()),
-                        Qt::AlignLeft | Qt::AlignVCenter, piece);
-            y += nameFm.lineSpacing();
+            const int idTop = thumbRect.bottom() + 4;
+            QFont idFont = option.font;
+            idFont.setPointSize(9);
+            idFont.setBold(true);
+            p->setFont(idFont);
+            p->setPen(textPrimary);
+            const QFontMetrics idFm(idFont);
+            const QRect idRect(card.left() + 7, idTop, card.width() - 14, 16);
+            p->drawText(idRect, Qt::AlignLeft | Qt::AlignVCenter,
+                        idFm.elidedText(QString::fromLatin1(item->id()), Qt::ElideRight, idRect.width()));
+
+            QFont nameFont = option.font;
+            nameFont.setPointSize(8);
+            nameFont.setBold(false);
+            p->setFont(nameFont);
+            p->setPen(textMuted);
+            const QFontMetrics nameFm(nameFont);
+            const QRect nameRect(card.left() + 7, idTop + 17, card.width() - 14, 30);
+            const QString name = item->name();
+            QTextLayout tl(name, nameFont);
+            tl.beginLayout();
+            int y = nameRect.top();
+            for (int lineIdx = 0; lineIdx < 2; ++lineIdx) {
+                QTextLine line = tl.createLine();
+                if (!line.isValid())
+                    break;
+                line.setLineWidth(nameRect.width());
+                const int start = line.textStart();
+                const int len = line.textLength();
+                const bool isLast = (lineIdx == 1) && (start + len < name.size());
+                const QString piece = isLast
+                    ? nameFm.elidedText(name.mid(start), Qt::ElideRight, nameRect.width())
+                    : name.mid(start, len);
+                p->drawText(QRect(nameRect.left(), y, nameRect.width(), nameFm.height()),
+                            Qt::AlignLeft | Qt::AlignVCenter, piece);
+                y += nameFm.lineSpacing();
+            }
+            tl.endLayout();
         }
-        tl.endLayout();
     } else {
-        // List mode: [⋮⋮] [thumb 36x34] [Part # + Name] [+]
         QFont gripFont = option.font;
         gripFont.setPointSize(9);
         gripFont.setBold(true);
@@ -413,7 +526,8 @@ void CatalogSidebarDelegate::paint(QPainter *p, const QStyleOptionViewItem &opti
         p->drawText(QRect(card.left() + 5, card.top(), 14, card.height()),
                     Qt::AlignCenter, u"⋮⋮"_qs);
 
-        const QRect thumbRect(card.left() + 21, card.top() + 4, 38, card.height() - 8);
+        const int thumbDim = std::max(32, card.height() - 8);
+        const QRect thumbRect(card.left() + 21, card.top() + 4, thumbDim, thumbDim);
         if (!thumb.isNull()) {
             const QSize target = thumb.size().scaled(thumbRect.size() * dpr, Qt::KeepAspectRatio);
             QImage s = thumb.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
@@ -423,45 +537,54 @@ void CatalogSidebarDelegate::paint(QPainter *p, const QStyleOptionViewItem &opti
                          thumbRect.y() + (thumbRect.height() - ls.height()) / 2, s);
         }
 
-        const int textLeft = thumbRect.right() + 7;
-        const int textW = std::max(20, card.right() - 34 - textLeft);
+        if (!m_photoOnly) {
+            const int textLeft = thumbRect.right() + 7;
+            const int textW = std::max(20, card.right() - 34 - textLeft);
 
-        QFont idFont = option.font;
-        idFont.setPointSize(9);
-        idFont.setBold(true);
-        p->setFont(idFont);
-        p->setPen(textPrimary);
-        const QFontMetrics idFm(idFont);
-        p->drawText(QRect(textLeft, card.top() + 5, textW, 17), Qt::AlignLeft | Qt::AlignVCenter,
-                    idFm.elidedText(QString::fromLatin1(item->id()), Qt::ElideRight, textW));
+            QFont idFont = option.font;
+            idFont.setPointSize(9);
+            idFont.setBold(true);
+            p->setFont(idFont);
+            p->setPen(textPrimary);
+            const QFontMetrics idFm(idFont);
+            const QString idWithSets = (setCount > 0)
+                ? tr("%1  ·  %2 sets").arg(QString::fromLatin1(item->id())).arg(setCount)
+                : QString::fromLatin1(item->id());
+            p->drawText(QRect(textLeft, card.top() + 5, textW, 17), Qt::AlignLeft | Qt::AlignVCenter,
+                        idFm.elidedText(idWithSets, Qt::ElideRight, textW));
 
-        QFont nameFont = option.font;
-        nameFont.setPointSize(8);
-        nameFont.setBold(false);
-        p->setFont(nameFont);
-        p->setPen(textMuted);
-        const QFontMetrics nameFm(nameFont);
-        p->drawText(QRect(textLeft, card.top() + 22, textW, 17), Qt::AlignLeft | Qt::AlignVCenter,
-                    nameFm.elidedText(item->name(), Qt::ElideRight, textW));
+            QFont nameFont = option.font;
+            nameFont.setPointSize(8);
+            nameFont.setBold(false);
+            p->setFont(nameFont);
+            p->setPen(textMuted);
+            const QFontMetrics nameFm(nameFont);
+            p->drawText(QRect(textLeft, card.top() + 22, textW, 17), Qt::AlignLeft | Qt::AlignVCenter,
+                        nameFm.elidedText(item->name(), Qt::ElideRight, textW));
+        } else {
+            drawSetBadge(QRect(thumbRect.right() + 6, card.top() + 6, 48, card.height() - 12), false);
+        }
     }
 
-    // Crisp '+' quick-add button
-    const QRect plusR = plusButtonRect(option.rect);
-    const QColor plusBg = plusHovered
-        ? QColor(u"#EEAC28"_qs)
-        : (hovered ? QColor(u"#1a7f8a"_qs) : (m_darkMode ? QColor(u"#2b333d"_qs) : QColor(u"#e2e8f0"_qs)));
-    const QColor plusFg = plusHovered
-        ? QColor(u"#111827"_qs)
-        : (hovered ? QColor(u"#ffffff"_qs) : textPrimary);
-    p->setPen(Qt::NoPen);
-    p->setBrush(plusBg);
-    p->drawRoundedRect(plusR, 6.0, 6.0);
-    QFont pf = option.font;
-    pf.setPointSize(11);
-    pf.setBold(true);
-    p->setFont(pf);
-    p->setPen(plusFg);
-    p->drawText(plusR.adjusted(0, -1, 0, 0), Qt::AlignCenter, u"+"_qs);
+    // Crisp '+' quick-add button (always shown in text mode; shown on hover/select in photo-only)
+    if (!m_photoOnly || hovered || selected) {
+        const QRect plusR = plusButtonRect(option.rect);
+        const QColor plusBg = plusHovered
+            ? QColor(u"#EEAC28"_qs)
+            : (hovered ? QColor(u"#1a7f8a"_qs) : (m_darkMode ? QColor(u"#2b333d"_qs) : QColor(u"#e2e8f0"_qs)));
+        const QColor plusFg = plusHovered
+            ? QColor(u"#111827"_qs)
+            : (hovered ? QColor(u"#ffffff"_qs) : textPrimary);
+        p->setPen(Qt::NoPen);
+        p->setBrush(plusBg);
+        p->drawRoundedRect(plusR, 6.0, 6.0);
+        QFont pf = option.font;
+        pf.setPointSize(11);
+        pf.setBold(true);
+        p->setFont(pf);
+        p->setPen(plusFg);
+        p->drawText(plusR.adjusted(0, -1, 0, 0), Qt::AlignCenter, u"+"_qs);
+    }
 
     p->restore();
 }
@@ -490,6 +613,13 @@ CatalogSidebarListView::CatalogSidebarListView(CatalogSidebarModel *model,
     setGridMode(true);
 }
 
+const BrickLink::Color *CatalogSidebarListView::effectiveColor(const BrickLink::Item *item) const
+{
+    if (m_colorOverride)
+        return m_colorOverride;
+    return item ? item->defaultColor() : nullptr;
+}
+
 void CatalogSidebarListView::setGridMode(bool grid)
 {
     m_gridMode = grid;
@@ -515,11 +645,17 @@ void CatalogSidebarListView::updateGridMetrics()
 {
     const int vw = std::max(120, viewport()->width() - 4);
     if (m_gridMode) {
-        const int cols = (vw >= 220) ? 2 : 1;
-        const int cardW = std::max(108, vw / cols);
+        const int photoPx = m_delegate->photoSize();
+        const int desiredCardW = m_delegate->isPhotoOnly()
+            ? (photoPx + 22)
+            : std::max(104, photoPx + 42);
+        const int cols = std::clamp(vw / desiredCardW, 1, 8);
+        m_columnCount = cols;
+        const int cardW = std::max(60, vw / cols);
         m_delegate->setCardWidth(cardW);
-        setGridSize(QSize(cardW, 124));
+        setGridSize(QSize(cardW, m_delegate->cardHeight()));
     } else {
+        m_columnCount = 1;
         m_delegate->setCardWidth(vw);
         setGridSize(QSize());
     }
@@ -557,7 +693,7 @@ void CatalogSidebarListView::mouseMoveEvent(QMouseEvent *e)
         if ((e->pos() - m_pressPos).manhattanLength() >= QApplication::startDragDistance()) {
             m_dragPending = false;
             if (const auto *item = m_model->itemAt(m_pressIndex.row())) {
-                CockpitItemDrag::startDrag(this, item, item->defaultColor());
+                CockpitItemDrag::startDrag(this, item, effectiveColor(item));
                 return;
             }
         }
@@ -584,7 +720,7 @@ void CatalogSidebarListView::mouseReleaseEvent(QMouseEvent *e)
         const QModelIndex idx = indexAt(e->pos());
         if (idx == m_pressIndex && m_delegate->plusButtonRect(visualRect(idx)).contains(e->pos())) {
             if (const auto *item = m_model->itemAt(idx.row()))
-                emit quickAddRequested(item, item->defaultColor());
+                emit quickAddRequested(item, effectiveColor(item));
             e->accept();
             return;
         }
@@ -598,7 +734,7 @@ void CatalogSidebarListView::mouseDoubleClickEvent(QMouseEvent *e)
     const QModelIndex idx = indexAt(e->pos());
     if (e->button() == Qt::LeftButton && idx.isValid()) {
         if (const auto *item = m_model->itemAt(idx.row())) {
-            emit quickAddRequested(item, item->defaultColor());
+            emit quickAddRequested(item, effectiveColor(item));
             e->accept();
             return;
         }
@@ -618,6 +754,41 @@ void CatalogSidebarListView::leaveEvent(QEvent *e)
 // CatalogSidebarWidget
 // ============================================================================
 
+int CatalogSidebarWidget::setCountForItem(const BrickLink::Item *item)
+{
+    if (!item)
+        return 0;
+    auto &cache = setCountCache();
+    auto it = cache.constFind(item);
+    if (it != cache.constEnd())
+        return it.value();
+
+    const auto ai = item->appearsIn();
+    QSet<const BrickLink::Item *> sets;
+    for (auto cit = ai.constBegin(); cit != ai.constEnd(); ++cit) {
+        for (const auto &entry : cit.value()) {
+            if (entry.second)
+                sets.insert(entry.second);
+        }
+    }
+    const int count = int(sets.size());
+    cache.insert(item, count);
+    return count;
+}
+
+QByteArray CatalogSidebarWidget::baseNumericPartId(const QByteArray &id)
+{
+    QByteArray out;
+    int i = 0;
+    while (i < id.size() && !std::isdigit(static_cast<unsigned char>(id.at(i))))
+        ++i;
+    while (i < id.size() && std::isdigit(static_cast<unsigned char>(id.at(i)))) {
+        out.append(id.at(i));
+        ++i;
+    }
+    return out;
+}
+
 CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     : QFrame(parent)
 {
@@ -625,14 +796,22 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     setFrameShape(QFrame::NoFrame);
     setMinimumWidth(210);
 
+    // Load persisted v2.7 view options
+    m_photoSize = std::clamp(Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/PhotoSize"_qs, 64).toInt(), 40, 128);
+    m_photoOnly = Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/PhotoOnly"_qs, false).toBool();
+    m_sortMode = static_cast<SortMode>(std::clamp(Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/SortMode"_qs, int(SortPopular)).toInt(), 0, 2));
+    m_scanMode = static_cast<ScanMode>(std::clamp(Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/ScanMode"_qs, int(ScanRecentStrip)).toInt(), 0, 2));
+    m_colorSyncEnabled = Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/ColorSync"_qs, true).toBool();
+    const bool initGrid = Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/GridMode"_qs, true).toBool();
+
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(8, 8, 8, 6);
-    root->setSpacing(6);
+    root->setSpacing(5);
 
-    // 1. Sticky compact search box (debounced 120 ms)
+    // 1. Sticky compact search box with crisp clear '×' button (debounced 120 ms)
     m_searchEdit = new QLineEdit(this);
     m_searchEdit->setObjectName(u"CockpitCatalogSearch"_qs);
-    m_searchEdit->setPlaceholderText(tr("Search full catalog (part #, name)…"));
+    m_searchEdit->setPlaceholderText(tr("Search catalog (part #, name)…"));
     m_searchEdit->setClearButtonEnabled(true);
     root->addWidget(m_searchEdit);
 
@@ -642,7 +821,7 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     connect(m_searchEdit, &QLineEdit::textChanged, m_searchTimer, qOverload<>(&QTimer::start));
     connect(m_searchTimer, &QTimer::timeout, this, &CatalogSidebarWidget::refreshResults);
 
-    // 2. Type pills (Parts, Minifigs, Sets, All)
+    // 2. Type pills (Parts, Minifigs, Sets, All) — NO overwhelming Categories dropdown
     auto *pillsRow = new QHBoxLayout();
     pillsRow->setContentsMargins(0, 0, 0, 0);
     pillsRow->setSpacing(4);
@@ -670,38 +849,252 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
 
     connect(m_typeGroup, &QButtonGroup::idClicked, this, [this](int id) {
         m_typeFilter = char(id);
-        refreshCategories();
         refreshResults();
     });
 
-    // 3. Category dropdown + Grid/List toggle
-    auto *filterRow = new QHBoxLayout();
-    filterRow->setContentsMargins(0, 0, 0, 0);
-    filterRow->setSpacing(4);
+    // 3. Compact View Options bar: Sort | Photo Size Slider | Photo-Only | Grid/List
+    auto *optsRow = new QHBoxLayout();
+    optsRow->setContentsMargins(0, 0, 0, 0);
+    optsRow->setSpacing(4);
 
-    m_categoryCombo = new QComboBox(this);
-    m_categoryCombo->setObjectName(u"CatalogCategoryCombo"_qs);
-    m_categoryCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    m_categoryCombo->setMaxVisibleItems(20);
-    filterRow->addWidget(m_categoryCombo, 1);
+    m_sortCombo = new QComboBox(this);
+    m_sortCombo->setObjectName(u"CatalogSortCombo"_qs);
+    m_sortCombo->addItem(tr("Popular"), int(SortPopular));
+    m_sortCombo->addItem(tr("Part #"),  int(SortPartNo));
+    m_sortCombo->addItem(tr("Name"),    int(SortName));
+    m_sortCombo->setCurrentIndex(int(m_sortMode));
+    m_sortCombo->setToolTip(tr("Sort catalog by popularity (set count), Part #, or Name"));
+    connect(m_sortCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (idx >= 0)
+            setSortMode(static_cast<SortMode>(m_sortCombo->itemData(idx).toInt()));
+    });
+    optsRow->addWidget(m_sortCombo, 0);
+
+    m_photoSizeSlider = new QSlider(Qt::Horizontal, this);
+    m_photoSizeSlider->setObjectName(u"CatalogPhotoSizeSlider"_qs);
+    m_photoSizeSlider->setRange(0, 3);
+    m_photoSizeSlider->setSingleStep(1);
+    m_photoSizeSlider->setPageStep(1);
+    m_photoSizeSlider->setTickPosition(QSlider::NoTicks);
+    m_photoSizeSlider->setFixedWidth(56);
+    m_photoSizeSlider->setValue(photoSizeToStep(m_photoSize));
+    m_photoSizeSlider->setToolTip(tr("Thumbnail size (Small / Medium / Large / XL)"));
+    connect(m_photoSizeSlider, &QSlider::valueChanged, this, [this](int step) {
+        setPhotoSize(kPhotoSteps[std::clamp(step, 0, 3)]);
+    });
+    optsRow->addWidget(m_photoSizeSlider, 0);
+
+    m_photoOnlyBtn = new QToolButton(this);
+    m_photoOnlyBtn->setObjectName(u"CatalogPhotoOnlyBtn"_qs);
+    m_photoOnlyBtn->setCheckable(true);
+    m_photoOnlyBtn->setChecked(m_photoOnly);
+    m_photoOnlyBtn->setText(tr("Photo"));
+    m_photoOnlyBtn->setToolTip(tr("Photo-only cards (hide text; hover shows full details)"));
+    m_photoOnlyBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_photoOnlyBtn, &QToolButton::toggled, this, &CatalogSidebarWidget::setPhotoOnly);
+    optsRow->addWidget(m_photoOnlyBtn, 0);
 
     m_viewModeBtn = new QToolButton(this);
     m_viewModeBtn->setObjectName(u"CatalogViewModeBtn"_qs);
     m_viewModeBtn->setCursor(Qt::PointingHandCursor);
-    m_viewModeBtn->setToolTip(tr("Switch between 2-column Grid and compact List view"));
-    m_viewModeBtn->setText(tr("☰ List"));
+    m_viewModeBtn->setToolTip(tr("Switch between auto-fit Grid and compact List view"));
     connect(m_viewModeBtn, &QToolButton::clicked, this, [this]() {
         setGridMode(!isGridMode());
     });
-    filterRow->addWidget(m_viewModeBtn);
-    root->addLayout(filterRow);
+    optsRow->addWidget(m_viewModeBtn, 0);
+    optsRow->addStretch(1);
+    root->addLayout(optsRow);
 
-    connect(m_categoryCombo, &QComboBox::currentIndexChanged, this, [this]() {
-        if (!m_updatingCategories)
-            refreshResults();
+    // 4. Quick Color pill bar + Sync with Smart Colors
+    m_colorBar = new QFrame(this);
+    m_colorBar->setObjectName(u"CatalogQuickColorBar"_qs);
+    auto *colorLay = new QHBoxLayout(m_colorBar);
+    colorLay->setContentsMargins(4, 3, 4, 3);
+    colorLay->setSpacing(3);
+
+    m_activeColorBtn = new QToolButton(m_colorBar);
+    m_activeColorBtn->setObjectName(u"CatalogActiveColorBtn"_qs);
+    m_activeColorBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_activeColorBtn->setCursor(Qt::PointingHandCursor);
+    m_activeColorBtn->setToolTip(tr("Pick any BrickLink color for Catalog thumbnails & quick-add"));
+    connect(m_activeColorBtn, &QToolButton::clicked, this, &CatalogSidebarWidget::openMoreColorsMenu);
+    colorLay->addWidget(m_activeColorBtn);
+
+    static constexpr uint kCommonColorIds[] = { 11, 1, 86, 85, 5, 7, 3, 88 };
+    for (uint cid : kCommonColorIds) {
+        const auto *col = BrickLink::core() ? BrickLink::core()->color(cid) : nullptr;
+        if (!col)
+            continue;
+        auto *sw = new QToolButton(m_colorBar);
+        sw->setObjectName(u"CatalogSwatch_%1"_qs.arg(cid));
+        sw->setProperty("colorId", cid);
+        sw->setFixedSize(16, 16);
+        sw->setIconSize(QSize(14, 14));
+        sw->setIcon(makeColorSwatchIcon(col->color(), 14));
+        sw->setToolTip(col->name());
+        sw->setCursor(Qt::PointingHandCursor);
+        sw->setAutoRaise(true);
+        connect(sw, &QToolButton::clicked, this, [this, col]() { setSelectedColor(col, false); });
+        m_swatchButtons.append(sw);
+        colorLay->addWidget(sw);
+    }
+
+    colorLay->addStretch(1);
+
+    m_colorAnyBtn = new QToolButton(m_colorBar);
+    m_colorAnyBtn->setObjectName(u"CatalogColorAnyBtn"_qs);
+    m_colorAnyBtn->setText(tr("Any"));
+    m_colorAnyBtn->setToolTip(tr("Reset Catalog color to default"));
+    m_colorAnyBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_colorAnyBtn, &QToolButton::clicked, this, [this]() { setSelectedColor(nullptr, false); });
+    colorLay->addWidget(m_colorAnyBtn);
+
+    m_colorSyncBtn = new QToolButton(m_colorBar);
+    m_colorSyncBtn->setObjectName(u"CatalogColorSyncBtn"_qs);
+    m_colorSyncBtn->setCheckable(true);
+    m_colorSyncBtn->setChecked(m_colorSyncEnabled);
+    m_colorSyncBtn->setText(u"⇄"_qs);
+    m_colorSyncBtn->setToolTip(tr("Sync Catalog Quick Color with Smart Colors panel"));
+    m_colorSyncBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_colorSyncBtn, &QToolButton::toggled, this, &CatalogSidebarWidget::setColorSyncEnabled);
+    colorLay->addWidget(m_colorSyncBtn);
+
+    root->addWidget(m_colorBar);
+    rebuildQuickColorBar();
+
+    // 5. On Scan mode selector
+    auto *scanRow = new QHBoxLayout();
+    scanRow->setContentsMargins(0, 0, 0, 0);
+    scanRow->setSpacing(4);
+    auto *scanLbl = new QLabel(tr("On Scan:"), this);
+    scanLbl->setObjectName(u"CatalogScanLabel"_qs);
+    scanRow->addWidget(scanLbl);
+
+    m_scanModeCombo = new QComboBox(this);
+    m_scanModeCombo->setObjectName(u"CatalogScanModeCombo"_qs);
+    m_scanModeCombo->addItem(tr("Recent Scans + See Nearby"), int(ScanRecentStrip));
+    m_scanModeCombo->addItem(tr("Auto-jump to Category"),     int(ScanAutoJump));
+    m_scanModeCombo->addItem(tr("Pinned Top Card"),           int(ScanPinnedCard));
+    m_scanModeCombo->setCurrentIndex(int(m_scanMode));
+    m_scanModeCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    connect(m_scanModeCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (idx >= 0)
+            setScanMode(static_cast<ScanMode>(m_scanModeCombo->itemData(idx).toInt()));
     });
+    scanRow->addWidget(m_scanModeCombo, 1);
+    root->addLayout(scanRow);
 
-    // 4. Discovery hint + result count
+    // 5a. Recent Scans horizontal strip + 1-click See Nearby
+    m_recentScansBar = new QFrame(this);
+    m_recentScansBar->setObjectName(u"CatalogRecentScansBar"_qs);
+    auto *rsOuter = new QHBoxLayout(m_recentScansBar);
+    rsOuter->setContentsMargins(4, 3, 4, 3);
+    rsOuter->setSpacing(4);
+    m_recentScansLayout = new QHBoxLayout();
+    m_recentScansLayout->setContentsMargins(0, 0, 0, 0);
+    m_recentScansLayout->setSpacing(3);
+    rsOuter->addLayout(m_recentScansLayout, 1);
+    m_seeNearbyBtn = new QToolButton(m_recentScansBar);
+    m_seeNearbyBtn->setObjectName(u"CatalogSeeNearbyBtn"_qs);
+    m_seeNearbyBtn->setText(tr("See Nearby"));
+    m_seeNearbyBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_seeNearbyBtn, &QToolButton::clicked, this, [this]() {
+        if (!m_recentScans.isEmpty())
+            jumpToItem(m_recentScans.constFirst().item);
+    });
+    rsOuter->addWidget(m_seeNearbyBtn, 0);
+    m_recentScansBar->setVisible(false);
+    root->addWidget(m_recentScansBar);
+
+    // 5b. Pinned Top Card (does not scroll catalog)
+    m_pinnedScanCard = new QFrame(this);
+    m_pinnedScanCard->setObjectName(u"CatalogPinnedScanCard"_qs);
+    m_pinnedScanCard->setCursor(Qt::OpenHandCursor);
+    m_pinnedScanCard->installEventFilter(this);
+    auto *pinLay = new QHBoxLayout(m_pinnedScanCard);
+    pinLay->setContentsMargins(6, 4, 6, 4);
+    pinLay->setSpacing(6);
+    m_pinnedThumb = new QLabel(m_pinnedScanCard);
+    m_pinnedThumb->setFixedSize(34, 34);
+    m_pinnedThumb->setAlignment(Qt::AlignCenter);
+    pinLay->addWidget(m_pinnedThumb);
+    m_pinnedText = new QLabel(m_pinnedScanCard);
+    m_pinnedText->setWordWrap(true);
+    pinLay->addWidget(m_pinnedText, 1);
+    m_pinnedNearbyBtn = new QToolButton(m_pinnedScanCard);
+    m_pinnedNearbyBtn->setObjectName(u"CatalogPinnedNearbyBtn"_qs);
+    m_pinnedNearbyBtn->setText(tr("Nearby"));
+    m_pinnedNearbyBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_pinnedNearbyBtn, &QToolButton::clicked, this, [this]() {
+        if (!m_recentScans.isEmpty())
+            jumpToItem(m_recentScans.constFirst().item);
+    });
+    pinLay->addWidget(m_pinnedNearbyBtn);
+    m_pinnedAddBtn = new QToolButton(m_pinnedScanCard);
+    m_pinnedAddBtn->setObjectName(u"CatalogPinnedAddBtn"_qs);
+    m_pinnedAddBtn->setText(u"+"_qs);
+    m_pinnedAddBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_pinnedAddBtn, &QToolButton::clicked, this, [this]() {
+        if (!m_recentScans.isEmpty()) {
+            const auto &e = m_recentScans.constFirst();
+            emit itemQuickAddRequested(e.item, m_selectedColor ? m_selectedColor : (e.color ? e.color : e.item->defaultColor()));
+        }
+    });
+    pinLay->addWidget(m_pinnedAddBtn);
+    m_pinnedScanCard->setVisible(false);
+    root->addWidget(m_pinnedScanCard);
+
+    // 6. Active Jump filter banner (Category + Part-# neighbors) with '×' clear button
+    m_jumpBanner = new QFrame(this);
+    m_jumpBanner->setObjectName(u"CatalogJumpBanner"_qs);
+    auto *jbVert = new QVBoxLayout(m_jumpBanner);
+    jbVert->setContentsMargins(6, 4, 6, 4);
+    jbVert->setSpacing(4);
+    auto *jbTop = new QHBoxLayout();
+    jbTop->setContentsMargins(0, 0, 0, 0);
+    jbTop->setSpacing(4);
+    m_jumpLabel = new QLabel(m_jumpBanner);
+    m_jumpLabel->setObjectName(u"CatalogJumpLabel"_qs);
+    m_jumpLabel->setWordWrap(true);
+    jbTop->addWidget(m_jumpLabel, 1);
+    m_jumpClearBtn = new QToolButton(m_jumpBanner);
+    m_jumpClearBtn->setObjectName(u"CatalogJumpClearBtn"_qs);
+    m_jumpClearBtn->setText(u"×"_qs);
+    m_jumpClearBtn->setToolTip(tr("Clear Category & Nearby filter"));
+    m_jumpClearBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_jumpClearBtn, &QToolButton::clicked, this, &CatalogSidebarWidget::clearJumpFilter);
+    jbTop->addWidget(m_jumpClearBtn, 0);
+    jbVert->addLayout(jbTop);
+
+    auto *jbScope = new QHBoxLayout();
+    jbScope->setContentsMargins(0, 0, 0, 0);
+    jbScope->setSpacing(3);
+    m_jumpScopeGroup = new QButtonGroup(this);
+    m_jumpScopeGroup->setExclusive(true);
+    auto makeScope = [&](const QString &lbl, const QString &obj, JumpScope sc) {
+        auto *b = new QToolButton(m_jumpBanner);
+        b->setObjectName(obj);
+        b->setProperty("catalogPill", true);
+        b->setText(lbl);
+        b->setCheckable(true);
+        b->setCursor(Qt::PointingHandCursor);
+        m_jumpScopeGroup->addButton(b, int(sc));
+        jbScope->addWidget(b);
+        return b;
+    };
+    m_jumpAllBtn    = makeScope(tr("All Related"), u"CatalogJumpAll"_qs,      JumpAllRelated);
+    m_jumpNearbyBtn = makeScope(tr("Nearby #"),    u"CatalogJumpNearby"_qs,   JumpNearbyOnly);
+    m_jumpCatBtn    = makeScope(tr("Category"),    u"CatalogJumpCategory"_qs, JumpCategoryOnly);
+    m_jumpAllBtn->setChecked(true);
+    jbScope->addStretch(1);
+    jbVert->addLayout(jbScope);
+    connect(m_jumpScopeGroup, &QButtonGroup::idClicked, this, [this](int id) {
+        setJumpScope(static_cast<JumpScope>(id));
+    });
+    m_jumpBanner->setVisible(false);
+    root->addWidget(m_jumpBanner);
+
+    // 7. Discovery hint + result count
     m_hintLabel = new QLabel(tr("⋮⋮ Drag any part into your list or onto a drawer, or click +"), this);
     m_hintLabel->setObjectName(u"CatalogHintLabel"_qs);
     m_hintLabel->setWordWrap(true);
@@ -711,9 +1104,11 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     m_countLabel->setObjectName(u"CatalogCountLabel"_qs);
     root->addWidget(m_countLabel);
 
-    // 5. Fast virtualized visual card grid / list
+    // 8. Fast virtualized visual card grid / list
     m_model = new CatalogSidebarModel(this);
     m_delegate = new CatalogSidebarDelegate(this);
+    m_delegate->setPhotoSize(m_photoSize);
+    m_delegate->setPhotoOnly(m_photoOnly);
     m_listView = new CatalogSidebarListView(m_model, m_delegate, this);
     root->addWidget(m_listView, 1);
 
@@ -722,7 +1117,6 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     connect(m_listView, &CatalogSidebarListView::quickAddRequested,
             this, &CatalogSidebarWidget::itemQuickAddRequested);
 
-    // Lazy-load next page when scrolled near bottom
     connect(m_listView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int val) {
         auto *sb = m_listView->verticalScrollBar();
         if (sb && sb->maximum() > 0 && val >= sb->maximum() - 240 && m_model->canFetchMore(QModelIndex()))
@@ -737,8 +1131,8 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     connect(m_classicBtn, &QPushButton::clicked, this, &CatalogSidebarWidget::openClassicCatalogRequested);
     root->addWidget(m_classicBtn, 0, Qt::AlignRight);
 
+    setGridMode(initGrid);
     applyTheme();
-    refreshCategories();
     refreshResults();
 }
 
@@ -747,6 +1141,47 @@ void CatalogSidebarWidget::changeEvent(QEvent *e)
     QFrame::changeEvent(e);
     if (e->type() == QEvent::ApplicationPaletteChange || e->type() == QEvent::PaletteChange)
         applyTheme();
+}
+
+bool CatalogSidebarWidget::eventFilter(QObject *watched, QEvent *event)
+{
+    auto *w = qobject_cast<QWidget *>(watched);
+    if (w && m_scanDragTargets.contains(w)) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            if (me->button() == Qt::LeftButton) {
+                m_scanDragStartPos = me->pos();
+                m_scanDragWidget = w;
+            }
+        } else if (event->type() == QEvent::MouseMove) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            if ((me->buttons() & Qt::LeftButton) && m_scanDragWidget == w) {
+                if ((me->pos() - m_scanDragStartPos).manhattanLength() >= QApplication::startDragDistance()) {
+                    m_scanDragWidget.clear();
+                    const auto entry = m_scanDragTargets.value(w);
+                    if (entry.item) {
+                        const auto *col = m_selectedColor ? m_selectedColor : (entry.color ? entry.color : entry.item->defaultColor());
+                        CockpitItemDrag::startDrag(w, entry.item, col);
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return QFrame::eventFilter(watched, event);
+}
+
+void CatalogSidebarWidget::updateSearchClearIcon()
+{
+    if (!m_searchEdit)
+        return;
+    const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+    for (QAction *act : m_searchEdit->actions()) {
+        if (act->objectName() == u"_q_qlineeditclearaction"_qs) {
+            act->setIcon(makeClearIcon(dark));
+            break;
+        }
+    }
 }
 
 void CatalogSidebarWidget::applyTheme()
@@ -768,82 +1203,49 @@ void CatalogSidebarWidget::applyTheme()
     const QString teal    = u"#1a7f8a"_qs;
 
     setStyleSheet(QStringLiteral(R"(
-        QFrame#CatalogSidebarWidget {
-            background: %1;
-            color: %4;
-        }
+        QFrame#CatalogSidebarWidget { background: %1; color: %4; }
         QLineEdit#CockpitCatalogSearch {
-            background: %2;
-            color: %4;
-            border: 1px solid %3;
-            border-radius: 7px;
-            padding: 6px 8px;
-            font-size: 12px;
+            background: %2; color: %4; border: 1px solid %3;
+            border-radius: 7px; padding: 5px 8px; font-size: 12px;
         }
-        QLineEdit#CockpitCatalogSearch:focus {
-            border-color: %6;
-        }
+        QLineEdit#CockpitCatalogSearch:focus { border-color: %6; }
         QToolButton[catalogPill="true"] {
-            background: %2;
-            color: %5;
-            border: 1px solid %3;
-            border-radius: 11px;
-            padding: 4px 6px;
-            font-size: 11px;
-            font-weight: 600;
+            background: %2; color: %5; border: 1px solid %3;
+            border-radius: 10px; padding: 3px 6px; font-size: 11px; font-weight: 600;
         }
         QToolButton[catalogPill="true"]:checked {
-            background: %7;
-            color: #ffffff;
-            border-color: %7;
+            background: %7; color: #ffffff; border-color: %7;
         }
-        QComboBox#CatalogCategoryCombo {
-            background: %2;
-            color: %4;
-            border: 1px solid %3;
-            border-radius: 6px;
-            padding: 4px 8px;
-            font-size: 11px;
+        QComboBox#CatalogSortCombo, QComboBox#CatalogScanModeCombo {
+            background: %2; color: %4; border: 1px solid %3;
+            border-radius: 6px; padding: 3px 6px; font-size: 11px;
         }
-        QToolButton#CatalogViewModeBtn {
-            background: %2;
-            color: %4;
-            border: 1px solid %3;
-            border-radius: 6px;
-            padding: 4px 8px;
-            font-size: 11px;
-            font-weight: 600;
+        QToolButton#CatalogViewModeBtn, QToolButton#CatalogPhotoOnlyBtn,
+        QToolButton#CatalogActiveColorBtn, QToolButton#CatalogColorAnyBtn,
+        QToolButton#CatalogColorSyncBtn, QToolButton#CatalogSeeNearbyBtn,
+        QToolButton#CatalogPinnedNearbyBtn, QToolButton#CatalogPinnedAddBtn,
+        QToolButton#CatalogJumpClearBtn {
+            background: %2; color: %4; border: 1px solid %3;
+            border-radius: 6px; padding: 3px 6px; font-size: 11px; font-weight: 600;
         }
-        QToolButton#CatalogViewModeBtn:hover {
-            border-color: %6;
+        QToolButton#CatalogPhotoOnlyBtn:checked, QToolButton#CatalogColorSyncBtn:checked {
+            background: %7; color: #ffffff; border-color: %7;
         }
-        QLabel#CatalogHintLabel {
-            color: %5;
-            font-size: 10px;
-            padding: 1px 2px;
+        QToolButton#CatalogViewModeBtn:hover, QToolButton#CatalogSeeNearbyBtn:hover,
+        QToolButton#CatalogJumpClearBtn:hover { border-color: %6; }
+        QFrame#CatalogQuickColorBar, QFrame#CatalogRecentScansBar,
+        QFrame#CatalogPinnedScanCard, QFrame#CatalogJumpBanner {
+            background: %2; border: 1px solid %3; border-radius: 7px;
         }
-        QLabel#CatalogCountLabel {
-            color: %5;
-            font-size: 10px;
-            font-weight: 600;
-            padding: 0 2px;
-        }
-        QListView#CockpitCatalogList {
-            background: transparent;
-            border: none;
-            outline: none;
-        }
-        QPushButton#CatalogClassicLink {
-            color: %5;
-            font-size: 11px;
-            border: none;
-            padding: 2px 4px;
-        }
-        QPushButton#CatalogClassicLink:hover {
-            color: %6;
-        }
+        QFrame#CatalogJumpBanner { border-color: %6; }
+        QLabel#CatalogHintLabel, QLabel#CatalogScanLabel { color: %5; font-size: 10px; padding: 1px 2px; }
+        QLabel#CatalogCountLabel, QLabel#CatalogJumpLabel { color: %4; font-size: 10px; font-weight: 600; padding: 0 2px; }
+        QListView#CockpitCatalogList { background: transparent; border: none; outline: none; }
+        QPushButton#CatalogClassicLink { color: %5; font-size: 11px; border: none; padding: 2px 4px; }
+        QPushButton#CatalogClassicLink:hover { color: %6; }
     )").arg(bg, cardBg, border, text, muted, accent, teal));
 
+    updateSearchClearIcon();
     if (m_listView)
         m_listView->viewport()->update();
     m_applyingTheme = false;
@@ -867,21 +1269,16 @@ void CatalogSidebarWidget::setItemTypeFilter(char typeId)
     m_typeFilter = typeId;
     if (auto *btn = m_typeGroup->button(int(typeId)))
         btn->setChecked(true);
-    refreshCategories();
     refreshResults();
 }
 
 void CatalogSidebarWidget::setCategoryFilter(uint categoryId)
 {
-    if (!m_categoryCombo)
-        return;
-    const int idx = m_categoryCombo->findData(categoryId);
-    m_categoryCombo->setCurrentIndex(idx >= 0 ? idx : 0);
-}
-
-uint CatalogSidebarWidget::categoryFilter() const
-{
-    return m_categoryCombo ? m_categoryCombo->currentData().toUInt() : 0u;
+    m_categoryFilter = categoryId;
+    if (categoryId == 0)
+        m_jumpSourceItem = nullptr;
+    updateJumpBannerUi();
+    refreshResults();
 }
 
 void CatalogSidebarWidget::setGridMode(bool grid)
@@ -891,11 +1288,343 @@ void CatalogSidebarWidget::setGridMode(bool grid)
     m_listView->setGridMode(grid);
     if (m_viewModeBtn)
         m_viewModeBtn->setText(grid ? tr("☰ List") : tr("⊞ Grid"));
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/Catalog/GridMode"_qs, grid);
 }
 
 bool CatalogSidebarWidget::isGridMode() const
 {
     return m_listView && m_listView->isGridMode();
+}
+
+void CatalogSidebarWidget::setPhotoSize(int px)
+{
+    px = std::clamp(px, 40, 128);
+    m_photoSize = px;
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/Catalog/PhotoSize"_qs, px);
+    if (m_photoSizeSlider) {
+        const QSignalBlocker b(m_photoSizeSlider);
+        m_photoSizeSlider->setValue(photoSizeToStep(px));
+    }
+    if (m_delegate)
+        m_delegate->setPhotoSize(px);
+    if (m_listView)
+        m_listView->updateGridMetrics();
+}
+
+void CatalogSidebarWidget::setPhotoOnly(bool on)
+{
+    m_photoOnly = on;
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/Catalog/PhotoOnly"_qs, on);
+    if (m_photoOnlyBtn) {
+        const QSignalBlocker b(m_photoOnlyBtn);
+        m_photoOnlyBtn->setChecked(on);
+    }
+    if (m_delegate)
+        m_delegate->setPhotoOnly(on);
+    if (m_listView)
+        m_listView->updateGridMetrics();
+}
+
+void CatalogSidebarWidget::setSortMode(SortMode mode)
+{
+    m_sortMode = mode;
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/Catalog/SortMode"_qs, int(mode));
+    if (m_sortCombo) {
+        const QSignalBlocker b(m_sortCombo);
+        const int idx = m_sortCombo->findData(int(mode));
+        if (idx >= 0)
+            m_sortCombo->setCurrentIndex(idx);
+    }
+    refreshResults();
+}
+
+int CatalogSidebarWidget::columnCount() const
+{
+    return m_listView ? m_listView->columnCount() : 1;
+}
+
+void CatalogSidebarWidget::setScanMode(ScanMode mode)
+{
+    m_scanMode = mode;
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/Catalog/ScanMode"_qs, int(mode));
+    if (m_scanModeCombo) {
+        const QSignalBlocker b(m_scanModeCombo);
+        const int idx = m_scanModeCombo->findData(int(mode));
+        if (idx >= 0)
+            m_scanModeCombo->setCurrentIndex(idx);
+    }
+    updateScanSectionVisibility();
+}
+
+void CatalogSidebarWidget::notifyScannedPart(const BrickLink::Item *item, const BrickLink::Color *color)
+{
+    if (!item)
+        return;
+
+    // Deduplicate and prepend to recent scans (keep up to 6)
+    for (int i = m_recentScans.size() - 1; i >= 0; --i) {
+        if (m_recentScans.at(i).item == item)
+            m_recentScans.removeAt(i);
+    }
+    m_recentScans.prepend({ item, color });
+    while (m_recentScans.size() > 6)
+        m_recentScans.removeLast();
+
+    rebuildRecentScansUi();
+    rebuildPinnedScanUi();
+    updateScanSectionVisibility();
+
+    if (m_scanMode == ScanAutoJump)
+        jumpToItem(item);
+}
+
+void CatalogSidebarWidget::rebuildRecentScansUi()
+{
+    if (!m_recentScansLayout)
+        return;
+    while (QLayoutItem *li = m_recentScansLayout->takeAt(0)) {
+        if (QWidget *w = li->widget()) {
+            m_scanDragTargets.remove(w);
+            w->deleteLater();
+        }
+        delete li;
+    }
+
+    const int maxShow = std::min<int>(int(m_recentScans.size()), 4);
+    for (int i = 0; i < maxShow; ++i) {
+        const auto &e = m_recentScans.at(i);
+        auto *chip = new QToolButton(m_recentScansBar);
+        chip->setObjectName(u"CatalogRecentChip_%1"_qs.arg(i));
+        chip->setText(QString::fromLatin1(e.item->id()));
+        chip->setToolTip(tr("%1 — %2\nClick to jump nearby, or drag into list")
+                             .arg(QString::fromLatin1(e.item->id()), e.item->name()));
+        chip->setCursor(Qt::OpenHandCursor);
+        chip->setAutoRaise(true);
+        if (BrickLink::core() && BrickLink::core()->pictureCache()) {
+            const auto *c = m_selectedColor ? m_selectedColor : (e.color ? e.color : e.item->defaultColor());
+            if (auto pic = BrickLink::core()->pictureCache()->picture(e.item, c, true);
+                pic && pic->isValid() && !pic->image().isNull()) {
+                chip->setIcon(QIcon(QPixmap::fromImage(pic->image().scaled(20, 20, Qt::KeepAspectRatio, Qt::SmoothTransformation))));
+                chip->setIconSize(QSize(18, 18));
+                chip->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            }
+        }
+        connect(chip, &QToolButton::clicked, this, [this, item = e.item]() { jumpToItem(item); });
+        m_scanDragTargets.insert(chip, e);
+        chip->installEventFilter(this);
+        m_recentScansLayout->addWidget(chip);
+    }
+    m_recentScansLayout->addStretch(1);
+}
+
+void CatalogSidebarWidget::rebuildPinnedScanUi()
+{
+    if (!m_pinnedScanCard)
+        return;
+    m_scanDragTargets.remove(m_pinnedScanCard);
+    if (m_recentScans.isEmpty())
+        return;
+
+    const auto &e = m_recentScans.constFirst();
+    m_scanDragTargets.insert(m_pinnedScanCard, e);
+    m_pinnedText->setText(u"<b>%1</b><br><span style='font-size:10px;'>%2</span>"_qs
+                              .arg(QString::fromLatin1(e.item->id()), e.item->name().toHtmlEscaped()));
+    QPixmap pm;
+    if (BrickLink::core() && BrickLink::core()->pictureCache()) {
+        const auto *c = m_selectedColor ? m_selectedColor : (e.color ? e.color : e.item->defaultColor());
+        if (auto pic = BrickLink::core()->pictureCache()->picture(e.item, c, true);
+            pic && pic->isValid() && !pic->image().isNull()) {
+            pm = QPixmap::fromImage(pic->image().scaled(32, 32, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        }
+    }
+    m_pinnedThumb->setPixmap(pm);
+}
+
+void CatalogSidebarWidget::updateScanSectionVisibility()
+{
+    const bool hasScans = !m_recentScans.isEmpty();
+    if (m_recentScansBar)
+        m_recentScansBar->setVisible(hasScans && m_scanMode == ScanRecentStrip);
+    if (m_pinnedScanCard)
+        m_pinnedScanCard->setVisible(hasScans && m_scanMode == ScanPinnedCard);
+}
+
+void CatalogSidebarWidget::setSelectedColor(const BrickLink::Color *color, bool fromSync)
+{
+    if (m_selectedColor == color)
+        return;
+    m_selectedColor = color;
+    if (m_delegate)
+        m_delegate->setColorOverride(color);
+    if (m_listView) {
+        m_listView->setColorOverride(color);
+        m_listView->viewport()->update();
+    }
+    rebuildQuickColorBar();
+    rebuildRecentScansUi();
+    rebuildPinnedScanUi();
+    if (!fromSync)
+        emit selectedColorChanged(color);
+}
+
+void CatalogSidebarWidget::setColorSyncEnabled(bool enabled)
+{
+    m_colorSyncEnabled = enabled;
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/Catalog/ColorSync"_qs, enabled);
+    if (m_colorSyncBtn) {
+        const QSignalBlocker b(m_colorSyncBtn);
+        m_colorSyncBtn->setChecked(enabled);
+    }
+}
+
+void CatalogSidebarWidget::rebuildQuickColorBar()
+{
+    if (!m_activeColorBtn)
+        return;
+    if (m_selectedColor) {
+        m_activeColorBtn->setIcon(makeColorSwatchIcon(m_selectedColor->color(), 14));
+        QString nm = m_selectedColor->name();
+        if (nm.size() > 11)
+            nm = nm.left(10) + u"…"_qs;
+        m_activeColorBtn->setText(nm);
+        m_activeColorBtn->setToolTip(tr("Catalog color: %1 (click to choose another)").arg(m_selectedColor->name()));
+    } else {
+        m_activeColorBtn->setIcon(QIcon());
+        m_activeColorBtn->setText(tr("Color ▾"));
+        m_activeColorBtn->setToolTip(tr("Pick a color for Catalog thumbnails & quick-add"));
+    }
+    if (m_colorAnyBtn)
+        m_colorAnyBtn->setEnabled(m_selectedColor != nullptr);
+}
+
+void CatalogSidebarWidget::openMoreColorsMenu()
+{
+    if (!BrickLink::core())
+        return;
+    QMenu menu(this);
+    auto *anyAct = menu.addAction(tr("Any / Item Default"));
+    connect(anyAct, &QAction::triggered, this, [this]() { setSelectedColor(nullptr, false); });
+    menu.addSeparator();
+
+    QVector<const BrickLink::Color *> cols;
+    for (const auto &c : BrickLink::core()->colors()) {
+        if (c.id() > 0 && !c.name().isEmpty())
+            cols.append(&c);
+    }
+    std::sort(cols.begin(), cols.end(), [](const BrickLink::Color *a, const BrickLink::Color *b) {
+        return a->popularity() > b->popularity();
+    });
+    const int limit = std::min<int>(int(cols.size()), 36);
+    for (int i = 0; i < limit; ++i) {
+        const auto *c = cols.at(i);
+        auto *a = menu.addAction(makeColorSwatchIcon(c->color(), 14), c->name());
+        connect(a, &QAction::triggered, this, [this, c]() { setSelectedColor(c, false); });
+    }
+    menu.exec(m_activeColorBtn->mapToGlobal(QPoint(0, m_activeColorBtn->height())));
+}
+
+void CatalogSidebarWidget::jumpToItem(const BrickLink::Item *item)
+{
+    if (!item)
+        return;
+    m_jumpSourceItem = item;
+    m_categoryFilter = item->category() ? item->category()->id() : 0u;
+    m_jumpScope = JumpAllRelated;
+    if (m_jumpAllBtn)
+        m_jumpAllBtn->setChecked(true);
+
+    // Match the item's type filter so it is always visible
+    if (m_typeFilter != 0 && m_typeFilter != item->itemTypeId()) {
+        m_typeFilter = item->itemTypeId();
+        if (auto *btn = m_typeGroup->button(int(m_typeFilter)))
+            btn->setChecked(true);
+    }
+    // Clear search box so the jump view is unobstructed
+    m_searchTimer->stop();
+    if (m_searchEdit && !m_searchEdit->text().isEmpty()) {
+        const QSignalBlocker b(m_searchEdit);
+        m_searchEdit->clear();
+    }
+    if (m_delegate)
+        m_delegate->setHighlightedItem(item);
+
+    updateJumpBannerUi();
+    refreshResults();
+
+    if (m_model && m_listView) {
+        const int row = m_model->rowForItem(item);
+        if (row >= 0) {
+            m_model->ensureRowVisible(row);
+            const QModelIndex idx = m_model->index(row, 0);
+            m_listView->setCurrentIndex(idx);
+            m_listView->scrollTo(idx, QAbstractItemView::PositionAtCenter);
+        }
+    }
+}
+
+void CatalogSidebarWidget::jumpToCategory(const BrickLink::Category *category, const BrickLink::Item *focusItem)
+{
+    if (focusItem) {
+        jumpToItem(focusItem);
+        return;
+    }
+    if (!category)
+        return;
+    m_jumpSourceItem = nullptr;
+    m_categoryFilter = category->id();
+    m_jumpScope = JumpCategoryOnly;
+    if (m_jumpCatBtn)
+        m_jumpCatBtn->setChecked(true);
+    if (m_delegate)
+        m_delegate->setHighlightedItem(nullptr);
+    updateJumpBannerUi();
+    refreshResults();
+}
+
+void CatalogSidebarWidget::setJumpScope(JumpScope scope)
+{
+    m_jumpScope = scope;
+    if (auto *btn = m_jumpScopeGroup ? m_jumpScopeGroup->button(int(scope)) : nullptr)
+        btn->setChecked(true);
+    refreshResults();
+}
+
+void CatalogSidebarWidget::clearJumpFilter()
+{
+    m_jumpSourceItem = nullptr;
+    m_categoryFilter = 0;
+    m_jumpScope = JumpAllRelated;
+    if (m_delegate)
+        m_delegate->setHighlightedItem(nullptr);
+    updateJumpBannerUi();
+    refreshResults();
+}
+
+void CatalogSidebarWidget::updateJumpBannerUi()
+{
+    if (!m_jumpBanner)
+        return;
+    const bool active = isJumpFilterActive();
+    m_jumpBanner->setVisible(active);
+    if (!active)
+        return;
+
+    const auto *cat = (m_categoryFilter && BrickLink::core()) ? BrickLink::core()->category(m_categoryFilter) : nullptr;
+    const QString catName = cat ? cat->name() : QString();
+    if (m_jumpSourceItem) {
+        m_jumpLabel->setText(catName.isEmpty()
+            ? tr("Nearby %1").arg(QString::fromLatin1(m_jumpSourceItem->id()))
+            : tr("Nearby %1 · %2").arg(QString::fromLatin1(m_jumpSourceItem->id()), catName));
+    } else {
+        m_jumpLabel->setText(tr("Category: %1").arg(catName));
+    }
+    const bool hasSource = (m_jumpSourceItem != nullptr);
+    if (m_jumpAllBtn)
+        m_jumpAllBtn->setVisible(hasSource);
+    if (m_jumpNearbyBtn)
+        m_jumpNearbyBtn->setVisible(hasSource);
+    if (m_jumpCatBtn)
+        m_jumpCatBtn->setVisible(m_categoryFilter != 0);
 }
 
 int CatalogSidebarWidget::resultCount() const
@@ -923,42 +1652,8 @@ bool CatalogSidebarWidget::triggerQuickAddSelected()
     const auto *item = selectedItem();
     if (!item)
         return false;
-    emit itemQuickAddRequested(item, item->defaultColor());
+    emit itemQuickAddRequested(item, m_selectedColor ? m_selectedColor : item->defaultColor());
     return true;
-}
-
-void CatalogSidebarWidget::refreshCategories()
-{
-    if (!m_categoryCombo || !BrickLink::core())
-        return;
-    m_updatingCategories = true;
-    const uint prevCat = m_categoryCombo->currentData().toUInt();
-    m_categoryCombo->clear();
-    m_categoryCombo->addItem(tr("All Categories"), 0u);
-
-    QSet<uint> activeCatIds;
-    for (const auto &it : BrickLink::core()->items()) {
-        if (m_typeFilter != 0 && it.itemTypeId() != m_typeFilter)
-            continue;
-        if (it.category())
-            activeCatIds.insert(it.category()->id());
-    }
-
-    QVector<const BrickLink::Category *> cats;
-    cats.reserve(activeCatIds.size());
-    for (const auto &cat : BrickLink::core()->categories()) {
-        if (activeCatIds.contains(cat.id()))
-            cats.append(&cat);
-    }
-    std::sort(cats.begin(), cats.end(), [](const BrickLink::Category *a, const BrickLink::Category *b) {
-        return a->name().compare(b->name(), Qt::CaseInsensitive) < 0;
-    });
-    for (const auto *cat : std::as_const(cats))
-        m_categoryCombo->addItem(cat->name(), cat->id());
-
-    const int restored = m_categoryCombo->findData(prevCat);
-    m_categoryCombo->setCurrentIndex(restored >= 0 ? restored : 0);
-    m_updatingCategories = false;
 }
 
 QString CatalogSidebarWidget::typePluralLabel() const
@@ -994,20 +1689,76 @@ void CatalogSidebarWidget::refreshResults()
         return;
 
     const QString query = m_searchEdit ? m_searchEdit->text().trimmed() : QString();
-    const uint catFilter = m_categoryCombo ? m_categoryCombo->currentData().toUInt() : 0u;
-
-    QVector<const BrickLink::Item *> matches;
     const auto &allItems = BrickLink::core()->items();
 
-    if (query.isEmpty()) {
+    auto sortSlice = [this](QVector<const BrickLink::Item *> &vec) {
+        if (m_sortMode == SortPopular) {
+            std::stable_sort(vec.begin(), vec.end(), [](const BrickLink::Item *a, const BrickLink::Item *b) {
+                const int sa = setCountForItem(a);
+                const int sb = setCountForItem(b);
+                if (sa != sb)
+                    return sa > sb;
+                return a->id() < b->id();
+            });
+        } else if (m_sortMode == SortPartNo) {
+            std::stable_sort(vec.begin(), vec.end(), [](const BrickLink::Item *a, const BrickLink::Item *b) {
+                return a->id() < b->id();
+            });
+        } else {
+            std::stable_sort(vec.begin(), vec.end(), [](const BrickLink::Item *a, const BrickLink::Item *b) {
+                return a->name().compare(b->name(), Qt::CaseInsensitive) < 0;
+            });
+        }
+    };
+
+    QVector<const BrickLink::Item *> matches;
+
+    // Special Jump view: Nearby Part #s (base numeric prefix + mold variants) + Same Category
+    if (m_jumpSourceItem && query.isEmpty()) {
+        const QByteArray baseNum = baseNumericPartId(m_jumpSourceItem->id());
+        QSet<const BrickLink::Item *> relSet;
+        for (const auto *rm : m_jumpSourceItem->relationshipMatches()) {
+            if (!rm)
+                continue;
+            for (const auto *it : rm->items()) {
+                if (it)
+                    relSet.insert(it);
+            }
+        }
+
+        QVector<const BrickLink::Item *> nearby;
+        QVector<const BrickLink::Item *> sameCat;
+        for (const auto &it : allItems) {
+            if (&it == m_jumpSourceItem)
+                continue;
+            if (m_typeFilter != 0 && it.itemTypeId() != m_typeFilter)
+                continue;
+            const bool isNearby = relSet.contains(&it)
+                || (!baseNum.isEmpty() && baseNumericPartId(it.id()) == baseNum);
+            const bool isSameCat = (m_categoryFilter != 0 && it.category() && it.category()->id() == m_categoryFilter);
+
+            if (isNearby && (m_jumpScope == JumpAllRelated || m_jumpScope == JumpNearbyOnly))
+                nearby.append(&it);
+            else if (isSameCat && (m_jumpScope == JumpAllRelated || m_jumpScope == JumpCategoryOnly))
+                sameCat.append(&it);
+        }
+        sortSlice(nearby);
+        sortSlice(sameCat);
+
+        matches.reserve(1 + nearby.size() + sameCat.size());
+        matches.append(m_jumpSourceItem);
+        matches.append(nearby);
+        matches.append(sameCat);
+    } else if (query.isEmpty()) {
         matches.reserve(std::min<int>(int(allItems.size()), 70000));
         for (const auto &it : allItems) {
             if (m_typeFilter != 0 && it.itemTypeId() != m_typeFilter)
                 continue;
-            if (catFilter != 0 && (!it.category() || it.category()->id() != catFilter))
+            if (m_categoryFilter != 0 && (!it.category() || it.category()->id() != m_categoryFilter))
                 continue;
             matches.append(&it);
         }
+        sortSlice(matches);
     } else {
         const QString qLower = query.toLower();
         const QByteArray qLatin = qLower.toLatin1();
@@ -1023,7 +1774,7 @@ void CatalogSidebarWidget::refreshResults()
         for (const auto &it : allItems) {
             if (m_typeFilter != 0 && it.itemTypeId() != m_typeFilter)
                 continue;
-            if (catFilter != 0 && (!it.category() || it.category()->id() != catFilter))
+            if (m_categoryFilter != 0 && (!it.category() || it.category()->id() != m_categoryFilter))
                 continue;
 
             const QByteArray idLow = it.id().toLower();
@@ -1049,9 +1800,17 @@ void CatalogSidebarWidget::refreshResults()
             if (rank >= 0)
                 scored.append({ &it, rank });
         }
-        std::stable_sort(scored.begin(), scored.end(), [](const Ranked &a, const Ranked &b) {
+        std::stable_sort(scored.begin(), scored.end(), [this](const Ranked &a, const Ranked &b) {
             if (a.rank != b.rank)
                 return a.rank < b.rank;
+            if (m_sortMode == SortPopular) {
+                const int sa = setCountForItem(a.item);
+                const int sb = setCountForItem(b.item);
+                if (sa != sb)
+                    return sa > sb;
+            } else if (m_sortMode == SortName) {
+                return a.item->name().compare(b.item->name(), Qt::CaseInsensitive) < 0;
+            }
             return a.item->id().size() < b.item->id().size();
         });
         matches.reserve(scored.size());

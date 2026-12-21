@@ -719,7 +719,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     hLayout->setContentsMargins(8, 5, 8, 5);
     hLayout->setSpacing(5);
 
-    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.6"), m_headerBar);
+    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.7"), m_headerBar);
     m_brandBadge->setObjectName(u"CockpitBrandBadge"_qs);
 
     m_docTitleEdit = new QLineEdit(tr("Untitled"), m_headerBar);
@@ -2152,8 +2152,18 @@ QWidget *CockpitInspectorWidget::buildScanPage()
     m_variantSubLabel = new QLabel(m_compareCard);
     m_variantSubLabel->setObjectName(u"CockpitMutedSmall"_qs);
     m_variantSubLabel->setWordWrap(true);
+    m_variantCategoryChip = new QToolButton(m_compareCard);
+    m_variantCategoryChip->setObjectName(u"CockpitVariantCategoryChip"_qs);
+    m_variantCategoryChip->setCursor(Qt::PointingHandCursor);
+    m_variantCategoryChip->setToolTip(tr("Jump to this Category & Nearby parts in Catalog"));
+    m_variantCategoryChip->setVisible(false);
+    connect(m_variantCategoryChip, &QToolButton::clicked, this, [this]() {
+        if (m_variantCurrentItem)
+            emit showInCatalogRequested(m_variantCurrentItem);
+    });
     varInfo->addWidget(m_variantTitleLabel);
     varInfo->addWidget(m_variantSubLabel);
+    varInfo->addWidget(m_variantCategoryChip, 0, Qt::AlignLeft);
     varInfo->addStretch(1);
 
     cmpRow->addWidget(m_capturedPhotoLabel);
@@ -2972,6 +2982,15 @@ void CockpitInspectorWidget::refreshScanTab()
             }
             m_variantTitleLabel->setText(QString::fromLatin1(item->id()));
             m_variantSubLabel->setText(item->name() + (color ? (u" · "_qs + color->name()) : QString()));
+            m_variantCurrentItem = item;
+            if (m_variantCategoryChip) {
+                if (item->category()) {
+                    m_variantCategoryChip->setText(item->category()->name() + u" ↗"_qs);
+                    m_variantCategoryChip->setVisible(true);
+                } else {
+                    m_variantCategoryChip->setVisible(false);
+                }
+            }
         }
 
         // Alternate parts picture grid: Brickognize candidates first, then BrickLink mold variants.
@@ -3152,6 +3171,9 @@ void CockpitInspectorWidget::refreshScanTab()
         m_variantThumbLabel->setPixmap(QPixmap());
         m_variantTitleLabel->clear();
         m_variantSubLabel->clear();
+        m_variantCurrentItem = nullptr;
+        if (m_variantCategoryChip)
+            m_variantCategoryChip->setVisible(false);
         const bool anyRows = m_view && m_view->model() && (m_view->model()->rowCount() > 0);
         auto *empty = new QLabel(anyRows
                                      ? tr("Select a row in the table to see its photo, alternate parts and colors.")

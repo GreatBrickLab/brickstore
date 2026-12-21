@@ -16,10 +16,12 @@
 
 QT_FORWARD_DECLARE_CLASS(QButtonGroup)
 QT_FORWARD_DECLARE_CLASS(QComboBox)
+QT_FORWARD_DECLARE_CLASS(QHBoxLayout)
 QT_FORWARD_DECLARE_CLASS(QLabel)
 QT_FORWARD_DECLARE_CLASS(QLineEdit)
 QT_FORWARD_DECLARE_CLASS(QMimeData)
 QT_FORWARD_DECLARE_CLASS(QPushButton)
+QT_FORWARD_DECLARE_CLASS(QSlider)
 QT_FORWARD_DECLARE_CLASS(QTimer)
 QT_FORWARD_DECLARE_CLASS(QToolButton)
 
@@ -50,6 +52,7 @@ public:
         ItemPtrRole = Qt::UserRole + 1,
         ItemIdRole,
         ItemNameRole,
+        SetCountRole,
     };
 
     explicit CatalogSidebarModel(QObject *parent = nullptr);
@@ -57,6 +60,8 @@ public:
     void setMatches(QVector<const BrickLink::Item *> matches);
     int totalMatchCount() const { return int(m_allMatches.size()); }
     const BrickLink::Item *itemAt(int row) const;
+    int rowForItem(const BrickLink::Item *item) const;
+    void ensureRowVisible(int row);
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
@@ -83,8 +88,16 @@ public:
     bool isGridMode() const { return m_gridMode; }
     void setDarkMode(bool dark) { m_darkMode = dark; }
     void setCardWidth(int w) { m_cardWidth = w; }
+    void setPhotoSize(int px) { m_photoSize = px; }
+    int photoSize() const { return m_photoSize; }
+    void setPhotoOnly(bool on) { m_photoOnly = on; }
+    bool isPhotoOnly() const { return m_photoOnly; }
+    void setColorOverride(const BrickLink::Color *color) { m_colorOverride = color; }
+    const BrickLink::Color *colorOverride() const { return m_colorOverride; }
+    void setHighlightedItem(const BrickLink::Item *item) { m_highlightedItem = item; }
     void setHoveredIndex(const QModelIndex &idx, bool onPlus);
 
+    int cardHeight() const;
     QRect plusButtonRect(const QRect &itemRect) const;
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option,
@@ -96,6 +109,10 @@ private:
     bool m_gridMode = true;
     bool m_darkMode = true;
     int m_cardWidth = 128;
+    int m_photoSize = 64;
+    bool m_photoOnly = false;
+    const BrickLink::Color *m_colorOverride = nullptr;
+    const BrickLink::Item *m_highlightedItem = nullptr;
     QPersistentModelIndex m_hoveredIndex;
     bool m_hoverOnPlus = false;
 };
@@ -110,6 +127,9 @@ public:
 
     void setGridMode(bool grid);
     bool isGridMode() const { return m_gridMode; }
+    void setColorOverride(const BrickLink::Color *color) { m_colorOverride = color; }
+    const BrickLink::Color *colorOverride() const { return m_colorOverride; }
+    int columnCount() const { return m_columnCount; }
     void updateGridMetrics();
 
 signals:
@@ -124,9 +144,13 @@ protected:
     void leaveEvent(QEvent *e) override;
 
 private:
+    const BrickLink::Color *effectiveColor(const BrickLink::Item *item) const;
+
     CatalogSidebarModel *m_model = nullptr;
     CatalogSidebarDelegate *m_delegate = nullptr;
+    const BrickLink::Color *m_colorOverride = nullptr;
     bool m_gridMode = true;
+    int m_columnCount = 2;
     QPoint m_pressPos;
     QModelIndex m_pressIndex;
     bool m_pressOnPlus = false;
@@ -137,40 +161,112 @@ class CatalogSidebarWidget : public QFrame
 {
     Q_OBJECT
 public:
+    enum SortMode {
+        SortPopular = 0,
+        SortPartNo  = 1,
+        SortName    = 2,
+    };
+
+    enum ScanMode {
+        ScanRecentStrip = 0,
+        ScanAutoJump    = 1,
+        ScanPinnedCard  = 2,
+    };
+
+    enum JumpScope {
+        JumpAllRelated = 0,
+        JumpNearbyOnly = 1,
+        JumpCategoryOnly = 2,
+    };
+
     explicit CatalogSidebarWidget(QWidget *parent = nullptr);
 
-    // Programmatic & test API
+    static int setCountForItem(const BrickLink::Item *item);
+    static QByteArray baseNumericPartId(const QByteArray &id);
+
+    // Search & filters
     void setSearchQuery(const QString &query);
     QString searchQuery() const;
     void setItemTypeFilter(char typeId); // 'P', 'M', 'S', or 0 for All
     char itemTypeFilter() const { return m_typeFilter; }
     void setCategoryFilter(uint categoryId);
-    uint categoryFilter() const;
+    uint categoryFilter() const { return m_categoryFilter; }
+
+    // View options (persisted in QSettings)
     void setGridMode(bool grid);
     bool isGridMode() const;
+    void setPhotoSize(int px);
+    int photoSize() const { return m_photoSize; }
+    void setPhotoOnly(bool on);
+    bool isPhotoOnly() const { return m_photoOnly; }
+    void setSortMode(SortMode mode);
+    SortMode sortMode() const { return m_sortMode; }
+    int columnCount() const;
 
+    // Scanned part modes (persisted in QSettings)
+    void setScanMode(ScanMode mode);
+    ScanMode scanMode() const { return m_scanMode; }
+    void notifyScannedPart(const BrickLink::Item *item, const BrickLink::Color *color = nullptr);
+    int recentScanCount() const { return int(m_recentScans.size()); }
+
+    // Quick Color + Smart Colors sync
+    void setSelectedColor(const BrickLink::Color *color, bool fromSync = false);
+    const BrickLink::Color *selectedColor() const { return m_selectedColor; }
+    void setColorSyncEnabled(bool enabled);
+    bool isColorSyncEnabled() const { return m_colorSyncEnabled; }
+
+    // Fast jump to Category + Part-# neighbors
+    void jumpToItem(const BrickLink::Item *item);
+    void jumpToCategory(const BrickLink::Category *category, const BrickLink::Item *focusItem = nullptr);
+    void setJumpScope(JumpScope scope);
+    JumpScope jumpScope() const { return m_jumpScope; }
+    void clearJumpFilter();
+    bool isJumpFilterActive() const { return m_jumpSourceItem != nullptr || m_categoryFilter != 0; }
+    const BrickLink::Item *jumpSourceItem() const { return m_jumpSourceItem; }
+
+    // Results & programmatic API
     int resultCount() const;
     int totalMatchCount() const;
     const BrickLink::Item *selectedItem() const;
     bool triggerQuickAddSelected();
-    void refreshCategories();
     void refreshResults();
     void applyTheme();
 
     QLineEdit *searchEdit() const { return m_searchEdit; }
-    QComboBox *categoryCombo() const { return m_categoryCombo; }
     QToolButton *viewModeButton() const { return m_viewModeBtn; }
+    QSlider *photoSizeSlider() const { return m_photoSizeSlider; }
+    QToolButton *photoOnlyButton() const { return m_photoOnlyBtn; }
+    QComboBox *sortCombo() const { return m_sortCombo; }
+    QComboBox *scanModeCombo() const { return m_scanModeCombo; }
+    QToolButton *colorSyncButton() const { return m_colorSyncBtn; }
+    QWidget *jumpBanner() const { return m_jumpBanner; }
+    QWidget *recentScansBar() const { return m_recentScansBar; }
+    QWidget *pinnedScanCard() const { return m_pinnedScanCard; }
     CatalogSidebarListView *listView() const { return m_listView; }
 
 signals:
     void itemQuickAddRequested(const BrickLink::Item *item, const BrickLink::Color *color);
+    void selectedColorChanged(const BrickLink::Color *color);
     void openClassicCatalogRequested();
 
 protected:
     void changeEvent(QEvent *e) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    struct ScannedEntry {
+        const BrickLink::Item *item = nullptr;
+        const BrickLink::Color *color = nullptr;
+    };
+
     void updateCountLabel();
+    void updateSearchClearIcon();
+    void rebuildQuickColorBar();
+    void rebuildRecentScansUi();
+    void rebuildPinnedScanUi();
+    void updateScanSectionVisibility();
+    void updateJumpBannerUi();
+    void openMoreColorsMenu();
     QString typePluralLabel() const;
 
     QLineEdit *m_searchEdit = nullptr;
@@ -180,8 +276,43 @@ private:
     QToolButton *m_typeMinifigsBtn = nullptr;
     QToolButton *m_typeSetsBtn = nullptr;
     QToolButton *m_typeAllBtn = nullptr;
-    QComboBox *m_categoryCombo = nullptr;
+
+    // View options controls
+    QSlider *m_photoSizeSlider = nullptr;
+    QToolButton *m_photoOnlyBtn = nullptr;
+    QComboBox *m_sortCombo = nullptr;
     QToolButton *m_viewModeBtn = nullptr;
+
+    // Quick Color pill bar
+    QFrame *m_colorBar = nullptr;
+    QToolButton *m_activeColorBtn = nullptr;
+    QToolButton *m_colorAnyBtn = nullptr;
+    QToolButton *m_colorSyncBtn = nullptr;
+    QVector<QToolButton *> m_swatchButtons;
+
+    // On Scan mode selector + Recent Scans strip + Pinned top card
+    QComboBox *m_scanModeCombo = nullptr;
+    QFrame *m_recentScansBar = nullptr;
+    QHBoxLayout *m_recentScansLayout = nullptr;
+    QToolButton *m_seeNearbyBtn = nullptr;
+    QFrame *m_pinnedScanCard = nullptr;
+    QLabel *m_pinnedThumb = nullptr;
+    QLabel *m_pinnedText = nullptr;
+    QToolButton *m_pinnedAddBtn = nullptr;
+    QToolButton *m_pinnedNearbyBtn = nullptr;
+    QHash<QWidget *, ScannedEntry> m_scanDragTargets;
+    QPoint m_scanDragStartPos;
+    QPointer<QWidget> m_scanDragWidget;
+
+    // Active Jump filter banner
+    QFrame *m_jumpBanner = nullptr;
+    QLabel *m_jumpLabel = nullptr;
+    QToolButton *m_jumpClearBtn = nullptr;
+    QButtonGroup *m_jumpScopeGroup = nullptr;
+    QToolButton *m_jumpAllBtn = nullptr;
+    QToolButton *m_jumpNearbyBtn = nullptr;
+    QToolButton *m_jumpCatBtn = nullptr;
+
     QLabel *m_hintLabel = nullptr;
     QLabel *m_countLabel = nullptr;
     CatalogSidebarModel *m_model = nullptr;
@@ -190,6 +321,15 @@ private:
     QPushButton *m_classicBtn = nullptr;
 
     char m_typeFilter = 'P';
-    bool m_updatingCategories = false;
+    uint m_categoryFilter = 0;
+    int m_photoSize = 64;
+    bool m_photoOnly = false;
+    SortMode m_sortMode = SortPopular;
+    ScanMode m_scanMode = ScanRecentStrip;
+    JumpScope m_jumpScope = JumpAllRelated;
+    bool m_colorSyncEnabled = true;
+    const BrickLink::Color *m_selectedColor = nullptr;
+    const BrickLink::Item *m_jumpSourceItem = nullptr;
+    QVector<ScannedEntry> m_recentScans;
     bool m_applyingTheme = false;
 };

@@ -295,6 +295,7 @@ public:
 signals:
     void connectPhoneRequested();
     void openClassicCatalogRequested();
+    void showInCatalogRequested(const BrickLink::Item *item);
     void catalogQuickAddRequested(const BrickLink::Item *item, const BrickLink::Color *color);
     void panelActivationRequested(Tab tab);
 
@@ -433,6 +434,8 @@ private:
     QLabel *m_variantThumbLabel = nullptr;
     QLabel *m_variantTitleLabel = nullptr;
     QLabel *m_variantSubLabel = nullptr;
+    QToolButton *m_variantCategoryChip = nullptr;
+    const BrickLink::Item *m_variantCurrentItem = nullptr;
     QVBoxLayout *m_candidatesLayout = nullptr;
     QWidget *m_candidatesHost = nullptr;
 

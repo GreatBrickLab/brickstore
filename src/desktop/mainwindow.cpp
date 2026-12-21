@@ -968,6 +968,43 @@ void MainWindow::createCentralWidget()
             if (m_dockVariants) { m_dockVariants->setVisible(true); m_dockVariants->raise(); }
         }
     });
+    connect(m_cockpitInspector, &CockpitInspectorWidget::showInCatalogRequested, this, [this](const BrickLink::Item *item) {
+        if (!item || !m_cockpitInspector || !m_cockpitInspector->catalogSidebar())
+            return;
+        if (m_dockCatalog) {
+            m_dockCatalog->setVisible(true);
+            m_dockCatalog->raise();
+        }
+        m_cockpitInspector->catalogSidebar()->jumpToItem(item);
+    });
+    if (m_quickAddBar && m_cockpitInspector->catalogSidebar()) {
+        connect(m_quickAddBar, &QuickAddBar::partScanned, this,
+                [this](const BrickLink::Item *item, const BrickLink::Color *color) {
+            if (m_cockpitInspector && m_cockpitInspector->catalogSidebar())
+                m_cockpitInspector->catalogSidebar()->notifyScannedPart(item, color);
+        });
+    }
+    if (m_colorPickerWidget && m_cockpitInspector->catalogSidebar()) {
+        auto *catSide = m_cockpitInspector->catalogSidebar();
+        connect(m_colorPickerWidget, &CockpitColorPickerWidget::colorPicked, this,
+                [catSide](const BrickLink::Color *color) {
+            if (catSide && catSide->isColorSyncEnabled())
+                catSide->setSelectedColor(color, true);
+        });
+        connect(catSide, &CatalogSidebarWidget::selectedColorChanged, this,
+                [this, catSide](const BrickLink::Color *color) {
+            if (!catSide->isColorSyncEnabled())
+                return;
+            if (color) {
+                if (m_quickAddBar)
+                    m_quickAddBar->selectColor(color);
+                if (m_activeView)
+                    m_activeView->noteRecentColor(color);
+                if (m_colorPickerWidget)
+                    m_colorPickerWidget->refreshSmartSections();
+            }
+        });
+    }
     connect(m_cockpitInspector, &CockpitInspectorWidget::openClassicCatalogRequested, this, [this]() {
         if (!m_add_dock || !m_add_dialog)
             return;
@@ -2162,6 +2199,15 @@ void MainWindow::connectView(View *view)
         if (m_activeView) {
             m_colorPickerViewConns.append(connect(m_activeView, &View::lotScanMetaChanged, this, [syncColorsDock](const BrickLink::Lot *) {
                 syncColorsDock();
+            }));
+            m_colorPickerViewConns.append(connect(m_activeView, &View::showInCatalogRequested, this, [this](const BrickLink::Item *item) {
+                if (!item || !m_cockpitInspector || !m_cockpitInspector->catalogSidebar())
+                    return;
+                if (m_dockCatalog) {
+                    m_dockCatalog->setVisible(true);
+                    m_dockCatalog->raise();
+                }
+                m_cockpitInspector->catalogSidebar()->jumpToItem(item);
             }));
             m_colorPickerViewConns.append(connect(m_activeView, &View::recentColorsChanged, this, [this]() {
                 if (m_colorPickerWidget)

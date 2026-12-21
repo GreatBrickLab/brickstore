@@ -32,6 +32,7 @@
 #include "common/eventfilter.h"
 #include "utility/utility.h"
 #include "documentdelegate.h"
+#include "view.h"
 #include "selectitemdialog.h"
 #include "selectcolordialog.h"
 #include "smartvalidator.h"
@@ -72,6 +73,14 @@ DocumentDelegate::DocumentDelegate(QTableView *table)
         connect(BrickLink::core()->database(), &BrickLink::Database::databaseReset,
                 qApp, []() { s_textLayoutCache.clear(); });
     }
+}
+
+QRect DocumentDelegate::seeSimilarButtonRect(const QRect &cellRect, bool hasMinifigToggle) const
+{
+    const int sz = std::min(22, std::max(16, cellRect.height() - 6));
+    const int rightOffset = hasMinifigToggle ? 40 : 6;
+    return QRect(cellRect.right() - rightOffset - sz,
+                 cellRect.center().y() - sz / 2, sz, sz);
 }
 
 int DocumentDelegate::defaultItemHeight(const QWidget *w)
@@ -552,6 +561,64 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
         x = delta;
     }
 
+    // v2.7: Obvious clickable Variants corner badge (+N) & hover highlight on Picture cell
+    if (!cockpitExcluded && !isPrinting && idx.column() == DocumentModel::Picture
+        && m_cockpitView && m_cockpitView->isCockpitMode()) {
+        if (const auto *varLot = idx.data(DocumentModel::LotPointerRole).value<const Lot *>()) {
+            const int varCount = m_cockpitView->variantCountForLot(varLot);
+            if (varCount > 0) {
+                p->save();
+                p->setRenderHint(QPainter::Antialiasing, true);
+                const bool isHovered = (m_hoveredRow == idx.row() && m_hoveredCol == idx.column());
+                if (isHovered) {
+                    p->setBrush(Qt::NoBrush);
+                    p->setPen(QPen(QColor(u"#EEAC28"_qs), 2.0));
+                    p->drawRoundedRect(QRectF(option.rect).adjusted(1.5, 1.5, -1.5, -1.5), 5.0, 5.0);
+                }
+                QFont vf = option.font;
+                vf.setBold(true);
+                vf.setPointSizeF(std::max(6.5, std::min(8.0, option.font.pointSizeF() - 1.5)));
+                p->setFont(vf);
+                const QString badgeTxt = u"+%1"_qs.arg(varCount);
+                const QFontMetrics vfm(vf);
+                const int bw = std::max(18, vfm.horizontalAdvance(badgeTxt) + 8);
+                const int bh = vfm.height() + 2;
+                const QRect badgeR(option.rect.right() - bw - 2, option.rect.bottom() - bh - 1, bw, bh);
+                p->setPen(Qt::NoPen);
+                p->setBrush(isHovered ? QColor(u"#EEAC28"_qs) : QColor(u"#1a7f8a"_qs));
+                p->drawRoundedRect(badgeR, bh / 2.0, bh / 2.0);
+                p->setPen(isHovered ? QColor(u"#111827"_qs) : QColor(u"#ffffff"_qs));
+                p->drawText(badgeR, Qt::AlignCenter, badgeTxt);
+                p->restore();
+            }
+        }
+    }
+
+    // v2.7: Subtle hover "See similar" icon button on Description cell
+    if (!isPrinting && idx.column() == DocumentModel::Description
+        && m_cockpitView && m_cockpitView->isCockpitMode()
+        && m_hoveredRow >= 0 && m_hoveredRow == idx.row()) {
+        if (const auto *simLot = idx.data(DocumentModel::LotPointerRole).value<const Lot *>(); simLot && simLot->item()) {
+            const bool hasMinifig = (simLot->item()->itemTypeId() == 'M' && simLot->item()->hasInventory());
+            const QRect btnR = seeSimilarButtonRect(option.rect, hasMinifig);
+            if (btnR.isValid() && option.rect.contains(btnR)) {
+                const bool darkBg = normalbg.lightness() < 128;
+                p->save();
+                p->setRenderHint(QPainter::Antialiasing, true);
+                p->setBrush(darkBg ? QColor(u"#2b333d"_qs) : QColor(u"#e2e8f0"_qs));
+                p->setPen(QPen(QColor(u"#1a7f8a"_qs), 1.0));
+                p->drawRoundedRect(btnR, 5.0, 5.0);
+                QFont sf = option.font;
+                sf.setBold(true);
+                sf.setPointSizeF(std::max(7.5, option.font.pointSizeF() - 1.0));
+                p->setFont(sf);
+                p->setPen(darkBg ? QColor(u"#e6edf3"_qs) : QColor(u"#0f172a"_qs));
+                p->drawText(btnR, Qt::AlignCenter, u"⊞"_qs);
+                p->restore();
+            }
+        }
+    }
+
     if (cockpitExcluded && !isPrinting && idx.column() == DocumentModel::Picture) {
         const bool darkBg = normalbg.lightness() < 128;
         // subtle diagonal slash across the thumbnail
@@ -1012,6 +1079,14 @@ bool DocumentDelegate::helpEvent(QHelpEvent *event, QAbstractItemView *view,
         return false;
 
     if (f == DocumentModel::Picture) {
+        if (m_cockpitView && m_cockpitView->isCockpitMode()) {
+            const int varCount = m_cockpitView->variantCountForLot(item);
+            if (varCount > 0) {
+                const QString tip = tr("Click to view %n variant(s)", "", varCount);
+                QToolTip::showText(event->globalPos(), tip, view, option.rect);
+                return true;
+            }
+        }
         if (item->item())
             BrickLink::ToolTip::inst()->show(item->item(), nullptr, nullptr, event->globalPos(), view);
     } else {

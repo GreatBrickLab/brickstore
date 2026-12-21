@@ -5978,10 +5978,10 @@ private slots:
         cat->setItemTypeFilter('P');
         const int partsTotal = cat->totalMatchCount();
         QVERIFY(partsTotal > 1000);
-        QVERIFY(cat->categoryCombo()->count() > 1);
-        const uint firstCatId = cat->categoryCombo()->itemData(1).toUInt();
-        QVERIFY(firstCatId > 0);
-        cat->setCategoryFilter(firstCatId);
+        QVERIFY(cat->findChild<QComboBox *>(u"CatalogCategoryCombo"_qs) == nullptr);
+        const auto *brick3001 = BrickLink::core()->item('P', "3001");
+        QVERIFY(brick3001 && brick3001->category());
+        cat->setCategoryFilter(brick3001->category()->id());
         QVERIFY(cat->totalMatchCount() > 0 && cat->totalMatchCount() < partsTotal);
         cat->setCategoryFilter(0);
 
@@ -6236,6 +6236,174 @@ private slots:
         view->setDrawerModeEnabled(true);
         view->setRemarkLockEnabled(false);
         view->setAutoApplyColorEnabled(false);
+        mw->setSortingCockpitMode(false);
+    }
+
+
+    void testV27CatalogViewOptionsAndQuickColorSync()
+    {
+        auto *mw = MainWindow::inst();
+        QVERIFY(mw);
+        mw->setSortingCockpitMode(true);
+        waitMs(150);
+
+        auto *view = mw->activeView();
+        auto *insp = mw->cockpitInspector();
+        QVERIFY(view && insp);
+        auto *cat = insp->catalogSidebar();
+        QVERIFY(cat);
+
+        // 1. No Categories dropdown; search clear button enabled
+        QVERIFY(cat->findChild<QComboBox *>(u"CatalogCategoryCombo"_qs) == nullptr);
+        QVERIFY(cat->searchEdit()->isClearButtonEnabled());
+        cat->setSearchQuery(u"3001"_qs);
+        QCOMPARE(cat->searchQuery(), u"3001"_qs);
+        cat->searchEdit()->clear();
+        QVERIFY(cat->searchQuery().isEmpty());
+
+        // 2. Photo size slider + persistence
+        cat->setPhotoSize(96);
+        QCOMPARE(cat->photoSize(), 96);
+        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/PhotoSize"_qs).toInt(), 96);
+        cat->setPhotoSize(40);
+        QCOMPARE(cat->photoSize(), 40);
+
+        // 3. Auto-fit columns adapts to sidebar width
+        cat->setGridMode(true);
+        cat->setPhotoOnly(false);
+        cat->listView()->resize(180, 500);
+        cat->listView()->viewport()->resize(180, 500);
+        cat->listView()->updateGridMetrics();
+        const int colsNarrow = cat->columnCount();
+        cat->listView()->resize(640, 500);
+        cat->listView()->viewport()->resize(640, 500);
+        cat->listView()->updateGridMetrics();
+        const int colsWide = cat->columnCount();
+        QVERIFY2(colsWide > colsNarrow, qPrintable(u"narrow=%1 wide=%2"_qs.arg(colsNarrow).arg(colsWide)));
+
+        // 4. Photo-only toggle + persistence + tooltip still has Part # & sets
+        cat->setPhotoOnly(true);
+        QVERIFY(cat->isPhotoOnly());
+        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/PhotoOnly"_qs).toBool(), true);
+        cat->setSearchQuery(u"3001"_qs);
+        QVERIFY(cat->resultCount() > 0);
+        const QString tip = cat->listView()->model()->index(0, 0).data(Qt::ToolTipRole).toString();
+        QVERIFY(tip.contains(u"3001"_qs));
+        const auto *brick3001 = BrickLink::core()->item('P', "3001");
+        QVERIFY(brick3001);
+        QVERIFY(CatalogSidebarWidget::setCountForItem(brick3001) > 0);
+        cat->setPhotoOnly(false);
+        cat->setPhotoSize(64);
+
+        // 5. Sort toggle (Popular / Part # / Name) + persistence
+        cat->setSearchQuery(u"brick 2 x"_qs);
+        cat->setSortMode(CatalogSidebarWidget::SortPartNo);
+        QCOMPARE(cat->sortMode(), CatalogSidebarWidget::SortPartNo);
+        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/SortMode"_qs).toInt(), int(CatalogSidebarWidget::SortPartNo));
+        cat->setSortMode(CatalogSidebarWidget::SortName);
+        QCOMPARE(cat->sortMode(), CatalogSidebarWidget::SortName);
+        cat->setSortMode(CatalogSidebarWidget::SortPopular);
+        QCOMPARE(cat->sortMode(), CatalogSidebarWidget::SortPopular);
+
+        // 6. Quick Color pill bar + Smart Colors sync stamps color on quick-add
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(red);
+        cat->setColorSyncEnabled(true);
+        cat->setSelectedColor(red);
+        QCOMPARE(cat->selectedColor(), red);
+        QCOMPARE(mw->quickAddBar()->currentColor(), red);
+
+        cat->setSearchQuery(u"3001"_qs);
+        const int beforeRows = view->model()->rowCount();
+        QVERIFY(cat->triggerQuickAddSelected());
+        QCOMPARE(view->model()->rowCount(), beforeRows + 1);
+        QCOMPARE(view->model()->lots().last()->color(), red);
+
+        // Reset color
+        cat->setSelectedColor(nullptr);
+        QVERIFY(cat->selectedColor() == nullptr);
+        cat->setSearchQuery(QString());
+        mw->setSortingCockpitMode(false);
+    }
+
+    void testV27ScanToCatalogJumpAndVariantBadge()
+    {
+        auto *mw = MainWindow::inst();
+        QVERIFY(mw);
+        mw->setSortingCockpitMode(true);
+        waitMs(150);
+
+        auto *view = mw->activeView();
+        auto *insp = mw->cockpitInspector();
+        QVERIFY(view && insp);
+        auto *cat = insp->catalogSidebar();
+        QVERIFY(cat);
+
+        const auto *brick3001 = BrickLink::core()->item('P', "3001");
+        const auto *plate3020 = BrickLink::core()->item('P', "3020");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(brick3001 && plate3020 && red);
+
+        // 1. Scan-to-Catalog modes (Recent Scans / Auto-jump / Pinned Card)
+        cat->clearJumpFilter();
+        cat->setScanMode(CatalogSidebarWidget::ScanRecentStrip);
+        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/ScanMode"_qs).toInt(), int(CatalogSidebarWidget::ScanRecentStrip));
+        cat->notifyScannedPart(brick3001, red);
+        QVERIFY(cat->recentScanCount() >= 1);
+        QVERIFY(!cat->isJumpFilterActive());
+
+        cat->setScanMode(CatalogSidebarWidget::ScanAutoJump);
+        cat->notifyScannedPart(plate3020, red);
+        QVERIFY(cat->isJumpFilterActive());
+        QCOMPARE(cat->jumpSourceItem(), plate3020);
+        QCOMPARE(cat->selectedItem(), plate3020);
+
+        cat->clearJumpFilter();
+        QVERIFY(!cat->isJumpFilterActive());
+
+        cat->setScanMode(CatalogSidebarWidget::ScanPinnedCard);
+        cat->notifyScannedPart(brick3001, red);
+        QVERIFY(!cat->isJumpFilterActive());
+
+        // 2. Fast Jump to Category & Part-# Neighbors from View signal + scope pills + clear '×'
+        emit view->showInCatalogRequested(brick3001);
+        waitMs(50);
+        QVERIFY(cat->isJumpFilterActive());
+        QCOMPARE(cat->jumpSourceItem(), brick3001);
+        QCOMPARE(cat->selectedItem(), brick3001);
+        const int allCount = cat->totalMatchCount();
+        cat->setJumpScope(CatalogSidebarWidget::JumpNearbyOnly);
+        const int nearbyCount = cat->totalMatchCount();
+        QVERIFY(nearbyCount >= 1 && nearbyCount <= allCount);
+        cat->setJumpScope(CatalogSidebarWidget::JumpAllRelated);
+        cat->clearJumpFilter();
+        QVERIFY(!cat->isJumpFilterActive());
+
+        // 3. Variants corner badge count helper
+        const BrickLink::Item *itemWithVariants = nullptr;
+        const BrickLink::Item *itemWithoutVariants = nullptr;
+        for (const auto &it : BrickLink::core()->items()) {
+            if (it.itemTypeId() != 'P')
+                continue;
+            const int vc = View::variantCountForItem(&it);
+            if (!itemWithVariants && vc > 0)
+                itemWithVariants = &it;
+            if (!itemWithoutVariants && vc == 0)
+                itemWithoutVariants = &it;
+            if (itemWithVariants && itemWithoutVariants)
+                break;
+        }
+        QVERIFY(itemWithVariants && itemWithoutVariants);
+        QVERIFY(View::variantCountForItem(itemWithVariants) > 0);
+        QCOMPARE(View::variantCountForItem(itemWithoutVariants), 0);
+
+        Lot *lotVar = new Lot(itemWithVariants, red);
+        lotVar->setQuantity(1);
+        view->addLotWithDrawer(lotVar, false);
+        QVERIFY(view->variantCountForLot(view->model()->lots().last()) > 0);
+
+        // Restore defaults
+        cat->setScanMode(CatalogSidebarWidget::ScanRecentStrip);
         mw->setSortingCockpitMode(false);
     }
 

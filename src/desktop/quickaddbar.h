@@ -124,6 +124,7 @@ signals:
     void multiPartScanRequested();
     void autoAddOnScanChanged(bool enabled);
     void scanCandidatesChanged();
+    void partScanned(const BrickLink::Item *item, const BrickLink::Color *color);
     void phoneCameraStateChanged(bool running, bool connected, const QString &status, bool error);
     void phonePhotoReceived(const QImage &image);
 

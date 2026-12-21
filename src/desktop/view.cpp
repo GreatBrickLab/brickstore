@@ -567,7 +567,11 @@ View::View(Document *document, QWidget *parent)
             m_table, &QTableView::resizeColumnsToContents);
 
     auto *dd = new DocumentDelegate(m_table);
+    dd->setCockpitView(this);
+    m_delegate = dd;
     m_table->setItemDelegate(dd);
+    m_table->viewport()->setMouseTracking(true);
+    m_table->viewport()->installEventFilter(this);
     m_table->verticalHeader()->setDefaultSectionSize(dd->defaultItemHeight(m_table));
 
     m_blockOverlay = new QFrame(this);
@@ -677,12 +681,15 @@ View::View(Document *document, QWidget *parent)
             if (auto *lot = m_model->lot(idx))
                 toggleSoftDeleteLot(lot);
         } else if (idx.column() == DocumentModel::Description) {
-            if (auto *lot = m_model->lot(idx); lot && lot->item()
-                && lot->item()->itemTypeId() == 'M' && lot->item()->hasInventory()) {
+            if (auto *lot = m_model->lot(idx); lot && lot->item()) {
                 const QRect cellRect = m_table->visualRect(idx);
                 const QPoint vpPos = m_table->viewport()->mapFromGlobal(QCursor::pos());
-                if (vpPos.x() >= (cellRect.right() - 36) && cellRect.contains(vpPos))
+                const bool hasMinifig = (lot->item()->itemTypeId() == 'M' && lot->item()->hasInventory());
+                if (m_delegate && m_delegate->seeSimilarButtonRect(cellRect, hasMinifig).contains(vpPos)) {
+                    emit showInCatalogRequested(lot->item());
+                } else if (hasMinifig && vpPos.x() >= (cellRect.right() - 36) && cellRect.contains(vpPos)) {
                     toggleMinifigBreakdown(lot);
+                }
             }
         }
     });
@@ -1022,6 +1029,19 @@ void View::contextMenu(const QPoint &pos)
                 m_contextMenu->addSeparator();
             else
                 m_contextMenu->addAction(ActionManager::inst()->qAction(actionName.constData()));
+        }
+    }
+
+    if (idx.isValid()) {
+        if (const auto *lot = m_model ? m_model->lot(idx) : nullptr; lot && lot->item()) {
+            if (!m_contextMenu->isEmpty())
+                m_contextMenu->addSeparator();
+            auto *catAct = m_contextMenu->addAction(tr("Show in Catalog (Category & Nearby)"));
+            catAct->setObjectName(u"ViewShowInCatalogAction"_qs);
+            const auto *itemPtr = lot->item();
+            connect(catAct, &QAction::triggered, this, [this, itemPtr]() {
+                emit showInCatalogRequested(itemPtr);
+            });
         }
     }
 
@@ -4627,6 +4647,75 @@ const BrickLink::Color *View::variantPictureColor(const BrickLink::Item *item, c
     if (!fb || (fb->id() == 0) || !known.contains(fb))
         fb = known.constFirst();
     return fb ? fb : lotColor;
+}
+
+bool View::eventFilter(QObject *watched, QEvent *event)
+{
+    if (m_table && watched == m_table->viewport()) {
+        if (event->type() == QEvent::MouseMove) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            const QModelIndex idx = m_table->indexAt(me->pos());
+            const int nr = idx.isValid() ? idx.row() : -1;
+            const int nc = idx.isValid() ? idx.column() : -1;
+            if (nr != m_hoveredRow || nc != m_hoveredCol) {
+                const int oldRow = m_hoveredRow;
+                m_hoveredRow = nr;
+                m_hoveredCol = nc;
+                if (m_delegate)
+                    m_delegate->setHoveredCell(nr, nc);
+                if (oldRow >= 0 || nr >= 0)
+                    m_table->viewport()->update();
+            }
+            if (m_cockpitMode && idx.isValid() && m_model) {
+                bool pointing = false;
+                if (const auto *lot = m_model->lot(idx); lot && lot->item()) {
+                    if (idx.column() == DocumentModel::Picture) {
+                        pointing = (variantCountForLot(lot) > 0);
+                    } else if (idx.column() == DocumentModel::Description && m_delegate) {
+                        const bool hasMinifig = (lot->item()->itemTypeId() == 'M' && lot->item()->hasInventory());
+                        pointing = m_delegate->seeSimilarButtonRect(m_table->visualRect(idx), hasMinifig).contains(me->pos());
+                    }
+                }
+                m_table->viewport()->setCursor(pointing ? Qt::PointingHandCursor : Qt::ArrowCursor);
+            } else {
+                m_table->viewport()->setCursor(Qt::ArrowCursor);
+            }
+        } else if (event->type() == QEvent::Leave) {
+            if (m_hoveredRow >= 0 || m_hoveredCol >= 0) {
+                m_hoveredRow = -1;
+                m_hoveredCol = -1;
+                if (m_delegate)
+                    m_delegate->setHoveredCell(-1, -1);
+                m_table->viewport()->setCursor(Qt::ArrowCursor);
+                m_table->viewport()->update();
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+int View::variantCountForItem(const BrickLink::Item *item)
+{
+    if (!item)
+        return 0;
+    QSet<const BrickLink::Item *> others;
+    for (const auto *rm : item->relationshipMatches()) {
+        if (!rm)
+            continue;
+        for (const auto *it : rm->items()) {
+            if (it && it != item)
+                others.insert(it);
+        }
+    }
+    return int(others.size());
+}
+
+int View::variantCountForLot(const BrickLink::Lot *lot) const
+{
+    if (!lot || !lot->item())
+        return 0;
+    const auto items = alternateItemsForLot(lot);
+    return std::max(0, int(items.size()) - 1);
 }
 
 QVector<const BrickLink::Item *> View::alternateItemsForLot(const BrickLink::Lot *lot) const

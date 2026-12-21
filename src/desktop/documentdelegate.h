@@ -13,6 +13,7 @@
 
 
 class SelectItemDialog;
+class View;
 class SelectColorDialog;
 
 QT_FORWARD_DECLARE_CLASS(QLineEdit)
@@ -28,6 +29,10 @@ public:
 
     void setReadOnly(bool ro);
     bool isReadOnly() const;
+
+    void setCockpitView(View *v) { m_cockpitView = v; }
+    void setHoveredCell(int row, int col) { m_hoveredRow = row; m_hoveredCol = col; }
+    QRect seeSimilarButtonRect(const QRect &cellRect, bool hasMinifigToggle) const;
 
     static int defaultItemHeight(const QWidget *w = nullptr);
 
@@ -59,6 +64,9 @@ protected:
     QPointer<SelectColorDialog> m_select_color;
     mutable QPointer<QLineEdit> m_lineedit;
     bool m_read_only = false;
+    QPointer<View> m_cockpitView;
+    int m_hoveredRow = -1;
+    int m_hoveredCol = -1;
     mutable QSet<quint64> m_elided;
 
     struct TextLayoutCacheKey {

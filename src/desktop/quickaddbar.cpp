@@ -1178,6 +1178,7 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
 
     const auto &best = m_lastCandidates.constFirst();
     selectItem(best.item);
+    emit partScanned(best.item, best.color);
 
     const bool hasColors = best.item->itemType() && best.item->itemType()->hasColors();
     if (hasColors) {
