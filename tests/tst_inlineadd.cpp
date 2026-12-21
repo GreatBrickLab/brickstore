@@ -7484,12 +7484,60 @@ private slots:
         QVERIFY(!qab->phoneSessionUrl().contains(u"?k="_qs));
         QVERIFY(!urlEdit->text().contains(u"?k="_qs));
 
-        // Unreachable relay URL -> falls back cleanly to Local Wi-Fi
+        // Built-in default relay URL; blank saved value resets to the default
+        QCOMPARE(QuickAddBar::defaultPhoneRelayUrl(), u"https://cam.paidtosort.com"_qs);
         qab->setPhoneRelayUrl(QString());
+        QCOMPARE(qab->phoneRelayUrl(), u"https://cam.paidtosort.com"_qs);
+
+        // Unreachable relay URL -> falls back cleanly to Local Wi-Fi, guidance stays visible
+        QWebSocketServer probe(u"Probe"_qs, QWebSocketServer::NonSecureMode);
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const quint16 deadPort = probe.serverPort();
+        probe.close();
+        qab->setPhoneRelayUrl(QStringLiteral("http://127.0.0.1:%1").arg(deadPort));
         qab->setPhoneRelayMode(true);
-        waitMs(60);
+        QTRY_VERIFY_WITH_TIMEOUT(qab->phoneRelayStatusText().contains(u"Local Wi-Fi"_qs), 8000);
         QVERIFY(!qab->isPhoneRelayActive());
-        QVERIFY(qab->phoneRelayStatusText().contains(u"Local Wi-Fi"_qs));
+        QVERIFY(!qab->phoneSessionUrl().contains(u"?k="_qs));
+        {
+            auto *tipFallback = tb->phoneQrPopover()->findChild<QLabel *>(u"CockpitPhoneQrTipLabel"_qs);
+            auto *wifiFallback = tb->phoneQrPopover()->findChild<QLabel *>(u"CockpitPhoneQrWifiNote"_qs);
+            QVERIFY(tipFallback && wifiFallback);
+            QVERIFY(!tipFallback->isHidden());
+            QVERIFY(!wifiFallback->isHidden());
+        }
+        tb->dismissPhoneQrPopover();
+        waitMs(60);
+
+        // Clicking Cloud Relay again reconnects cleanly once the relay is reachable
+        qab->setPhoneRelayMode(false);
+        qab->setPhoneRelayUrl(localRelayBase);
+        qab->setPhoneRelayMode(true);
+        QTRY_VERIFY_WITH_TIMEOUT(qab->isPhoneRelayActive(), 3000);
+        QVERIFY(qab->phoneSessionUrl().contains(u"?k="_qs));
+
+        // Reopen the popover: relay active -> certificate warning + Wi-Fi note hidden;
+        // Local Wi-Fi -> shown again
+        tb->showPhoneQrPopover();
+        waitMs(60);
+        QVERIFY(tb->phoneQrPopover());
+        auto *tip = tb->phoneQrPopover()->findChild<QLabel *>(u"CockpitPhoneQrTipLabel"_qs);
+        auto *wifi = tb->phoneQrPopover()->findChild<QLabel *>(u"CockpitPhoneQrWifiNote"_qs);
+        QVERIFY(tip && wifi);
+        QVERIFY(tip->isHidden());
+        QVERIFY(wifi->isHidden());
+#if defined(Q_OS_WIN)
+        auto *fw = tb->phoneQrPopover()->findChild<QPushButton *>(u"CockpitPhoneQrFirewallBtn"_qs);
+        QVERIFY(fw);
+        QVERIFY(fw->isHidden());
+#endif
+        qab->setPhoneRelayMode(false);
+        waitMs(60);
+        QVERIFY(!tip->isHidden());
+        QVERIFY(!wifi->isHidden());
+#if defined(Q_OS_WIN)
+        QVERIFY(!fw->isHidden());
+#endif
 
         tb->dismissPhoneQrPopover();
         qab->setPhoneRelayMode(false);

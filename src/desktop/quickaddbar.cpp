@@ -1382,7 +1382,10 @@ void QuickAddBar::setPhoneRelayMode(bool relay)
 
 QString QuickAddBar::phoneRelayUrl() const
 {
-    return Config::inst()->value(u"MainWindow/SortingCockpit/PhoneRelayUrl"_qs, QString()).toString().trimmed();
+    // Built-in default relay (baked in for v2.9). A blank saved value also means "use default".
+    const QString saved = Config::inst()->value(u"MainWindow/SortingCockpit/PhoneRelayUrl"_qs,
+                                                defaultPhoneRelayUrl()).toString().trimmed();
+    return saved.isEmpty() ? defaultPhoneRelayUrl() : saved;
 }
 
 void QuickAddBar::setPhoneRelayUrl(const QString &url)
