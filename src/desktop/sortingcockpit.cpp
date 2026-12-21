@@ -1201,6 +1201,50 @@ void CockpitTopBar::dismissPhoneQrPopover()
     }
 }
 
+QString CockpitTopBar::windowsFirewallElevatedArguments(const QString &exePath)
+{
+    return u"/c netsh advfirewall firewall delete rule name=\"BrickStore Phone Camera (Private)\" >nul 2>&1 & netsh "_qs
+           + windowsFirewallRuleCommand(exePath);
+}
+
+void CockpitTopBar::requestWindowsFirewallRule()
+{
+    ++m_firewallLaunchCount;
+    const QString args = windowsFirewallElevatedArguments(QCoreApplication::applicationFilePath());
+    if (m_firewallLauncherForTest) {
+        m_firewallLauncherForTest(args);
+        return;
+    }
+#if defined(Q_OS_WIN)
+    // Elevated launch, deferred out of the popup's click handler. Works whether the
+    // user approves or cancels UAC; the Phone QR popup may already be gone by now.
+    const std::wstring wArgs = args.toStdWString();
+    SHELLEXECUTEINFOW sei {};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    sei.hwnd = nullptr;
+    sei.lpVerb = L"runas";
+    sei.lpFile = L"cmd.exe";
+    sei.lpParameters = wArgs.c_str();
+    sei.nShow = SW_HIDE;
+    const bool launched = ::ShellExecuteExW(&sei);
+    if (launched && m_phoneQrBtn)
+        m_phoneQrBtn->setToolTip(tr("Firewall rule prompt opened — approve UAC to allow your phone on Wi-Fi."));
+    if (!launched) {
+        const DWORD err = ::GetLastError();
+        if (m_phoneQrBtn) {
+            m_phoneQrBtn->setToolTip(err == ERROR_CANCELLED
+                ? tr("Firewall prompt was cancelled — your phone may be blocked on Wi-Fi.")
+                : tr("Could not open the firewall prompt."));
+        }
+    }
+#endif
+#if !defined(Q_OS_WIN)
+    if (m_phoneQrBtn)
+        m_phoneQrBtn->setToolTip(tr("Firewall rule prompt opened — approve UAC to allow your phone on Wi-Fi."));
+#endif
+}
+
 void CockpitTopBar::showPhoneQrPopover()
 {
     if (m_phoneQrPopover && m_phoneQrPopover->isVisible()) {
@@ -1309,13 +1353,13 @@ void CockpitTopBar::showPhoneQrPopover()
     auto *fwBtn = new QPushButton(tr("Allow on Wi-Fi (Firewall)"), pop);
     fwBtn->setObjectName(u"CockpitPhoneQrFirewallBtn"_qs);
     fwBtn->setCursor(Qt::PointingHandCursor);
-    connect(fwBtn, &QPushButton::clicked, pop, [fwStatus]() {
-        const QString addArgs = CockpitTopBar::windowsFirewallRuleCommand(QCoreApplication::applicationFilePath());
-        const QString cmdArgs = u"/c netsh advfirewall firewall delete rule name=\"BrickStore Phone Camera (Private)\" >nul 2>&1 & netsh "_qs + addArgs;
-        const std::wstring wArgs = cmdArgs.toStdWString();
-        ::ShellExecuteW(nullptr, L"runas", L"cmd.exe", wArgs.c_str(), nullptr, SW_HIDE);
-        fwStatus->setText(tr("Firewall rule prompt opened — approve UAC to allow your phone on Wi-Fi."));
-        fwStatus->setVisible(true);
+    connect(fwBtn, &QPushButton::clicked, this, [this]() {
+        // Do NOT launch the elevated UAC prompt from inside this click handler: the UAC
+        // secure desktop makes this Qt::Popup lose activation, so Qt closes it and
+        // WA_DeleteOnClose deletes it (and this button) while the click is still being
+        // delivered -> use-after-free crash in Qt6Core. Defer to the next event loop turn,
+        // owned by the persistent top bar, and never touch popup children afterwards.
+        QTimer::singleShot(0, this, [this]() { requestWindowsFirewallRule(); });
     });
     lay->addWidget(fwBtn);
 #endif

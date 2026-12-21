@@ -1,3 +1,4 @@
+#include <functional>
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -167,6 +168,14 @@ public:
     void setHelpModeActive(bool active);
 
     static QString windowsFirewallRuleCommand(const QString &exePath);
+    // Full elevated cmd.exe argument string: delete any old rule, then add the Private rule.
+    static QString windowsFirewallElevatedArguments(const QString &exePath);
+    // Launches the elevated (UAC) firewall command asynchronously. Safe on every platform
+    // (no-op outside Windows) and never touches the Phone QR popup.
+    void requestWindowsFirewallRule();
+    int firewallLaunchCount() const { return m_firewallLaunchCount; }
+    void setFirewallLauncherForTest(std::function<void(const QString &)> launcher)
+    { m_firewallLauncherForTest = std::move(launcher); }
     static bool isLightPalette(const QPalette &pal);
 
 signals:
@@ -199,6 +208,8 @@ private:
     QToolButton *m_phoneQrBtn = nullptr;
     QToolButton *m_autoAddBtn = nullptr;
     QPointer<QFrame> m_phoneQrPopover;
+    int m_firewallLaunchCount = 0;
+    std::function<void(const QString &)> m_firewallLauncherForTest;
     QLabel *m_summaryPill = nullptr;
     QToolButton *m_layoutsBtn = nullptr;
     QToolButton *m_panelsBtn = nullptr;

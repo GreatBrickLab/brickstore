@@ -7316,6 +7316,60 @@ private slots:
         server.stop();
         QVERIFY(!server.isDiscoveryActive());
     }
+
+    void testReleaseV29PhoneQrFirewallPopupCloseIsSafe()
+    {
+        auto *mw = MainWindow::inst();
+        QVERIFY(mw);
+        mw->setSortingCockpitMode(true);
+        waitMs(100);
+        auto *tb = mw->cockpitTopBar();
+        QVERIFY(tb && tb->phoneQrButton());
+
+        const QString args = CockpitTopBar::windowsFirewallElevatedArguments(u"C:/Program Files/BrickStore/BrickStore.exe"_qs);
+        QVERIFY(args.contains(u"delete rule"_qs));
+        QVERIFY(args.contains(u"BrickStore Phone Camera (Private)"_qs));
+        QVERIFY(args.contains(u"profile=private"_qs));
+
+        int launches = 0;
+        QString launchedArgs;
+        tb->setFirewallLauncherForTest([&](const QString &a) {
+            ++launches;
+            launchedArgs = a;
+        });
+
+        // Open the Phone QR popup and click Allow on Wi-Fi if present (Windows only).
+        tb->showPhoneQrPopover();
+        waitMs(80);
+        QFrame *pop = tb->phoneQrPopover();
+        QVERIFY(pop);
+        const int before = tb->firewallLaunchCount();
+        if (auto *fwBtn = pop->findChild<QPushButton *>(u"CockpitPhoneQrFirewallBtn"_qs)) {
+            QTest::mouseClick(fwBtn, Qt::LeftButton);
+        } else {
+            // Linux: emulate the deferred launch the button schedules.
+            QTimer::singleShot(0, tb, [tb]() { tb->requestWindowsFirewallRule(); });
+        }
+        // Popup closes immediately (as it does when the UAC prompt steals focus) and is deleted.
+        pop->close();
+        waitMs(150);
+        QVERIFY(!tb->phoneQrPopover() || !tb->phoneQrPopover()->isVisible());
+        QCOMPARE(tb->firewallLaunchCount(), before + 1);
+        QCOMPARE(launches, 1);
+        QVERIFY(launchedArgs.contains(u"advfirewall firewall add rule"_qs));
+
+        // Launching again after the popup is gone stays safe, and reopening works.
+        tb->requestWindowsFirewallRule();
+        QCOMPARE(launches, 2);
+        tb->showPhoneQrPopover();
+        waitMs(80);
+        QVERIFY(tb->phoneQrPopover());
+        tb->dismissPhoneQrPopover();
+        waitMs(60);
+
+        tb->setFirewallLauncherForTest({});
+        mw->setSortingCockpitMode(false);
+    }
 };
 
 int main(int argc, char **argv)
