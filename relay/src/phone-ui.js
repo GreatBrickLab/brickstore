@@ -25,6 +25,7 @@ export function renderPhoneCameraHtml(roomId, nonce) {
     video { width:100%; height:100%; object-fit:cover; }
     .flash { position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none; transition:opacity .12s; }
     .flash.on { opacity:.55; }
+    #startCamBtn { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:3; background:#EEAC28; color:#111827; border:2px solid #fff; border-radius:12px; padding:14px 22px; font-size:16px; font-weight:800; box-shadow:0 4px 18px rgba(0,0,0,.45); }
     .toast { position:absolute; left:12px; right:12px; bottom:12px; background:rgba(13,17,23,.88); border:1px solid #30363d; border-radius:10px; padding:8px 12px; font-size:13px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
     .conf { color:var(--gold); font-weight:700; }
     .hidden { display:none; }
@@ -49,6 +50,7 @@ export function renderPhoneCameraHtml(roomId, nonce) {
     <div class="stage" id="stage">
       <video id="video" autoplay playsinline muted></video>
       <div id="flash" class="flash"></div>
+      <button id="startCamBtn" class="hidden" type="button">Tap to Start Camera</button>
       <div class="toast" id="resultToast">
         <span id="resultText">Tap Snap or press Volume/Bluetooth shutter</span>
         <span id="confText" class="conf"></span>
@@ -93,6 +95,7 @@ export function renderPhoneCameraHtml(roomId, nonce) {
     const zoomSlider = document.getElementById("zoomSlider");
     const torchBtn = document.getElementById("torchBtn");
     const barcodeBtn = document.getElementById("barcodeBtn");
+    const startCamBtn = document.getElementById("startCamBtn");
 
     let ws = null, track = null, torchOn = false, barcodeOn = false, pendingFrames = [];
     let pinchStartDist = 0, pinchStartZoom = 1, lastBarcode = "", lastBarcodeAt = 0;
@@ -133,17 +136,79 @@ export function renderPhoneCameraHtml(roomId, nonce) {
       }
     }
 
-    async function startCamera() {
+    let cameraStarting = false;
+    let cameraAutoRetried = false;
+
+    function stopPreviousTracks() {
+      const prev = video.srcObject;
+      if (prev && typeof prev.getTracks === "function") {
+        prev.getTracks().forEach(t => { try { t.stop(); } catch {} });
+      }
+      video.srcObject = null;
+      track = null;
+    }
+
+    function showCameraProblem(errName) {
+      // Keep the relay connection pill green; put the camera prompt on the button + toast.
+      if (!(ws && ws.readyState === WebSocket.OPEN)) setStatus("Camera not started", "err");
+      startCamBtn.textContent = "Tap to Start Camera";
+      startCamBtn.classList.remove("hidden");
+      resultText.textContent = "Tap Start Camera (" + errName + ")";
+      confText.textContent = "";
+    }
+
+    async function requestStream() {
+      const attempts = [
+        { video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false },
+        { video: { facingMode: "environment" }, audio: false },
+        { video: true, audio: false }
+      ];
+      let lastErr = null;
+      for (const c of attempts) {
+        try {
+          return await navigator.mediaDevices.getUserMedia(c);
+        } catch (e) {
+          lastErr = e;
+          const n = e && e.name ? e.name : "";
+          if (n === "NotAllowedError" || n === "SecurityError") break;
+        }
+      }
+      throw lastErr || new Error("CameraError");
+    }
+
+    async function startCamera(fromUserGesture, isAutoRetry) {
+      if (cameraStarting) return false;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        startCamBtn.classList.add("hidden");
+        if (!(ws && ws.readyState === WebSocket.OPEN)) setStatus("Camera unavailable", "err");
+        resultText.textContent = "Camera API unavailable in this browser. Open in Safari or Chrome.";
+        return false;
+      }
+      cameraStarting = true;
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 960 } },
-          audio: false
-        });
+        stopPreviousTracks();
+        const stream = await requestStream();
+        video.setAttribute("playsinline", "");
+        video.muted = true;
         video.srcObject = stream;
         track = stream.getVideoTracks()[0] || null;
-      } catch {
-        setStatus("Camera blocked", "err");
-        resultText.textContent = "Allow camera access in your browser settings.";
+        await video.play().catch(() => {});
+        startCamBtn.classList.add("hidden");
+        resultText.textContent = "Tap Snap or press Volume/Bluetooth shutter";
+        return true;
+      } catch (e) {
+        const errName = (e && e.name) ? e.name : "CameraError";
+        if (!fromUserGesture && !isAutoRetry && !cameraAutoRetried) {
+          // iOS Code Scanner may still be releasing the camera during handoff: retry once.
+          cameraAutoRetried = true;
+          cameraStarting = false;
+          await new Promise(r => setTimeout(r, 700));
+          return startCamera(false, true);
+        }
+        showCameraProblem(errName);
+        return false;
+      } finally {
+        cameraStarting = false;
       }
     }
 
@@ -243,7 +308,11 @@ export function renderPhoneCameraHtml(roomId, nonce) {
       }, "image/jpeg", 0.85);
     }
 
-    document.getElementById("shutterBtn").addEventListener("click", snapPhoto);
+    startCamBtn.addEventListener("click", () => { startCamera(true); });
+    document.getElementById("shutterBtn").addEventListener("click", () => {
+      if (!track || !video.videoWidth) { startCamera(true); return; }
+      snapPhoto();
+    });
     document.getElementById("plusOneBtn").addEventListener("click", () => sendCmd("plus_one"));
     document.getElementById("undoBtn").addEventListener("click", () => sendCmd("undo"));
     document.getElementById("nextDrawerBtn").addEventListener("click", () => sendCmd("next_drawer"));
@@ -286,6 +355,12 @@ export function renderPhoneCameraHtml(roomId, nonce) {
     setInterval(() => {
       if (ws && ws.readyState === WebSocket.OPEN) ws.send("ping");
     }, 25000);
+
+    // M6: lightweight keepalive every 10 min wakes the DO and refreshes lastActivityAt,
+    // so a quiet but connected session is not closed by the 30 min idle timeout.
+    setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "keepalive" }));
+    }, 600000);
 
     setInterval(async () => {
       if (!barcodeOn || !("BarcodeDetector" in window) || !video.videoWidth) return;

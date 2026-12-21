@@ -45,8 +45,13 @@ class MockDOState {
     this.sockets = [];
     this.autoResp = null;
     this.alarmAt = null;
+    this.kv = new Map();
     this.storage = {
-      setAlarm: async (ts) => { this.alarmAt = ts; }
+      setAlarm: async (ts) => { this.alarmAt = ts; },
+      deleteAlarm: async () => { this.alarmAt = null; },
+      get: async (k) => this.kv.get(k),
+      put: async (k, v) => { this.kv.set(k, structuredClone(v)); },
+      delete: async (k) => this.kv.delete(k),
     };
   }
   setWebSocketAutoResponse(pair) { this.autoResp = pair; }
@@ -276,7 +281,7 @@ test("H1 + H2 + H3 + M5 + M6: Two secrets, hashed/constant-time auth, 1-phone ca
   assertSecurityHeaders(snapOk);
 
   // 8) M6: Idle timeout closes both desktop & phone with 1001 idle_timeout
-  const futureIdle = att.lastActivityAt + IDLE_TIMEOUT_MS + 1000;
+  const futureIdle = doEntry.state.kv.get("roomSession").lastActivityAt + IDLE_TIMEOUT_MS + 1000;
   const closed = await doEntry.obj.checkTimeouts(futureIdle);
   assert.equal(closed, true);
   assert.deepEqual(deskServer.closed, { code: 1001, reason: "idle_timeout" });
@@ -292,10 +297,10 @@ test("H1 + H2 + H3 + M5 + M6: Two secrets, hashed/constant-time auth, 1-phone ca
     },
   }), env2);
   const d2Server = d2.webSocket.peer;
-  const d2Att = d2Server.deserializeAttachment();
-  d2Att.lastActivityAt = d2Att.createdAt + MAX_SESSION_MS; // active, but >12h old
-  d2Server.serializeAttachment(d2Att);
-  const expired = await env2.rooms.get(room).obj.checkTimeouts(d2Att.createdAt + MAX_SESSION_MS + 1000);
+  const sess2 = env2.rooms.get(room).state.kv.get("roomSession");
+  sess2.lastActivityAt = sess2.createdAt + MAX_SESSION_MS; // active, but >12h old
+  env2.rooms.get(room).state.kv.set("roomSession", sess2);
+  const expired = await env2.rooms.get(room).obj.checkTimeouts(sess2.createdAt + MAX_SESSION_MS + 1000);
   assert.equal(expired, true);
   assert.deepEqual(d2Server.closed, { code: 1001, reason: "session_expired" });
 });
@@ -305,4 +310,111 @@ test("M4: wrangler.toml disables workers_dev and preview_urls and defines stagin
   assert.match(toml, /workers_dev\s*=\s*false/);
   assert.match(toml, /preview_urls\s*=\s*false/);
   assert.match(toml, /brickstore-cam-staging\.gbl\.rocks/);
+});
+
+const HOST = "https://brickstore-cam-staging.gbl.rocks";
+const DK = "desk_aaaaaaaaaaaaaaaa";
+const PT = "pair_bbbbbbbbbbbbbbbb";
+
+function desktopReq(room, key = DK, pair = PT, query = "") {
+  return new Request(`${HOST}/ws/desktop/${room}${query}`, {
+    headers: { Upgrade: "websocket", "X-BrickStore-Desktop-Key": key, "X-BrickStore-Pair-Token": pair },
+  });
+}
+
+test("iOS camera: phone UI renders startCamBtn, no inline style, strict nonce CSP; camera fallbacks + play()", async () => {
+  const env = makeEnv();
+  const res = await worker.fetch(new Request(`${HOST}/s/room_abc123?k=${PT}`), env);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /<button id="startCamBtn" class="hidden" type="button">Tap to Start Camera<\/button>/);
+  assert.doesNotMatch(html, /\sstyle="/);
+  const nonce = (res.headers.get("content-security-policy").match(/script-src 'nonce-([A-Za-z0-9_-]+)'/) || [])[1];
+  assert.ok(nonce);
+  assert.match(html, new RegExp(`<style nonce="${nonce}">`));
+  assert.match(html, new RegExp(`<script nonce="${nonce}">`));
+  assert.match(html, /#startCamBtn \{/);
+  assert.equal(res.headers.get("permissions-policy"), "camera=(self), microphone=(), geolocation=()");
+
+  assert.match(html, /if \(!navigator\.mediaDevices \|\| !navigator\.mediaDevices\.getUserMedia\)/);
+  assert.match(html, /Camera API unavailable in this browser\. Open in Safari or Chrome\./);
+  assert.match(html, /\{ video: \{ facingMode: "environment" \}, audio: false \}/);
+  assert.match(html, /\{ video: true, audio: false \}/);
+  assert.match(html, /await video\.play\(\)\.catch\(\(\) => \{\}\)/);
+  assert.match(html, /stopPreviousTracks\(\)/);
+  assert.match(html, /setTimeout\(r, 700\)/);
+  assert.match(html, /"Tap Start Camera \(" \+ errName \+ "\)"/);
+  assert.match(html, /startCamBtn\.addEventListener\("click", \(\) => \{ startCamera\(true\); \}\)/);
+  assert.match(html, /if \(!track \|\| !video\.videoWidth\) \{ startCamera\(true\); return; \}/);
+  assert.match(html, /JSON\.stringify\(\{ type: "keepalive" \}\)/);
+});
+
+test("Pre-prod 3: desktop WS rejects secrets in the query string with 400 before any DO lookup", async () => {
+  const env = makeEnv();
+  for (const q of [`?desktopKey=${DK}`, `?pairToken=${PT}`, `?k=${PT}`, `?token=${PT}`]) {
+    const res = await worker.fetch(desktopReq("room_q_12345", DK, PT, q), env);
+    assert.equal(res.status, 400, q);
+  }
+  assert.equal(env.doLookups, 0);
+  const ok = await worker.fetch(desktopReq("room_q_12345"), env);
+  assert.equal(ok.status, 101);
+});
+
+test("Pre-prod 2: desktop key hash persists across desktop disconnect; other key rejected until session end", async () => {
+  const env = makeEnv();
+  const room = "room_persist1";
+  const d1 = await worker.fetch(desktopReq(room), env);
+  assert.equal(d1.status, 101);
+  const d1s = d1.webSocket.peer;
+  const stored = env.rooms.get(room).state.kv.get("roomSession");
+  assert.equal(stored.desktopKeyHash, await sha256Hex(DK));
+  assert.equal(JSON.stringify(stored).includes(DK), false, "plaintext key never stored");
+
+  d1s.close(1006, "network");
+  await env.rooms.get(room).obj.webSocketClose(d1s);
+  assert.ok(env.rooms.get(room).state.kv.get("roomSession"));
+
+  const attacker = await worker.fetch(desktopReq(room, "desk_zzzzzzzzzzzzzzzz", "pair_yyyyyyyyyyyyyyyy"), env);
+  assert.equal(attacker.status, 403);
+
+  const again = await worker.fetch(desktopReq(room), env);
+  assert.equal(again.status, 101);
+
+  const sess = env.rooms.get(room).state.kv.get("roomSession");
+  assert.equal(await env.rooms.get(room).obj.checkTimeouts(sess.lastActivityAt + IDLE_TIMEOUT_MS + 1), true);
+  assert.equal(env.rooms.get(room).state.kv.has("roomSession"), false);
+  const fresh = await worker.fetch(desktopReq(room, "desk_zzzzzzzzzzzzzzzz", "pair_yyyyyyyyyyyyyyyy"), env);
+  assert.equal(fresh.status, 101);
+});
+
+test("Pre-prod 1: keepalive refreshes lastActivityAt without forwarding; 12 h max lifetime still enforced", async () => {
+  const env = makeEnv();
+  const room = "room_keepalive";
+  const d = await worker.fetch(desktopReq(room), env);
+  const ds = d.webSocket.peer;
+  const ph = await worker.fetch(new Request(`${HOST}/ws/phone/${room}?token=${PT}`, {
+    headers: { Upgrade: "websocket", Origin: HOST },
+  }), env);
+  assert.equal(ph.status, 101);
+  const ps = ph.webSocket.peer;
+  const entry = env.rooms.get(room);
+
+  const before = entry.state.kv.get("roomSession");
+  const quietAt = before.createdAt - 20 * 60 * 1000;
+  before.lastActivityAt = quietAt;
+  entry.state.kv.set("roomSession", before);
+  const deskSent = ds.sent.length;
+  await entry.obj.webSocketMessage(ps, JSON.stringify({ type: "keepalive" }));
+  const after = entry.state.kv.get("roomSession");
+  assert.ok(after.lastActivityAt > quietAt);
+  assert.equal(ds.sent.length, deskSent, "keepalive not forwarded to desktop");
+  assert.equal(await entry.obj.checkTimeouts(after.lastActivityAt + IDLE_TIMEOUT_MS - 1000), false);
+
+  const aged = entry.state.kv.get("roomSession");
+  aged.createdAt = Date.now() - MAX_SESSION_MS - 1000;
+  aged.lastActivityAt = Date.now();
+  entry.state.kv.set("roomSession", aged);
+  await entry.obj.webSocketMessage(ps, JSON.stringify({ type: "keepalive" }));
+  assert.equal(ds.closed && ds.closed.reason, "session_expired");
+  assert.equal(ps.closed && ps.closed.reason, "session_expired");
 });

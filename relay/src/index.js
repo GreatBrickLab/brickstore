@@ -82,10 +82,17 @@ export function timingSafeEqualHex(a, b) {
   return diff === 0;
 }
 
-function extractDesktopSecrets(request, url) {
-  const desktopKey = (request.headers.get("X-BrickStore-Desktop-Key") || url.searchParams.get("desktopKey") || "").trim();
-  const pairToken = (request.headers.get("X-BrickStore-Pair-Token") || url.searchParams.get("pairToken") || "").trim();
+// Desktop secrets are accepted ONLY via headers (query-string secrets are rejected at the edge).
+function extractDesktopSecrets(request) {
+  const desktopKey = (request.headers.get("X-BrickStore-Desktop-Key") || "").trim();
+  const pairToken = (request.headers.get("X-BrickStore-Pair-Token") || "").trim();
   return { desktopKey, pairToken };
+}
+
+const DESKTOP_QUERY_SECRET_KEYS = ["desktopKey", "pairToken", "k", "token"];
+
+function hasDesktopQuerySecret(url) {
+  return DESKTOP_QUERY_SECRET_KEYS.some(k => url.searchParams.has(k));
 }
 
 async function readStreamWithLimit(request, maxBytes) {
@@ -141,44 +148,77 @@ export class CameraRoom {
     if (ws && typeof ws.serializeAttachment === "function") ws.serializeAttachment(obj);
   }
 
-  async scheduleAlarm(nowMs) {
-    if (this.ctx.storage && typeof this.ctx.storage.setAlarm === "function") {
-      try { await this.ctx.storage.setAlarm(nowMs + IDLE_TIMEOUT_MS); } catch {}
+  // Room session record (hashes only, never plaintext secrets). Survives hibernation and
+  // desktop disconnects; deleted only when the session ends (idle_timeout / session_expired).
+  async loadSession() {
+    const st = this.ctx.storage;
+    if (!st || typeof st.get !== "function") return null;
+    try { return (await st.get("roomSession")) || null; } catch { return null; }
+  }
+
+  async saveSession(session) {
+    const st = this.ctx.storage;
+    if (!st || typeof st.put !== "function") return;
+    try { await st.put("roomSession", session); } catch {}
+  }
+
+  async endSession(reason) {
+    for (const phone of this.ctx.getWebSockets("phone") || []) {
+      try { phone.close(1001, reason); } catch {}
+    }
+    for (const desk of this.ctx.getWebSockets("desktop") || []) {
+      try { desk.close(1001, reason); } catch {}
+    }
+    const st = this.ctx.storage;
+    if (st && typeof st.delete === "function") {
+      try { await st.delete("roomSession"); } catch {}
+    }
+    if (st && typeof st.deleteAlarm === "function") {
+      try { await st.deleteAlarm(); } catch {}
     }
   }
 
-  async checkTimeouts(nowMs = Date.now()) {
-    const desk = this.activeDesktop();
-    if (desk) {
-      const att = this.getAttachment(desk);
-      if (att) {
-        const age = nowMs - (att.createdAt || nowMs);
-        const idle = nowMs - (att.lastActivityAt || att.createdAt || nowMs);
-        if (age >= MAX_SESSION_MS || idle >= IDLE_TIMEOUT_MS) {
-          const reason = age >= MAX_SESSION_MS ? "session_expired" : "idle_timeout";
-          for (const phone of this.ctx.getWebSockets("phone") || []) {
-            try { phone.close(1001, reason); } catch {}
-          }
-          try { desk.close(1001, reason); } catch {}
-          return true;
-        }
-      }
+  sessionEndReason(session, nowMs) {
+    if (!session) return null;
+    if (nowMs - session.createdAt >= MAX_SESSION_MS) return "session_expired";
+    if (nowMs - session.lastActivityAt >= IDLE_TIMEOUT_MS) return "idle_timeout";
+    return null;
+  }
+
+  async touchSession(nowMs) {
+    const session = await this.loadSession();
+    if (session) {
+      session.lastActivityAt = nowMs;
+      await this.saveSession(session);
     }
-    for (const phone of this.ctx.getWebSockets("phone") || []) {
-      const att = this.getAttachment(phone);
-      if (att && (nowMs - (att.lastActivityAt || att.createdAt || nowMs)) >= IDLE_TIMEOUT_MS) {
-        try { phone.close(1001, "idle_timeout"); } catch {}
-      }
+    await this.scheduleAlarm(nowMs, session);
+  }
+
+  async scheduleAlarm(nowMs, session = undefined) {
+    const st = this.ctx.storage;
+    if (!st || typeof st.setAlarm !== "function") return;
+    if (session === undefined) session = await this.loadSession();
+    if (!session) return;
+    // Wake at the earlier of idle expiry and hard 12 h expiry.
+    const next = Math.min(session.lastActivityAt + IDLE_TIMEOUT_MS, session.createdAt + MAX_SESSION_MS);
+    try { await st.setAlarm(Math.max(next, nowMs + 1000)); } catch {}
+  }
+
+  async checkTimeouts(nowMs = Date.now()) {
+    const session = await this.loadSession();
+    const reason = this.sessionEndReason(session, nowMs);
+    if (reason) {
+      await this.endSession(reason);
+      return true;
     }
     return false;
   }
 
   async alarm() {
     const nowMs = Date.now();
-    await this.checkTimeouts(nowMs);
-    if (this.activeDesktop()) {
-      await this.scheduleAlarm(nowMs);
-    }
+    if (await this.checkTimeouts(nowMs)) return;
+    // Not expired yet (activity happened after the alarm was set): reschedule.
+    await this.scheduleAlarm(nowMs);
   }
 
   checkRateLimit(ws, isBinary, nowMs) {
@@ -227,6 +267,7 @@ export class CameraRoom {
 
       deskAtt.lastActivityAt = nowMs;
       this.setAttachment(desk, deskAtt);
+      await this.touchSession(nowMs);
       desk.send(buffer);
       return jsonResponse({ ok: true, queued: true }, 200);
     }
@@ -240,7 +281,9 @@ export class CameraRoom {
 
       let attachment;
       if (role === "desktop") {
-        const { desktopKey, pairToken } = extractDesktopSecrets(request, url);
+        if (hasDesktopQuerySecret(url))
+          return jsonResponse({ ok: false, error: "desktop secrets must be sent in headers" }, 400);
+        const { desktopKey, pairToken } = extractDesktopSecrets(request);
         if (!validSecret(desktopKey) || !validSecret(pairToken))
           return jsonResponse({ ok: false, error: "invalid or missing desktopKey/pairToken" }, 401);
         if (desktopKey === pairToken)
@@ -249,21 +292,32 @@ export class CameraRoom {
         const desktopKeyHash = await sha256Hex(desktopKey);
         const pairTokenHash = await sha256Hex(pairToken);
 
+        // Persisted room ownership: survives desktop disconnects until the session ends.
+        let session = await this.loadSession();
+        if (session && this.sessionEndReason(session, nowMs)) {
+          await this.endSession(this.sessionEndReason(session, nowMs));
+          session = null;
+        }
+        if (session && !timingSafeEqualHex(desktopKeyHash, session.desktopKeyHash))
+          return jsonResponse({ ok: false, error: "room key mismatch" }, 403);
+
         const existing = this.ctx.getWebSockets("desktop") || [];
         if (existing.length > 0) {
           const curAtt = this.getAttachment(existing[existing.length - 1]);
-          if (!curAtt || !timingSafeEqualHex(desktopKeyHash, curAtt.desktopKeyHash)) {
+          if (!session && (!curAtt || !timingSafeEqualHex(desktopKeyHash, curAtt.desktopKeyHash))) {
             return jsonResponse({ ok: false, error: "room key mismatch" }, 403);
           }
           for (const stale of existing) {
             try { stale.close(4000, "replaced"); } catch {}
           }
         }
+        const createdAt = session ? session.createdAt : nowMs;
+        await this.saveSession({ desktopKeyHash, pairTokenHash, createdAt, lastActivityAt: nowMs });
         attachment = {
           role: "desktop",
           desktopKeyHash,
           pairTokenHash,
-          createdAt: nowMs,
+          createdAt,
           lastActivityAt: nowMs,
         };
       } else {
@@ -323,11 +377,21 @@ export class CameraRoom {
       att.lastActivityAt = nowMs;
       this.setAttachment(ws, att);
     }
+    await this.touchSession(nowMs);
 
     if (typeof message === "string") {
       if (message === "ping") {
         try { ws.send("pong"); } catch {}
         return;
+      }
+      if (message.length <= 64) {
+        let parsed = null;
+        try { parsed = JSON.parse(message); } catch {}
+        if (parsed && typeof parsed === "object" && parsed.type === "keepalive") {
+          // Refresh room activity without forwarding to the peer.
+          await this.touchSession(nowMs);
+          return;
+        }
       }
       const byteLen = new TextEncoder().encode(message).byteLength;
       if (byteLen > MAX_TEXT_BYTES) {
@@ -346,6 +410,7 @@ export class CameraRoom {
         if (desk) {
           const dAtt = this.getAttachment(desk);
           if (dAtt) { dAtt.lastActivityAt = nowMs; this.setAttachment(desk, dAtt); }
+          await this.touchSession(nowMs);
           try { desk.send(message); } catch {}
         }
       } else {
@@ -438,10 +503,12 @@ export default {
 
       const origin = request.headers.get("Origin");
       if (role === "desktop") {
+        if (hasDesktopQuerySecret(url))
+          return jsonResponse({ ok: false, error: "desktop secrets must be sent in headers" }, 400);
         // Desktop (Qt) sends no Origin; reject cross-site browser Origins
         if (origin !== null && origin !== "")
           return jsonResponse({ ok: false, error: "browser origin not allowed on desktop route" }, 403);
-        const { desktopKey, pairToken } = extractDesktopSecrets(request, url);
+        const { desktopKey, pairToken } = extractDesktopSecrets(request);
         if (!validSecret(desktopKey) || !validSecret(pairToken))
           return jsonResponse({ ok: false, error: "invalid or missing desktopKey/pairToken" }, 401);
         if (desktopKey === pairToken)
