@@ -1,4 +1,3 @@
-#include <QFrame>
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -8,9 +7,9 @@
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
-#include <QHeaderView>
 #include <QLabel>
 #include <QPointer>
 #include <QPushButton>
@@ -54,17 +53,38 @@ SortingSoundsDialog::SortingSoundsDialog(QWidget *parent)
     top->addWidget(m_volumeLabel);
     root->addLayout(top);
 
-    auto *presets = new QHBoxLayout();
-    presets->addWidget(new QLabel(tr("Presets:"), this));
-    const QStringList presetNames = { tr("Warm Studio"), tr("Warehouse Clear"), tr("Subtle Minimal"), tr("Reset Defaults") };
-    for (int i = 0; i < presetNames.size(); ++i) {
-        auto *b = new QPushButton(presetNames.at(i), this);
-        b->setObjectName(u"SoundsPreset%1"_qs.arg(i));
-        connect(b, &QPushButton::clicked, this, [this, i]() { applyPresetByIndex(i); });
-        presets->addWidget(b);
+    auto *themeRow = new QHBoxLayout();
+    themeRow->addWidget(new QLabel(tr("Sound Theme:"), this));
+    m_themeCombo = new QComboBox(this);
+    m_themeCombo->setObjectName(u"SoundsThemeCombo"_qs);
+    for (const auto &t : CockpitSounds::themes()) {
+        m_themeCombo->addItem(t.name, int(t.theme));
+        m_themeCombo->setItemData(m_themeCombo->count() - 1, t.description, Qt::ToolTipRole);
     }
-    presets->addStretch(1);
-    root->addLayout(presets);
+    m_themeCombo->setMinimumWidth(190);
+    connect(m_themeCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (!m_loading && idx >= 0)
+            applyThemeByIndex(idx);
+    });
+    themeRow->addWidget(m_themeCombo);
+
+    m_testFullRunBtn = new QPushButton(tr("▶ Test Full Run"), this);
+    m_testFullRunBtn->setObjectName(u"SoundsTestFullRunBtn"_qs);
+    m_testFullRunBtn->setToolTip(tr("Play a short demo: New Part → +1 → Double-Check → Not Recognized → Rare Color"));
+    connect(m_testFullRunBtn, &QPushButton::clicked, this, []() {
+        CockpitSounds::playDemoSequence();
+    });
+    themeRow->addWidget(m_testFullRunBtn);
+
+    auto *resetBtn = new QPushButton(tr("Reset Defaults"), this);
+    resetBtn->setObjectName(u"SoundsResetBtn"_qs);
+    connect(resetBtn, &QPushButton::clicked, this, [this]() {
+        CockpitSounds::setMasterVolume(80);
+        applyThemeByIndex(0);
+    });
+    themeRow->addWidget(resetBtn);
+    themeRow->addStretch(1);
+    root->addLayout(themeRow);
 
     auto *grid = new QGridLayout();
     grid->setHorizontalSpacing(10);
@@ -96,7 +116,7 @@ SortingSoundsDialog::SortingSoundsDialog(QWidget *parent)
         auto *combo = new QComboBox(this);
         combo->setObjectName(u"SoundsCombo_"_qs + a.key);
         for (const auto &s : CockpitSounds::library())
-            combo->addItem(s.name + u"  ("_qs + s.category + u")"_qs, s.id);
+            combo->addItem(s.category + u" — "_qs + s.name, s.id);
         combo->addItem(tr("Silent (Off)"), u"none"_qs);
         combo->addItem(tr("Custom WAV…"), kCustomTag);
         combo->setMinimumWidth(260);
@@ -155,7 +175,7 @@ SortingSoundsDialog::SortingSoundsDialog(QWidget *parent)
 
     applyTheme();
     reloadFromConfig();
-    resize(640, 560);
+    resize(680, 560);
 }
 
 void SortingSoundsDialog::applyTheme()
@@ -189,7 +209,6 @@ void SortingSoundsDialog::setRowChoice(int row, const QString &choice)
     if (choice.startsWith(u"custom:"_qs)) {
         const QString path = choice.mid(7);
         const int customIdx = c->findData(kCustomTag);
-        // Show the chosen file name in a dedicated entry placed before "Custom WAV…".
         const QString label = tr("Custom: %1").arg(QFileInfo(path).fileName());
         if (customIdx > 0 && c->itemData(customIdx - 1).toString().startsWith(u"custom:"_qs))
             c->setItemText(customIdx - 1, label), c->setItemData(customIdx - 1, choice);
@@ -208,6 +227,11 @@ void SortingSoundsDialog::reloadFromConfig()
     m_enable->setChecked(!View::isAudioMuted());
     m_volume->setValue(CockpitSounds::masterVolume());
     m_volumeLabel->setText(tr("%1%").arg(m_volume->value()));
+    if (m_themeCombo) {
+        const int ti = m_themeCombo->findData(int(CockpitSounds::currentTheme()));
+        if (ti >= 0)
+            m_themeCombo->setCurrentIndex(ti);
+    }
     const auto &acts = CockpitSounds::actions();
     for (int row = 0; row < m_combos.size(); ++row)
         setRowChoice(row, CockpitSounds::soundFor(acts.at(row).tone));
@@ -233,11 +257,11 @@ void SortingSoundsDialog::chooseCustomWav(int row)
     CockpitSounds::preview(choice, tone);
 }
 
-void SortingSoundsDialog::applyPresetByIndex(int preset)
+void SortingSoundsDialog::applyThemeByIndex(int index)
 {
-    CockpitSounds::applyPreset(preset == 1 ? CockpitSounds::Preset::WarehouseClear
-                               : preset == 2 ? CockpitSounds::Preset::SubtleMinimal
-                                             : CockpitSounds::Preset::WarmStudio);
+    const auto &all = CockpitSounds::themes();
+    const auto theme = (index >= 0 && index < all.size()) ? all.at(index).theme : CockpitSounds::Theme::ClaudeStudio;
+    CockpitSounds::applyTheme(theme);
     if (View::isAudioMuted())
         View::setAudioMuted(false);
     reloadFromConfig();

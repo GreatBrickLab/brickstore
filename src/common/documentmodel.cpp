@@ -1806,6 +1806,14 @@ QVariant DocumentModel::data(const QModelIndex &index, int role) const
     return { };
 }
 
+void DocumentModel::setRemarksHeaderTitle(const QString &title)
+{
+    if (m_remarksHeaderTitle == title)
+        return;
+    m_remarksHeaderTitle = title;
+    emit headerDataChanged(Qt::Horizontal, Remarks, Remarks);
+}
+
 QVariant DocumentModel::headerData(int section, Qt::Orientation orientation, int role) const
 {
     if (orientation != Qt::Horizontal)
@@ -1815,7 +1823,10 @@ QVariant DocumentModel::headerData(int section, Qt::Orientation orientation, int
 
     switch (role) {
     case Qt::TextAlignmentRole : return int(Qt::AlignLeft) | Qt::AlignVCenter;
-    case Qt::DisplayRole       : return tr(c.title);
+    case Qt::DisplayRole       :
+        if (section == Remarks && !m_remarksHeaderTitle.isEmpty())
+            return m_remarksHeaderTitle;
+        return tr(c.title);
     case DocumentFieldRole     : return section;
     case HeaderDefaultWidthRole: return c.defaultWidth;
     case HeaderValueModelRole  : {

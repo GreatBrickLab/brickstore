@@ -7,8 +7,10 @@
 
 #include <QCoreApplication>
 #include <QFile>
+#include <QFrame>
 #include <QGuiApplication>
 #include <QPointer>
+#include <QTimer>
 
 #if defined(BS_HAS_QT_MULTIMEDIA)
 #  include <QAudioSink>
@@ -16,7 +18,6 @@
 #  include <QMediaDevices>
 #endif
 
-#include <QFrame>
 #include "common/config.h"
 #include "cockpitsounds.h"
 
@@ -101,7 +102,7 @@ Clip parseWav(const QByteArray &d, QString *error)
                 v = std::isfinite(fv) ? double(fv) : 0.0;
             } else {
                 double dv = 0.0;
-                quint64 raw = quint64(rd32(d, o)) | (quint64(rd32(d, o + 4)) << 32);
+                const quint64 raw = quint64(rd32(d, o)) | (quint64(rd32(d, o + 4)) << 32);
                 std::memcpy(&dv, &raw, sizeof(dv));
                 v = std::isfinite(dv) ? dv : 0.0;
             }
@@ -116,67 +117,73 @@ Clip parseWav(const QByteArray &d, QString *error)
 
 } // namespace
 
-const QVector<SoundInfo> &library()
+const QVector<ThemeInfo> &themes()
 {
-    static const QVector<SoundInfo> lib = {
-        { u"sc_new_part"_qs,        QStringLiteral("Claude — New Part"),          QStringLiteral("Sorting Cockpit") },
-        { u"sc_merged_part"_qs,     QStringLiteral("Claude — Quantity +1"),       QStringLiteral("Sorting Cockpit") },
-        { u"sc_double_check"_qs,    QStringLiteral("Claude — Double-Check Bell"), QStringLiteral("Sorting Cockpit") },
-        { u"sc_not_recognized"_qs,  QStringLiteral("Claude — Not Recognized"),    QStringLiteral("Sorting Cockpit") },
-        { u"sc_new_drawer"_qs,      QStringLiteral("Claude — New Drawer"),        QStringLiteral("Sorting Cockpit") },
-        { u"sc_drawer_switched"_qs, QStringLiteral("Claude — Drawer Switch"),     QStringLiteral("Sorting Cockpit") },
-        { u"sc_row_deleted"_qs,     QStringLiteral("Claude — Row Deleted"),       QStringLiteral("Sorting Cockpit") },
-        { u"sc_row_undone"_qs,      QStringLiteral("Claude — Row Restored"),      QStringLiteral("Sorting Cockpit") },
-        { u"sc_rare_color"_qs,      QStringLiteral("Claude — Rare Color"),        QStringLiteral("Sorting Cockpit") },
-        { u"confirmation_chime"_qs, QStringLiteral("Confirmation Chime"),         QStringLiteral("Confirm") },
-        { u"rising_confirm"_qs,     QStringLiteral("Rising Confirm"),     QStringLiteral("Confirm") },
-        { u"soft_confirm"_qs,       QStringLiteral("Soft Confirm"),       QStringLiteral("Confirm") },
-        { u"glass_ping"_qs,         QStringLiteral("Soft Glass Ping"),    QStringLiteral("Confirm") },
-        { u"glass_tap"_qs,          QStringLiteral("Glass Tap"),          QStringLiteral("Confirm") },
-        { u"pluck"_qs,              QStringLiteral("Plucked String"),     QStringLiteral("Confirm") },
-        { u"warm_pop"_qs,           QStringLiteral("Warm Pop"),           QStringLiteral("Confirm") },
-        { u"coin_clink"_qs,         QStringLiteral("Coin Clink"),         QStringLiteral("Confirm") },
-        { u"chip_clack"_qs,         QStringLiteral("Chip Clack"),         QStringLiteral("Confirm") },
-        { u"switch_snap"_qs,        QStringLiteral("Switch Snap"),        QStringLiteral("Confirm") },
-        { u"select_tone"_qs,        QStringLiteral("Select Tone"),        QStringLiteral("Confirm") },
-        { u"wood_tap"_qs,           QStringLiteral("Wood Tap"),           QStringLiteral("Confirm") },
-        { u"question_chime"_qs,     QStringLiteral("Question Chime"),     QStringLiteral("Double-check") },
-        { u"question_blip"_qs,      QStringLiteral("Question Blip"),      QStringLiteral("Double-check") },
-        { u"two_tone_bell"_qs,      QStringLiteral("Two-Tone Bell"),      QStringLiteral("Double-check") },
-        { u"three_tone_chime"_qs,   QStringLiteral("Three-Tone Chime"),   QStringLiteral("Double-check") },
-        { u"bell_ding"_qs,          QStringLiteral("Bell Ding"),          QStringLiteral("Double-check") },
-        { u"alert_descent"_qs,      QStringLiteral("Alert Descent"),      QStringLiteral("Double-check") },
-        { u"soft_error"_qs,         QStringLiteral("Soft Error"),         QStringLiteral("Error") },
-        { u"low_deny"_qs,           QStringLiteral("Low Deny"),           QStringLiteral("Error") },
-        { u"error_drop"_qs,         QStringLiteral("Error Drop"),         QStringLiteral("Error") },
-        { u"wrong_tone"_qs,         QStringLiteral("Wrong Tone"),         QStringLiteral("Error") },
-        { u"power_up_chime"_qs,     QStringLiteral("Power-Up Chime"),     QStringLiteral("Special") },
-        { u"level_fanfare"_qs,      QStringLiteral("Level Fanfare"),      QStringLiteral("Special") },
-        { u"bright_rise"_qs,        QStringLiteral("Bright Rise"),        QStringLiteral("Special") },
-        { u"open_drawer"_qs,        QStringLiteral("Open Drawer"),        QStringLiteral("Drawer & undo") },
-        { u"close_drawer"_qs,       QStringLiteral("Close Drawer"),       QStringLiteral("Drawer & undo") },
-        { u"undo_back"_qs,          QStringLiteral("Undo Swish"),         QStringLiteral("Drawer & undo") },
-        { u"expand_rise"_qs,        QStringLiteral("Expand Rise"),        QStringLiteral("Drawer & undo") },
-        { u"soft_drop"_qs,          QStringLiteral("Soft Drop"),          QStringLiteral("Drawer & undo") },
-        { u"scratch"_qs,            QStringLiteral("Scratch"),            QStringLiteral("Drawer & undo") },
+    static const QVector<ThemeInfo> t = {
+        { Theme::ClaudeStudio,    u"claude_studio"_qs,    QStringLiteral("Claude Studio"),      QStringLiteral("Warm studio tones tailored for Sorting Cockpit") },
+        { Theme::RetroArcade,     u"retro_arcade"_qs,     QStringLiteral("Retro Arcade"),       QStringLiteral("Crisp 8-bit chiptune cues (CC0)") },
+        { Theme::CozyRpg,         u"cozy_rpg"_qs,         QStringLiteral("Cozy RPG"),           QStringLiteral("Playful organic chime & foley pack (CC0)") },
+        { Theme::PinballWorkshop, u"pinball_workshop"_qs, QStringLiteral("Pinball & Workshop"), QStringLiteral("Tactile mechanical bells, drawers & bumpers (CC0)") },
     };
-    return lib;
+    return t;
+}
+
+QString themeId(Theme theme)
+{
+    for (const auto &t : themes()) {
+        if (t.theme == theme)
+            return t.id;
+    }
+    return u"claude_studio"_qs;
+}
+
+Theme currentTheme()
+{
+    const QString saved = Config::inst()->value(u"MainWindow/SortingCockpit/FeedbackTheme"_qs,
+                                                u"claude_studio"_qs).toString();
+    for (const auto &t : themes()) {
+        if (t.id == saved)
+            return t.theme;
+    }
+    return Theme::ClaudeStudio;
+}
+
+void applyTheme(Theme theme)
+{
+    const QString tid = themeId(theme);
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/FeedbackTheme"_qs, tid);
+    for (const auto &a : actions())
+        setSoundFor(a.tone, tid + u'/' + a.fileStem);
 }
 
 const QVector<ActionInfo> &actions()
 {
     static const QVector<ActionInfo> a = {
-        { View::FeedbackTone::NewPart,                u"NewPart"_qs,                QStringLiteral("New part added"),    QStringLiteral("A scan or Quick-Add adds a new lot"),      u"sc_new_part"_qs },
-        { View::FeedbackTone::MergedPart,             u"MergedPart"_qs,             QStringLiteral("Quantity increased"), QStringLiteral("An added part merges into an existing lot"), u"sc_merged_part"_qs },
-        { View::FeedbackTone::VariantOrLowConfidence, u"VariantOrLowConfidence"_qs, QStringLiteral("Needs double-check"), QStringLiteral("Look-alike or low-confidence scan match"),  u"sc_double_check"_qs },
-        { View::FeedbackTone::NotRecognized,          u"NotRecognized"_qs,          QStringLiteral("Not recognized"),     QStringLiteral("A scan or entry found no match"),           u"sc_not_recognized"_qs },
-        { View::FeedbackTone::NewDrawer,              u"NewDrawer"_qs,              QStringLiteral("New drawer"),         QStringLiteral("A new drawer becomes the active drawer"),   u"sc_new_drawer"_qs },
-        { View::FeedbackTone::DrawerSwitched,         u"DrawerSwitched"_qs,         QStringLiteral("Drawer switched"),    QStringLiteral("The active drawer changes"),                u"sc_drawer_switched"_qs },
-        { View::FeedbackTone::RowDeleted,             u"RowDeleted"_qs,             QStringLiteral("Row deleted"),        QStringLiteral("A lot is deleted"),                         u"sc_row_deleted"_qs },
-        { View::FeedbackTone::RowUndone,              u"RowUndone"_qs,              QStringLiteral("Row restored"),       QStringLiteral("A deleted lot is undone or restored"),      u"sc_row_undone"_qs },
-        { View::FeedbackTone::RareColor,              u"RareColor"_qs,              QStringLiteral("Rare color"),         QStringLiteral("A scan adds a part in a rare color"),       u"sc_rare_color"_qs },
+        { View::FeedbackTone::NewPart,                u"NewPart"_qs,                u"new_part"_qs,        QStringLiteral("New part added"),     QStringLiteral("A scan or Quick-Add adds a new lot"),        u"claude_studio/new_part"_qs },
+        { View::FeedbackTone::MergedPart,             u"MergedPart"_qs,             u"merged_part"_qs,     QStringLiteral("Quantity increased"), QStringLiteral("An added part merges into an existing lot"), u"claude_studio/merged_part"_qs },
+        { View::FeedbackTone::VariantOrLowConfidence, u"VariantOrLowConfidence"_qs, u"double_check"_qs,    QStringLiteral("Needs double-check"), QStringLiteral("Look-alike or low-confidence scan match"),   u"claude_studio/double_check"_qs },
+        { View::FeedbackTone::NotRecognized,          u"NotRecognized"_qs,          u"not_recognized"_qs,  QStringLiteral("Not recognized"),     QStringLiteral("A scan or entry found no match"),            u"claude_studio/not_recognized"_qs },
+        { View::FeedbackTone::NewDrawer,              u"NewDrawer"_qs,              u"new_drawer"_qs,      QStringLiteral("New drawer"),         QStringLiteral("A new drawer becomes the active drawer"),    u"claude_studio/new_drawer"_qs },
+        { View::FeedbackTone::DrawerSwitched,         u"DrawerSwitched"_qs,         u"drawer_switched"_qs, QStringLiteral("Drawer switched"),    QStringLiteral("The active drawer changes"),                 u"claude_studio/drawer_switched"_qs },
+        { View::FeedbackTone::RowDeleted,             u"RowDeleted"_qs,             u"row_deleted"_qs,     QStringLiteral("Row deleted"),        QStringLiteral("A lot is deleted"),                          u"claude_studio/row_deleted"_qs },
+        { View::FeedbackTone::RowUndone,              u"RowUndone"_qs,              u"row_undone"_qs,      QStringLiteral("Row restored"),       QStringLiteral("A deleted lot is undone or restored"),       u"claude_studio/row_undone"_qs },
+        { View::FeedbackTone::RareColor,              u"RareColor"_qs,              u"rare_color"_qs,      QStringLiteral("Rare color"),         QStringLiteral("A scan adds a part in a rare color"),        u"claude_studio/rare_color"_qs },
     };
     return a;
+}
+
+const QVector<SoundInfo> &library()
+{
+    static const QVector<SoundInfo> lib = []() {
+        QVector<SoundInfo> out;
+        out.reserve(themes().size() * actions().size());
+        for (const auto &t : themes()) {
+            for (const auto &a : actions())
+                out.append({ t.id + u'/' + a.fileStem, a.name, t.name });
+        }
+        return out;
+    }();
+    return lib;
 }
 
 bool isBuiltIn(const QString &id)
@@ -190,37 +197,102 @@ bool isBuiltIn(const QString &id)
 
 QString mapLegacySoundId(const QString &id)
 {
+    if (isBuiltIn(id))
+        return id;
     static const QVector<QPair<QString, QString>> legacy = {
-        { u"coin_chime"_qs,         u"confirmation_chime"_qs },
-        { u"double_coin"_qs,        u"rising_confirm"_qs },
-        { u"cash_register"_qs,      u"coin_clink"_qs },
-        { u"barcode_beep"_qs,       u"select_tone"_qs },
-        { u"barcode_double"_qs,     u"rising_confirm"_qs },
-        { u"crystal_ping"_qs,       u"glass_ping"_qs },
-        { u"bright_bell"_qs,        u"bell_ding"_qs },
-        { u"marimba_up"_qs,         u"bright_rise"_qs },
-        { u"marimba_down"_qs,       u"alert_descent"_qs },
-        { u"woodblock"_qs,          u"wood_tap"_qs },
-        { u"soft_click"_qs,         u"glass_tap"_qs },
-        { u"pop_bubble"_qs,         u"warm_pop"_qs },
-        { u"power_up"_qs,           u"power_up_chime"_qs },
-        { u"level_up"_qs,           u"level_fanfare"_qs },
-        { u"sparkle_chime"_qs,      u"three_tone_chime"_qs },
-        { u"harp_gliss"_qs,         u"glass_ping"_qs },
-        { u"double_check_alert"_qs, u"question_chime"_qs },
-        { u"sonar_ping"_qs,         u"bell_ding"_qs },
-        { u"caution_chirp"_qs,      u"question_blip"_qs },
-        { u"brass_horn"_qs,         u"two_tone_bell"_qs },
-        { u"doorbell"_qs,           u"two_tone_bell"_qs },
-        { u"error_buzz"_qs,         u"soft_error"_qs },
-        { u"double_honk"_qs,        u"low_deny"_qs },
-        { u"sad_slide"_qs,          u"soft_drop"_qs },
-        { u"undo_chirp"_qs,         u"undo_back"_qs },
-        { u"laser_zap"_qs,          u"alert_descent"_qs },
-        { u"retro_jump"_qs,         u"bright_rise"_qs },
-        { u"tri_chime"_qs,          u"three_tone_chime"_qs },
-        { u"gong_mini"_qs,          u"bell_ding"_qs },
-        { u"classic_sine"_qs,       u"soft_confirm"_qs },
+        // v2.5.8 Claude default ids
+        { u"sc_new_part"_qs,        u"claude_studio/new_part"_qs },
+        { u"sc_merged_part"_qs,     u"claude_studio/merged_part"_qs },
+        { u"sc_double_check"_qs,    u"claude_studio/double_check"_qs },
+        { u"sc_not_recognized"_qs,  u"claude_studio/not_recognized"_qs },
+        { u"sc_new_drawer"_qs,      u"claude_studio/new_drawer"_qs },
+        { u"sc_drawer_switched"_qs, u"claude_studio/drawer_switched"_qs },
+        { u"sc_row_deleted"_qs,     u"claude_studio/row_deleted"_qs },
+        { u"sc_row_undone"_qs,      u"claude_studio/row_undone"_qs },
+        { u"sc_rare_color"_qs,      u"claude_studio/rare_color"_qs },
+        // v2.5.7 Kenney ids
+        { u"confirmation_chime"_qs, u"claude_studio/new_part"_qs },
+        { u"soft_chime"_qs,         u"claude_studio/new_part"_qs },
+        { u"drop_pop"_qs, u"claude_studio/merged_part"_qs },
+        { u"bong_low"_qs, u"claude_studio/merged_part"_qs },
+        { u"pluck_up"_qs, u"claude_studio/merged_part"_qs },
+        { u"toggle_click"_qs, u"claude_studio/merged_part"_qs },
+        { u"tick_soft"_qs, u"claude_studio/drawer_switched"_qs },
+        { u"switch_click"_qs, u"claude_studio/drawer_switched"_qs },
+        { u"minimize_down"_qs, u"claude_studio/row_deleted"_qs },
+        { u"bell_bright"_qs, u"claude_studio/rare_color"_qs },
+        { u"soft_alert"_qs, u"claude_studio/double_check"_qs },
+        { u"glitch_alert"_qs, u"claude_studio/double_check"_qs },
+        { u"error_soft"_qs, u"claude_studio/not_recognized"_qs },
+        { u"error_double"_qs, u"claude_studio/not_recognized"_qs },
+        { u"error_low"_qs, u"claude_studio/not_recognized"_qs },
+        { u"back_soft"_qs, u"claude_studio/row_undone"_qs },
+        { u"back_tone"_qs, u"claude_studio/row_undone"_qs },
+        { u"soft_tick"_qs, u"claude_studio/drawer_switched"_qs },
+        { u"soft_tap"_qs, u"claude_studio/merged_part"_qs },
+        { u"tap_subtle"_qs, u"claude_studio/merged_part"_qs },
+        { u"scroll_tick"_qs, u"claude_studio/drawer_switched"_qs },
+        { u"rising_confirm"_qs,     u"claude_studio/merged_part"_qs },
+        { u"soft_confirm"_qs,       u"claude_studio/new_part"_qs },
+        { u"glass_ping"_qs,         u"claude_studio/rare_color"_qs },
+        { u"glass_tap"_qs,          u"claude_studio/new_part"_qs },
+        { u"pluck"_qs,              u"claude_studio/row_deleted"_qs },
+        { u"warm_pop"_qs,           u"claude_studio/row_undone"_qs },
+        { u"coin_clink"_qs,         u"claude_studio/new_part"_qs },
+        { u"chip_clack"_qs,         u"claude_studio/drawer_switched"_qs },
+        { u"switch_snap"_qs,        u"claude_studio/drawer_switched"_qs },
+        { u"select_tone"_qs,        u"claude_studio/new_part"_qs },
+        { u"wood_tap"_qs,           u"claude_studio/drawer_switched"_qs },
+        { u"question_chime"_qs,     u"claude_studio/double_check"_qs },
+        { u"question_blip"_qs,      u"claude_studio/double_check"_qs },
+        { u"two_tone_bell"_qs,      u"claude_studio/double_check"_qs },
+        { u"three_tone_chime"_qs,   u"claude_studio/merged_part"_qs },
+        { u"bell_ding"_qs,          u"claude_studio/rare_color"_qs },
+        { u"alert_descent"_qs,      u"claude_studio/double_check"_qs },
+        { u"soft_error"_qs,         u"claude_studio/not_recognized"_qs },
+        { u"low_deny"_qs,           u"claude_studio/not_recognized"_qs },
+        { u"error_drop"_qs,         u"claude_studio/not_recognized"_qs },
+        { u"wrong_tone"_qs,         u"claude_studio/not_recognized"_qs },
+        { u"power_up_chime"_qs,     u"claude_studio/new_drawer"_qs },
+        { u"level_fanfare"_qs,      u"claude_studio/rare_color"_qs },
+        { u"bright_rise"_qs,        u"claude_studio/row_undone"_qs },
+        { u"open_drawer"_qs,        u"claude_studio/new_drawer"_qs },
+        { u"close_drawer"_qs,       u"claude_studio/drawer_switched"_qs },
+        { u"undo_back"_qs,          u"claude_studio/row_undone"_qs },
+        { u"expand_rise"_qs,        u"claude_studio/new_drawer"_qs },
+        { u"soft_drop"_qs,          u"claude_studio/row_deleted"_qs },
+        { u"scratch"_qs,            u"claude_studio/row_deleted"_qs },
+        // v2.5.5 / v2.5.6 legacy ids
+        { u"coin_chime"_qs,         u"claude_studio/new_part"_qs },
+        { u"double_coin"_qs,        u"claude_studio/merged_part"_qs },
+        { u"cash_register"_qs,      u"claude_studio/new_part"_qs },
+        { u"barcode_beep"_qs,       u"claude_studio/new_part"_qs },
+        { u"barcode_double"_qs,     u"claude_studio/merged_part"_qs },
+        { u"crystal_ping"_qs,       u"claude_studio/rare_color"_qs },
+        { u"bright_bell"_qs,        u"claude_studio/double_check"_qs },
+        { u"marimba_up"_qs,         u"claude_studio/new_drawer"_qs },
+        { u"marimba_down"_qs,       u"claude_studio/row_deleted"_qs },
+        { u"woodblock"_qs,          u"claude_studio/drawer_switched"_qs },
+        { u"soft_click"_qs,         u"claude_studio/new_part"_qs },
+        { u"pop_bubble"_qs,         u"claude_studio/merged_part"_qs },
+        { u"power_up"_qs,           u"claude_studio/new_drawer"_qs },
+        { u"level_up"_qs,           u"claude_studio/rare_color"_qs },
+        { u"sparkle_chime"_qs,      u"claude_studio/rare_color"_qs },
+        { u"harp_gliss"_qs,         u"claude_studio/rare_color"_qs },
+        { u"double_check_alert"_qs, u"claude_studio/double_check"_qs },
+        { u"sonar_ping"_qs,         u"claude_studio/double_check"_qs },
+        { u"caution_chirp"_qs,      u"claude_studio/double_check"_qs },
+        { u"brass_horn"_qs,         u"claude_studio/double_check"_qs },
+        { u"doorbell"_qs,           u"claude_studio/double_check"_qs },
+        { u"error_buzz"_qs,         u"claude_studio/not_recognized"_qs },
+        { u"double_honk"_qs,        u"claude_studio/not_recognized"_qs },
+        { u"sad_slide"_qs,          u"claude_studio/row_deleted"_qs },
+        { u"undo_chirp"_qs,         u"claude_studio/row_undone"_qs },
+        { u"laser_zap"_qs,          u"claude_studio/double_check"_qs },
+        { u"retro_jump"_qs,         u"claude_studio/new_drawer"_qs },
+        { u"tri_chime"_qs,          u"claude_studio/rare_color"_qs },
+        { u"gong_mini"_qs,          u"claude_studio/double_check"_qs },
+        { u"classic_sine"_qs,       u"claude_studio/new_part"_qs },
     };
     for (const auto &p : legacy) {
         if (p.first == id)
@@ -238,7 +310,7 @@ QString soundName(const QString &choice)
     const QString id = mapLegacySoundId(choice);
     for (const auto &s : library()) {
         if (s.id == id)
-            return s.name;
+            return s.category + u" — "_qs + s.name;
     }
     return choice;
 }
@@ -267,26 +339,6 @@ Clip builtInClip(const QString &id)
     return loadWav(resourcePath(mapped));
 }
 
-QByteArray builtInPcm(const QString &id)
-{
-    const Clip c = builtInClip(id);
-    if (c.isEmpty())
-        return { };
-    // Linear resample to 48000 Hz mono 16-bit (no-op for the bundled 48 kHz files).
-    const qsizetype n = std::max<qsizetype>(1, qRound64(double(c.samples.size()) * kInternalRate / c.sampleRate));
-    QByteArray out(n * 2, Qt::Uninitialized);
-    auto *dst = reinterpret_cast<qint16 *>(out.data());
-    for (qsizetype i = 0; i < n; ++i) {
-        const double sp = double(i) * c.sampleRate / kInternalRate;
-        const qsizetype i0 = std::min<qsizetype>(c.samples.size() - 1, qsizetype(sp));
-        const qsizetype i1 = std::min<qsizetype>(c.samples.size() - 1, i0 + 1);
-        const double fr = sp - double(i0);
-        const double v = c.samples[i0] * (1.0 - fr) + c.samples[i1] * fr;
-        dst[i] = qint16(std::lround(std::clamp(v, -1.0, 1.0) * 32767.0));
-    }
-    return out;
-}
-
 QByteArray clipToPcm(const Clip &c)
 {
     if (c.isEmpty())
@@ -305,13 +357,18 @@ QByteArray clipToPcm(const Clip &c)
     return out;
 }
 
+QByteArray builtInPcm(const QString &id)
+{
+    return clipToPcm(builtInClip(id));
+}
+
 QString defaultSoundFor(View::FeedbackTone tone)
 {
     for (const auto &a : actions()) {
         if (a.tone == tone)
             return a.defaultSound;
     }
-    return u"sc_new_part"_qs;
+    return u"claude_studio/new_part"_qs;
 }
 
 QString soundFor(View::FeedbackTone tone)
@@ -329,7 +386,7 @@ QString soundFor(View::FeedbackTone tone)
             return a.defaultSound;
         }
     }
-    return u"sc_new_part"_qs;
+    return u"claude_studio/new_part"_qs;
 }
 
 void setSoundFor(View::FeedbackTone tone, const QString &choice)
@@ -339,38 +396,6 @@ void setSoundFor(View::FeedbackTone tone, const QString &choice)
             Config::inst()->setValue(actionKeyPath(a.key), choice);
             return;
         }
-    }
-}
-
-void applyPreset(Preset preset)
-{
-    using T = View::FeedbackTone;
-    if (preset == Preset::WarmStudio) {
-        for (const auto &a : actions())
-            setSoundFor(a.tone, a.defaultSound);
-        setMasterVolume(80);
-    } else if (preset == Preset::WarehouseClear) {
-        setSoundFor(T::NewPart, u"select_tone"_qs);
-        setSoundFor(T::MergedPart, u"three_tone_chime"_qs);
-        setSoundFor(T::VariantOrLowConfidence, u"two_tone_bell"_qs);
-        setSoundFor(T::NotRecognized, u"low_deny"_qs);
-        setSoundFor(T::NewDrawer, u"power_up_chime"_qs);
-        setSoundFor(T::DrawerSwitched, u"bell_ding"_qs);
-        setSoundFor(T::RowDeleted, u"scratch"_qs);
-        setSoundFor(T::RowUndone, u"bright_rise"_qs);
-        setSoundFor(T::RareColor, u"level_fanfare"_qs);
-        setMasterVolume(95);
-    } else {
-        setSoundFor(T::NewPart, u"glass_tap"_qs);
-        setSoundFor(T::MergedPart, u"soft_confirm"_qs);
-        setSoundFor(T::VariantOrLowConfidence, u"question_blip"_qs);
-        setSoundFor(T::NotRecognized, u"error_drop"_qs);
-        setSoundFor(T::NewDrawer, u"expand_rise"_qs);
-        setSoundFor(T::DrawerSwitched, u"wood_tap"_qs);
-        setSoundFor(T::RowDeleted, u"pluck"_qs);
-        setSoundFor(T::RowUndone, u"warm_pop"_qs);
-        setSoundFor(T::RareColor, u"glass_ping"_qs);
-        setMasterVolume(45);
     }
 }
 
@@ -498,7 +523,6 @@ void playClip(const Clip &clip)
     if (dev.isNull())
         return;
 
-    // Play in the device's own preferred format so nothing plays too fast or high-pitched.
     QAudioFormat fmt = dev.preferredFormat();
     const auto supported = [](const QAudioFormat &f) {
         const auto s = f.sampleFormat();
@@ -553,6 +577,27 @@ void playClip(const Clip &clip)
 void preview(const QString &choice, View::FeedbackTone tone)
 {
     playClip(applyVolume(clipForChoice(choice, tone), masterVolume()));
+}
+
+void playDemoSequence()
+{
+    static quint64 s_gen = 0;
+    const quint64 gen = ++s_gen;
+    const QVector<View::FeedbackTone> seq = {
+        View::FeedbackTone::NewPart,
+        View::FeedbackTone::MergedPart,
+        View::FeedbackTone::VariantOrLowConfidence,
+        View::FeedbackTone::NotRecognized,
+        View::FeedbackTone::RareColor,
+    };
+    for (int i = 0; i < seq.size(); ++i) {
+        const auto tone = seq.at(i);
+        QTimer::singleShot(i * 750, qApp, [gen, tone]() {
+            if (s_gen != gen)
+                return;
+            preview(soundFor(tone), tone);
+        });
+    }
 }
 
 } // namespace CockpitSounds

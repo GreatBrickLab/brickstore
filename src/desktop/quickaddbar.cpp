@@ -318,6 +318,14 @@ void QuickAddBar::attach(View *view)
     }
     if (m_view) {
         m_drawerEdit->setText(m_view->activeDrawer());
+        auto syncDrawerVis = [this](bool on) {
+            if (m_drawerEdit)
+                m_drawerEdit->setVisible(on);
+            if (m_newDrawerButton)
+                m_newDrawerButton->setVisible(on);
+        };
+        syncDrawerVis(m_view->isDrawerModeEnabled());
+        connect(m_view, &View::drawerModeChanged, this, syncDrawerVis);
         connect(m_view, &View::activeDrawerChanged, this, [this](const QString &drawer) {
             if (m_drawerEdit->text().trimmed() != drawer)
                 m_drawerEdit->setText(drawer);
@@ -988,7 +996,7 @@ bool QuickAddBar::addCurrentItem()
     const QString itemId = QString::fromLatin1(item->id());
     const QString colorName = color ? color->name() : QString();
 
-    if (!m_drawerEdit->text().trimmed().isEmpty())
+    if ((!m_view || m_view->isDrawerModeEnabled()) && !m_drawerEdit->text().trimmed().isEmpty())
         lot->setRemarks(m_drawerEdit->text().trimmed());
 
     if (!m_view->addLotWithDrawer(lot, m_mergeCheck->isChecked()))
@@ -1173,7 +1181,8 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
 
     const bool hasColors = best.item->itemType() && best.item->itemType()->hasColors();
     if (hasColors) {
-        if (best.color && (best.color->id() != 0))
+        const bool autoColor = m_view && m_view->isAutoApplyColorEnabled();
+        if (autoColor && best.color && (best.color->id() != 0) && BrickLink::core()->color(best.color->id()))
             selectColor(best.color);
         else if (!best.item->knownColors().contains(currentColor()) && !best.item->knownColors().isEmpty())
             selectColor(best.item->knownColors().constFirst());

@@ -199,6 +199,7 @@ public:
    int columnCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role) const override;
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override;
+    void setRemarksHeaderTitle(const QString &title);
     Qt::ItemFlags flags(const QModelIndex&) const override;
     bool setData(const QModelIndex&, const QVariant&, int) override;
     QString dataForDisplayRole(const Lot *lot, Field f, bool asToolTip) const;
@@ -383,6 +384,7 @@ private:
         std::function<std::partial_ordering(const Lot *, const Lot *)> compareFn = { };
     };
     QHash<int, Column> m_columns;
+    QString m_remarksHeaderTitle;
 
     QVector<Lot *> m_lots;
     QVector<Lot *> m_sortedLots;

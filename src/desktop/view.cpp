@@ -662,6 +662,9 @@ View::View(Document *document, QWidget *parent)
             applyGroupRowVisibility();
     };
     m_autoPriceEnabled = Config::inst()->value(u"MainWindow/SortingCockpit/AutoPrice"_qs, true).toBool();
+    m_drawerModeEnabled = Config::inst()->value(u"MainWindow/SortingCockpit/DrawerMode"_qs, true).toBool();
+    m_remarkLockEnabled = Config::inst()->value(u"MainWindow/SortingCockpit/RemarkLock"_qs, false).toBool();
+    m_autoApplyColorEnabled = Config::inst()->value(u"MainWindow/SortingCockpit/AutoApplyBrickognizeColor"_qs, false).toBool();
 
     connect(m_table, &QTableView::clicked, this, [this](const QModelIndex &idx) {
         if (!m_cockpitMode || !idx.isValid())
@@ -1171,12 +1174,13 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
     if (!lot || !m_model)
         return false;
 
-    if (m_cockpitMode && m_activeDrawer.isEmpty() && lot->remarks().isEmpty() && !confirmDrawerBeforeAdd()) {
+    if (m_cockpitMode && m_drawerModeEnabled && m_activeDrawer.isEmpty() && lot->remarks().isEmpty()
+        && !confirmDrawerBeforeAdd()) {
         delete lot;
         return false;
     }
 
-    if (lot->remarks().isEmpty() && !m_activeDrawer.isEmpty())
+    if ((!m_cockpitMode || m_drawerModeEnabled) && lot->remarks().isEmpty() && !m_activeDrawer.isEmpty())
         lot->setRemarks(m_activeDrawer);
 
     const QString targetGroupKey = (m_groupBy != GroupBy::None) ? groupKeyForLot(lot) : QString();
@@ -1368,6 +1372,7 @@ void View::setCockpitMode(bool enabled)
     m_cockpitMode = enabled;
     if (m_table)
         m_table->setProperty("cockpitMode", enabled);
+    updateRemarksHeaderTitle();
     if (!enabled)
         closeMinifigBreakdown();
 
@@ -1482,6 +1487,8 @@ bool View::assignActiveDrawerToSelectedLots()
     m_model->undoStack()->beginMacro(tr("Assign drawer %1").arg(m_activeDrawer));
     for (BrickLink::Lot *lot : lots) {
         if (!lot || lot->remarks() == m_activeDrawer)
+            continue;
+        if (m_remarkLockEnabled && !lot->remarks().trimmed().isEmpty())
             continue;
         BrickLink::Lot updated(*lot);
         updated.setRemarks(m_activeDrawer);
@@ -1703,7 +1710,7 @@ bool View::softDeleteSelectedLots()
     return changed > 0;
 }
 
-QByteArray View::synthesizeFeedbackTonePcm(FeedbackTone tone, int /*sampleRate*/)
+QByteArray View::feedbackSoundPcm(FeedbackTone tone, int /*sampleRate*/)
 {
     // v2.5.5: tones come from the built-in sound library using the user's per-action choice.
     return CockpitSounds::clipToPcm(CockpitSounds::clipForChoice(CockpitSounds::soundFor(tone), tone));
@@ -4684,6 +4691,41 @@ void View::setAutoPriceEnabled(bool enabled)
     m_autoPriceEnabled = enabled;
     Config::inst()->setValue(u"MainWindow/SortingCockpit/AutoPrice"_qs, enabled);
     emit autoPriceChanged(enabled);
+}
+
+void View::updateRemarksHeaderTitle()
+{
+    if (!m_model)
+        return;
+    m_model->setRemarksHeaderTitle((m_cockpitMode && m_drawerModeEnabled) ? tr("Remarks / Drawer") : QString());
+}
+
+void View::setDrawerModeEnabled(bool enabled)
+{
+    if (m_drawerModeEnabled == enabled)
+        return;
+    m_drawerModeEnabled = enabled;
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/DrawerMode"_qs, enabled);
+    updateRemarksHeaderTitle();
+    emit drawerModeChanged(enabled);
+}
+
+void View::setRemarkLockEnabled(bool enabled)
+{
+    if (m_remarkLockEnabled == enabled)
+        return;
+    m_remarkLockEnabled = enabled;
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/RemarkLock"_qs, enabled);
+    emit remarkLockChanged(enabled);
+}
+
+void View::setAutoApplyColorEnabled(bool enabled)
+{
+    if (m_autoApplyColorEnabled == enabled)
+        return;
+    m_autoApplyColorEnabled = enabled;
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/AutoApplyBrickognizeColor"_qs, enabled);
+    emit autoApplyColorChanged(enabled);
 }
 
 void View::applyResolvedAutoPrice(BrickLink::Lot *lot, double unitPrice, bool allowOverwriteAuto)

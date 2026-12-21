@@ -858,6 +858,44 @@ void MainWindow::createCentralWidget()
     connect(presetCompact, &QAction::triggered, this, [this]() { applyCockpitLayoutPreset(CockpitLayoutPreset::CompactSplit); });
     connect(presetFull, &QAction::triggered, this, [this]() { applyCockpitLayoutPreset(CockpitLayoutPreset::Full); });
     m_cockpitPanelsMenu->addSeparator();
+    auto *drawerModeAct = m_cockpitPanelsMenu->addAction(tr("Drawer Mode"));
+    drawerModeAct->setObjectName(u"CockpitOptionDrawerMode"_qs);
+    drawerModeAct->setCheckable(true);
+    drawerModeAct->setChecked(Config::inst()->value(u"MainWindow/SortingCockpit/DrawerMode"_qs, true).toBool());
+    connect(drawerModeAct, &QAction::toggled, this, [this](bool on) {
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/DrawerMode"_qs, on);
+        if (m_activeView)
+            m_activeView->setDrawerModeEnabled(on);
+        if (m_dockDrawers && m_sortingCockpitMode)
+            m_dockDrawers->setVisible(on);
+    });
+    auto *remarkLockAct = m_cockpitPanelsMenu->addAction(tr("Remark Lock (Keep Existing Remarks)"));
+    remarkLockAct->setObjectName(u"CockpitOptionRemarkLock"_qs);
+    remarkLockAct->setCheckable(true);
+    remarkLockAct->setChecked(Config::inst()->value(u"MainWindow/SortingCockpit/RemarkLock"_qs, false).toBool());
+    connect(remarkLockAct, &QAction::toggled, this, [this](bool on) {
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/RemarkLock"_qs, on);
+        if (m_activeView)
+            m_activeView->setRemarkLockEnabled(on);
+    });
+    auto *autoColorAct = m_cockpitPanelsMenu->addAction(tr("Auto-Apply Brickognize Color"));
+    autoColorAct->setObjectName(u"CockpitOptionAutoApplyColor"_qs);
+    autoColorAct->setCheckable(true);
+    autoColorAct->setChecked(Config::inst()->value(u"MainWindow/SortingCockpit/AutoApplyBrickognizeColor"_qs, false).toBool());
+    connect(autoColorAct, &QAction::toggled, this, [this](bool on) {
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/AutoApplyBrickognizeColor"_qs, on);
+        if (m_activeView)
+            m_activeView->setAutoApplyColorEnabled(on);
+    });
+    connect(m_cockpitPanelsMenu, &QMenu::aboutToShow, this, [this, drawerModeAct, remarkLockAct, autoColorAct]() {
+        if (m_activeView) {
+            const QSignalBlocker b1(drawerModeAct), b2(remarkLockAct), b3(autoColorAct);
+            drawerModeAct->setChecked(m_activeView->isDrawerModeEnabled());
+            remarkLockAct->setChecked(m_activeView->isRemarkLockEnabled());
+            autoColorAct->setChecked(m_activeView->isAutoApplyColorEnabled());
+        }
+    });
+    m_cockpitPanelsMenu->addSeparator();
     auto *soundsAct = m_cockpitPanelsMenu->addAction(tr("Customize Sounds…"));
     soundsAct->setObjectName(u"CockpitPanelsCustomizeSounds"_qs);
     connect(soundsAct, &QAction::triggered, this, [this]() { SortingSoundsDialog::showDialog(this); });
@@ -1778,7 +1816,7 @@ void MainWindow::applyCockpitLayoutPreset(CockpitLayoutPreset preset)
         m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockAnalytics);
         m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockCatalog);
         m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockComesIn);
-        m_dockDrawers->setVisible(true);
+        m_dockDrawers->setVisible(Config::inst()->value(u"MainWindow/SortingCockpit/DrawerMode"_qs, true).toBool());
         m_dockViewer3D->setVisible(true);
         m_dockVariants->setVisible(true);
         m_dockColors->setVisible(false);

@@ -9,9 +9,11 @@
 QT_FORWARD_DECLARE_CLASS(QCheckBox)
 QT_FORWARD_DECLARE_CLASS(QComboBox)
 QT_FORWARD_DECLARE_CLASS(QLabel)
+QT_FORWARD_DECLARE_CLASS(QPushButton)
 QT_FORWARD_DECLARE_CLASS(QSlider)
 
-// v2.5.7: Sorting Sounds dialog (CC0 WAV library, per-row Import…) - master volume, preset packs and a per-action sound picker.
+// v2.6: Sorting Sounds dialog — 4 curated CC0 themes, Test Full Run demo, master volume,
+// per-action mix-and-match dropdowns, Test buttons, and per-row custom WAV Import.
 class SortingSoundsDialog : public QDialog
 {
     Q_OBJECT
@@ -22,8 +24,10 @@ public:
 
     int actionRowCount() const { return m_combos.size(); }
     QComboBox *actionCombo(int row) const { return (row >= 0 && row < m_combos.size()) ? m_combos.at(row) : nullptr; }
+    QComboBox *themeCombo() const { return m_themeCombo; }
+    QPushButton *testFullRunButton() const { return m_testFullRunBtn; }
     void reloadFromConfig();
-    void applyPresetByIndex(int preset);
+    void applyThemeByIndex(int index);
 
 private:
     void applyTheme();
@@ -33,6 +37,8 @@ private:
     QCheckBox *m_enable = nullptr;
     QSlider *m_volume = nullptr;
     QLabel *m_volumeLabel = nullptr;
+    QComboBox *m_themeCombo = nullptr;
+    QPushButton *m_testFullRunBtn = nullptr;
     QVector<QComboBox *> m_combos;
     bool m_loading = false;
 };

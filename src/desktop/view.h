@@ -140,6 +140,15 @@ public:
 
     void setAutoPriceEnabled(bool enabled);
     bool isAutoPriceEnabled() const { return m_autoPriceEnabled; }
+
+    // v2.6 Cockpit options (persisted in Config)
+    void setDrawerModeEnabled(bool enabled);
+    bool isDrawerModeEnabled() const { return m_drawerModeEnabled; }
+    void setRemarkLockEnabled(bool enabled);
+    bool isRemarkLockEnabled() const { return m_remarkLockEnabled; }
+    void setAutoApplyColorEnabled(bool enabled);
+    bool isAutoApplyColorEnabled() const { return m_autoApplyColorEnabled; }
+    void updateRemarksHeaderTitle();
     void requestAutoPriceForLot(BrickLink::Lot *lot, bool allowOverwriteAuto = false);
     bool applyAutoPriceFromGuide(BrickLink::Lot *lot, const BrickLink::PriceGuide *pg,
                                  bool allowOverwriteAuto = false);
@@ -224,7 +233,7 @@ public:
         DuplicateMerged = MergedPart,
         NoMatch = NotRecognized,
     };
-    static QByteArray synthesizeFeedbackTonePcm(FeedbackTone tone, int sampleRate = 22050);
+    static QByteArray feedbackSoundPcm(FeedbackTone tone, int sampleRate = 22050);
     static void playFeedbackTone(FeedbackTone tone);
     static int feedbackToneCount(FeedbackTone tone);
     static void resetFeedbackToneCounts();
@@ -273,6 +282,9 @@ signals:
     void cockpitZoomChanged(double factor);
     void cockpitTextSizeChanged(int pt);
     void autoPriceChanged(bool enabled);
+    void drawerModeChanged(bool enabled);
+    void remarkLockChanged(bool enabled);
+    void autoApplyColorChanged(bool enabled);
     void colorLockChanged(bool locked, const BrickLink::Color *color);
     void colorSearchRequested();
     void recentColorsChanged();
@@ -343,6 +355,9 @@ private:
     double               m_cockpitZoomFactor = 1.0;
     int                  m_cockpitTextSizePt = 10;
     bool                 m_autoPriceEnabled = true;
+    bool                 m_drawerModeEnabled = true;
+    bool                 m_remarkLockEnabled = false;
+    bool                 m_autoApplyColorEnabled = false;
     bool                 m_colorLockEnabled = false;
     bool                 m_applyingColorLock = false;
     bool                 m_addingMinifigParts = false;

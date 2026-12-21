@@ -7,6 +7,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QDateTime>
+#include <QActionGroup>
 #include <QMenu>
 #include <QBoxLayout>
 #include <QButtonGroup>
@@ -78,6 +79,7 @@
 
 #include "catalogsidebarwidget.h"
 #include "sortingcockpit.h"
+#include "cockpitsounds.h"
 #include "sortingsoundsdialog.h"
 #include "view.h"
 #include "view_p.h"
@@ -717,7 +719,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     hLayout->setContentsMargins(8, 5, 8, 5);
     hLayout->setSpacing(5);
 
-    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.5.8"), m_headerBar);
+    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.6"), m_headerBar);
     m_brandBadge->setObjectName(u"CockpitBrandBadge"_qs);
 
     m_docTitleEdit = new QLineEdit(tr("Untitled"), m_headerBar);
@@ -1266,6 +1268,31 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
             m_muteBtn->blockSignals(false);
         }
     });
+    soundsMenu->addSeparator();
+    auto *themeGroup = new QActionGroup(soundsMenu);
+    themeGroup->setExclusive(true);
+    for (const auto &t : CockpitSounds::themes()) {
+        auto *ta = soundsMenu->addAction(t.name);
+        ta->setObjectName(u"CockpitSoundsTheme_"_qs + t.id);
+        ta->setCheckable(true);
+        ta->setChecked(CockpitSounds::currentTheme() == t.theme);
+        themeGroup->addAction(ta);
+        connect(ta, &QAction::triggered, this, [t]() {
+            CockpitSounds::applyTheme(t.theme);
+            CockpitSounds::preview(CockpitSounds::soundFor(View::FeedbackTone::NewPart));
+        });
+    }
+    connect(soundsMenu, &QMenu::aboutToShow, this, [soundsMenu]() {
+        const auto cur = CockpitSounds::themeId(CockpitSounds::currentTheme());
+        for (auto *a : soundsMenu->actions()) {
+            if (a->objectName().startsWith(u"CockpitSoundsTheme_"_qs))
+                a->setChecked(a->objectName().mid(19) == cur);
+        }
+    });
+    soundsMenu->addSeparator();
+    auto *demoAct = soundsMenu->addAction(tr("▶ Test Full Run"));
+    demoAct->setObjectName(u"CockpitSoundsTestFullRunAction"_qs);
+    connect(demoAct, &QAction::triggered, this, []() { CockpitSounds::playDemoSequence(); });
     auto *customizeAct = soundsMenu->addAction(tr("Customize Sounds…"));
     customizeAct->setObjectName(u"CockpitCustomizeSoundsAction"_qs);
     connect(customizeAct, &QAction::triggered, this, [this]() { SortingSoundsDialog::showDialog(this); });
@@ -1420,6 +1447,7 @@ void CockpitTableActionStrip::attach(View *view, QuickAddBar *quickAddBar)
     if (m_view) {
         m_model = m_view->model();
         connect(m_view, &View::activeDrawerChanged, this, [this]() { refreshState(); });
+        connect(m_view, &View::drawerModeChanged, this, [this](bool) { refreshState(); });
         connect(m_view, &View::colorLockChanged, this, [this](bool locked, const BrickLink::Color *) {
             if (locked)
                 m_colorLockDismissed = false;
@@ -1481,6 +1509,8 @@ void CockpitTableActionStrip::refreshState()
 {
     refreshColorLockBar();
     const QString activeDr = m_view ? m_view->activeDrawer() : QString();
+    const bool drawerModeOn = !m_view || m_view->isDrawerModeEnabled();
+    m_drawerChip->setVisible(drawerModeOn);
     m_drawerChip->setText(activeDr.isEmpty() ? tr("Drawer: Not Set") : tr("Drawer: %1").arg(activeDr));
     if (m_view) {
         const int pct = std::clamp(int(std::lround(m_view->cockpitZoomFactor() * 100.0)), 75, 220);
