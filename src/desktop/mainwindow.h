@@ -39,6 +39,8 @@ class MultiPartScannerDialog;
 class DrawerRailWidget;
 class CockpitTopBar;
 class CockpitColorPickerWidget;
+QT_FORWARD_DECLARE_CLASS(QShortcut)
+class CockpitHelpController;
 class CockpitInspectorWidget;
 class CockpitTableActionStrip;
 class ScriptManager;
@@ -93,6 +95,11 @@ public:
         FastSort = 0,
         CompactSplit = 1,
         Full = 2,
+        PhoneSortingMinimal = 3,
+        DeskWebcamCatalog = 4,
+        PartOutColorCleanup = 5,
+        FlatCatalogNoDrawers = 6,
+        WideVisualCatalog = 7,
     };
 
     DrawerRailWidget *drawerRail() const { return m_drawerRail; }
@@ -102,6 +109,8 @@ public:
     QDockWidget *cockpitColorsDock() const { return m_dockColors; }
     QDockWidget *cockpitWebcamDock() const { return m_dockWebcam; }
     QDockWidget *cockpitScannerDock() const { return m_dockScanner; }
+    QDockWidget *cockpitShutterDock() const { return m_dockShutter; }
+    CockpitHelpController *cockpitHelpController() const { return m_cockpitHelp; }
     CockpitColorPickerWidget *cockpitColorPickerWidget() const { return m_colorPickerWidget; }
     QMainWindow *cockpitMainWindow() const { return m_cockpitMainWindow; }
     QVector<QDockWidget *> cockpitDocks() const { return m_cockpitDocks; }
@@ -110,6 +119,10 @@ public:
     void applyCockpitLayoutPreset(CockpitLayoutPreset preset);
     void saveCustomCockpitLayout();
     bool restoreCustomCockpitLayout();
+    void saveNamedCockpitLayout(const QString &name);
+    bool applyNamedCockpitLayout(const QString &name);
+    void deleteNamedCockpitLayout(const QString &name);
+    QStringList savedCockpitLayoutNames() const;
     void setCockpitQuickAddExpanded(bool expanded);
     bool isCockpitQuickAddExpanded() const { return m_cockpitQuickAddExpanded; }
 
@@ -188,6 +201,7 @@ private:
     CockpitInspectorWidget *m_cockpitInspector = nullptr;
     QDockWidget *m_dockDrawers = nullptr;
     QDockWidget *m_dockScanner = nullptr;
+    QDockWidget *m_dockShutter = nullptr;
     QDockWidget *m_dockViewer3D = nullptr;
     QDockWidget *m_dockVariants = nullptr;
     QDockWidget *m_dockAnalytics = nullptr;
@@ -201,6 +215,11 @@ private:
     QVector<QMetaObject::Connection> m_colorPickerViewConns;
     QVector<QDockWidget *> m_cockpitDocks;
     QMenu *m_cockpitPanelsMenu = nullptr;
+    QMenu *m_cockpitLayoutsMenu = nullptr;
+    CockpitHelpController *m_cockpitHelp = nullptr;
+    QShortcut *m_shutterShortcut = nullptr;
+    void updateCockpitDockOrientation(QDockWidget *dock);
+    void rebuildCockpitLayoutsMenu();
     bool m_cockpitQuickAddExpanded = false;
     QPointer<MultiPartScannerDialog> m_multipart_dialog;
     QDockWidget *m_multipart_dock = nullptr;

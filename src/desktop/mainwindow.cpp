@@ -61,6 +61,9 @@
 #include "quickaddbar.h"
 #include <QPainter>
 #include "catalogsidebarwidget.h"
+#include <QInputDialog>
+#include <QShortcut>
+#include "cockpithelp.h"
 #include "sortingcockpit.h"
 #include "rendersettingsdialog.h"
 #include "taskwidgets.h"
@@ -798,6 +801,13 @@ void MainWindow::createCentralWidget()
     m_cockpitInspector = new CockpitInspectorWidget(this);
     m_cockpitInspector->setVisible(false);
 
+    // v2.8: Left & Right sidebars span full height so Top/Bottom docks slot directly
+    // above/below the parts list inside the center column!
+    m_cockpitMainWindow->setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
+    m_cockpitMainWindow->setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
+    m_cockpitMainWindow->setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
+    m_cockpitMainWindow->setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+
     auto makeCockpitDock = [this](const QString &title, const QString &objName, QWidget *content) -> QDockWidget * {
         auto *dock = new QDockWidget(title, m_cockpitMainWindow);
         dock->setObjectName(objName);
@@ -807,6 +817,12 @@ void MainWindow::createCentralWidget()
         dock->setAllowedAreas(Qt::AllDockWidgetAreas);
         dock->setWidget(content);
         dock->setVisible(false);
+        connect(dock, &QDockWidget::dockLocationChanged, this, [this, dock](Qt::DockWidgetArea) {
+            updateCockpitDockOrientation(dock);
+        });
+        connect(dock, &QDockWidget::topLevelChanged, this, [this, dock](bool) {
+            updateCockpitDockOrientation(dock);
+        });
         m_cockpitDocks.append(dock);
         return dock;
     };
@@ -817,6 +833,7 @@ void MainWindow::createCentralWidget()
     m_dockDrawers   = makeCockpitDock(tr("Drawers"),   u"CockpitDockDrawers"_qs,   m_drawerRail);
     m_dockColors    = makeCockpitDock(tr("Colors"),    u"CockpitDockColors"_qs,    m_colorPickerWidget);
     m_dockScanner   = makeCockpitDock(tr("Scanner"),   u"CockpitDockScanner"_qs,   m_cockpitInspector->scannerPanel());
+    m_dockShutter   = makeCockpitDock(tr("Shutter"),   u"CockpitDockShutter"_qs,   m_cockpitInspector->shutterPanel());
     m_dockWebcam    = makeCockpitDock(tr("Webcam"),    u"CockpitDockWebcam"_qs,    m_cockpitInspector->webcamPanel());
     m_dockViewer3D  = makeCockpitDock(tr("3D Viewer"), u"CockpitDock3DViewer"_qs,  m_cockpitInspector->viewer3DPanel());
     m_dockVariants  = makeCockpitDock(tr("Variants"),  u"CockpitDockVariants"_qs,  m_cockpitInspector->variantsPanel());
@@ -832,6 +849,7 @@ void MainWindow::createCentralWidget()
     m_cockpitMainWindow->addDockWidget(Qt::LeftDockWidgetArea, m_dockDrawers);
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockColors);
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockScanner);
+    m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockShutter);
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockWebcam);
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockViewer3D);
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockVariants);
@@ -906,6 +924,45 @@ void MainWindow::createCentralWidget()
     connect(restoreLayoutAct, &QAction::triggered, this, &MainWindow::restoreCustomCockpitLayout);
     if (auto *pb = m_cockpitTopBar->panelsButton())
         pb->setMenu(m_cockpitPanelsMenu);
+
+    // v2.8: 1-Click Auto-Layout Plans menu (Layouts ▾)
+    m_cockpitLayoutsMenu = new QMenu(m_cockpitTopBar);
+    m_cockpitLayoutsMenu->setObjectName(u"CockpitLayoutsMenu"_qs);
+    connect(m_cockpitLayoutsMenu, &QMenu::aboutToShow, this, &MainWindow::rebuildCockpitLayoutsMenu);
+    rebuildCockpitLayoutsMenu();
+    if (m_cockpitTopBar->layoutsButton())
+        m_cockpitTopBar->layoutsButton()->setMenu(m_cockpitLayoutsMenu);
+
+    // v2.8: Global window shortcut for Resizable Live Camera Shutter (default F9)
+    if (auto *shutter = m_cockpitInspector->shutterPanel()) {
+        m_shutterShortcut = new QShortcut(shutter->hotkey(), this);
+        m_shutterShortcut->setContext(Qt::WindowShortcut);
+        connect(m_shutterShortcut, &QShortcut::activated, this, [this]() {
+            if (m_sortingCockpitMode && m_cockpitInspector)
+                m_cockpitInspector->triggerShutterSnap();
+        });
+        connect(shutter, &CockpitShutterWidget::hotkeyChanged, this, [this](const QKeySequence &seq) {
+            if (m_shutterShortcut)
+                m_shutterShortcut->setKey(seq);
+        });
+    }
+
+    // v2.8: ? Click-to-Explain In-App Help Mode + F1 / Shift+F1 shortcuts
+    m_cockpitHelp = new CockpitHelpController(this, this);
+    connect(m_cockpitTopBar, &CockpitTopBar::helpModeToggled, m_cockpitHelp, &CockpitHelpController::setActive);
+    connect(m_cockpitHelp, &CockpitHelpController::activeChanged, m_cockpitTopBar, &CockpitTopBar::setHelpModeActive);
+    auto *f1Short = new QShortcut(QKeySequence(Qt::Key_F1), this);
+    f1Short->setContext(Qt::WindowShortcut);
+    connect(f1Short, &QShortcut::activated, this, [this]() {
+        if (m_sortingCockpitMode && m_cockpitHelp)
+            m_cockpitHelp->setActive(!m_cockpitHelp->isActive());
+    });
+    auto *sf1Short = new QShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F1), this);
+    sf1Short->setContext(Qt::WindowShortcut);
+    connect(sf1Short, &QShortcut::activated, this, [this]() {
+        if (m_sortingCockpitMode && m_cockpitHelp)
+            m_cockpitHelp->setActive(!m_cockpitHelp->isActive());
+    });
 
     centralLayout->addWidget(m_cockpitTopBar, 0);
     centralLayout->addWidget(m_cockpitMainWindow, 1);
@@ -1832,15 +1889,170 @@ void MainWindow::setCockpitQuickAddExpanded(bool expanded)
     }
 }
 
+void MainWindow::updateCockpitDockOrientation(QDockWidget *dock)
+{
+    if (!dock || !m_cockpitMainWindow)
+        return;
+    bool horiz = false;
+    if (dock->isFloating()) {
+        horiz = (dock->width() > int(dock->height() * 1.45) && dock->width() >= 420);
+    } else {
+        const auto area = m_cockpitMainWindow->dockWidgetArea(dock);
+        horiz = (area == Qt::TopDockWidgetArea || area == Qt::BottomDockWidgetArea);
+    }
+    if (dock == m_dockCatalog && m_cockpitInspector && m_cockpitInspector->catalogSidebar())
+        m_cockpitInspector->catalogSidebar()->setHorizontalMode(horiz);
+    else if (dock == m_dockColors && m_colorPickerWidget)
+        m_colorPickerWidget->setHorizontalMode(horiz);
+    else if (dock == m_dockDrawers && m_drawerRail)
+        m_drawerRail->setHorizontalMode(horiz);
+    else if (dock == m_dockScanner && m_cockpitInspector)
+        m_cockpitInspector->setScannerHorizontalMode(horiz);
+    else if (dock == m_dockVariants && m_cockpitInspector)
+        m_cockpitInspector->setVariantsHorizontalMode(horiz);
+}
+
+void MainWindow::rebuildCockpitLayoutsMenu()
+{
+    if (!m_cockpitLayoutsMenu)
+        return;
+    m_cockpitLayoutsMenu->clear();
+
+    auto addPreset = [this](const QString &label, const QString &objName, CockpitLayoutPreset p) {
+        auto *act = m_cockpitLayoutsMenu->addAction(label);
+        act->setObjectName(objName);
+        connect(act, &QAction::triggered, this, [this, p]() { applyCockpitLayoutPreset(p); });
+        return act;
+    };
+
+    addPreset(tr("1. Eyes-Off Phone Sorting (Minimal)"),   u"CockpitLayoutPreset_PhoneSortingMinimal"_qs,  CockpitLayoutPreset::PhoneSortingMinimal);
+    addPreset(tr("2. Desk Webcam & Catalog"),              u"CockpitLayoutPreset_DeskWebcamCatalog"_qs,    CockpitLayoutPreset::DeskWebcamCatalog);
+    addPreset(tr("3. Part-Out & Color Cleanup"),           u"CockpitLayoutPreset_PartOutColorCleanup"_qs,  CockpitLayoutPreset::PartOutColorCleanup);
+    addPreset(tr("4. Flat Catalog (No Drawers)"),          u"CockpitLayoutPreset_FlatCatalogNoDrawers"_qs, CockpitLayoutPreset::FlatCatalogNoDrawers);
+    addPreset(tr("5. Wide Visual Catalog (Bottom Shelf)"), u"CockpitLayoutPreset_WideVisualCatalog"_qs,    CockpitLayoutPreset::WideVisualCatalog);
+
+    m_cockpitLayoutsMenu->addSeparator();
+    auto *saveAct = m_cockpitLayoutsMenu->addAction(tr("Save Current Layout…"));
+    saveAct->setObjectName(u"CockpitLayoutSaveAction"_qs);
+    connect(saveAct, &QAction::triggered, this, [this]() {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, tr("Save Sorting Cockpit Layout"),
+                                                   tr("Layout name:"), QLineEdit::Normal, {}, &ok).trimmed();
+        if (ok && !name.isEmpty())
+            saveNamedCockpitLayout(name);
+    });
+
+    const QStringList saved = savedCockpitLayoutNames();
+    if (!saved.isEmpty()) {
+        m_cockpitLayoutsMenu->addSeparator();
+        for (const QString &nm : saved) {
+            auto *act = m_cockpitLayoutsMenu->addAction(nm);
+            act->setObjectName(u"CockpitSavedLayout_"_qs + nm);
+            connect(act, &QAction::triggered, this, [this, nm]() { applyNamedCockpitLayout(nm); });
+        }
+        auto *delMenu = m_cockpitLayoutsMenu->addMenu(tr("Delete Saved Layout"));
+        for (const QString &nm : saved) {
+            auto *da = delMenu->addAction(nm);
+            connect(da, &QAction::triggered, this, [this, nm]() { deleteNamedCockpitLayout(nm); });
+        }
+    }
+}
+
+QStringList MainWindow::savedCockpitLayoutNames() const
+{
+    return Config::inst()->value(u"MainWindow/SortingCockpit/CustomLayouts/Names"_qs).toStringList();
+}
+
+void MainWindow::saveNamedCockpitLayout(const QString &name)
+{
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty() || !m_cockpitMainWindow)
+        return;
+    const QString keyPrefix = u"MainWindow/SortingCockpit/CustomLayouts/"_qs + trimmed + u"/"_qs;
+    Config::inst()->setValue(keyPrefix + u"DockState"_qs, m_cockpitMainWindow->saveState(1));
+    Config::inst()->setValue(keyPrefix + u"DrawerMode"_qs,
+                             Config::inst()->value(u"MainWindow/SortingCockpit/DrawerMode"_qs, true).toBool());
+    QStringList visible;
+    for (QDockWidget *d : std::as_const(m_cockpitDocks)) {
+        if (d && d->isVisible())
+            visible.append(d->objectName());
+    }
+    Config::inst()->setValue(keyPrefix + u"VisibleDocks"_qs, visible);
+
+    QStringList names = savedCockpitLayoutNames();
+    if (!names.contains(trimmed)) {
+        names.append(trimmed);
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/CustomLayouts/Names"_qs, names);
+    }
+    rebuildCockpitLayoutsMenu();
+}
+
+bool MainWindow::applyNamedCockpitLayout(const QString &name)
+{
+    if (!m_cockpitMainWindow)
+        return false;
+    const QString keyPrefix = u"MainWindow/SortingCockpit/CustomLayouts/"_qs + name.trimmed() + u"/"_qs;
+    const QByteArray st = Config::inst()->value(keyPrefix + u"DockState"_qs).toByteArray();
+    if (st.isEmpty())
+        return false;
+    const bool drawerOn = Config::inst()->value(keyPrefix + u"DrawerMode"_qs, true).toBool();
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/DrawerMode"_qs, drawerOn);
+    if (m_activeView)
+        m_activeView->setDrawerModeEnabled(drawerOn);
+    if (m_cockpitPanelsMenu) {
+        if (auto *da = m_cockpitPanelsMenu->findChild<QAction *>(u"CockpitOptionDrawerMode"_qs)) {
+            const QSignalBlocker b(da);
+            da->setChecked(drawerOn);
+        }
+    }
+    const bool ok = m_cockpitMainWindow->restoreState(st, 1);
+    m_cockpitMainWindow->setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
+    m_cockpitMainWindow->setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
+    m_cockpitMainWindow->setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
+    m_cockpitMainWindow->setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+    for (QDockWidget *d : std::as_const(m_cockpitDocks))
+        updateCockpitDockOrientation(d);
+    if (ok && m_sortingCockpitMode)
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/DockState"_qs, m_cockpitMainWindow->saveState(1));
+    return ok;
+}
+
+void MainWindow::deleteNamedCockpitLayout(const QString &name)
+{
+    const QString trimmed = name.trimmed();
+    QStringList names = savedCockpitLayoutNames();
+    names.removeAll(trimmed);
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/CustomLayouts/Names"_qs, names);
+    const QString keyPrefix = u"MainWindow/SortingCockpit/CustomLayouts/"_qs + trimmed + u"/"_qs;
+    Config::inst()->remove(keyPrefix + u"DockState"_qs);
+    Config::inst()->remove(keyPrefix + u"DrawerMode"_qs);
+    Config::inst()->remove(keyPrefix + u"VisibleDocks"_qs);
+    rebuildCockpitLayoutsMenu();
+}
+
 void MainWindow::applyCockpitLayoutPreset(CockpitLayoutPreset preset)
 {
     if (!m_cockpitMainWindow)
         return;
 
     for (QDockWidget *d : std::as_const(m_cockpitDocks)) {
-        if (d)
+        if (d) {
             d->setFloating(false);
+            d->setVisible(false);
+        }
     }
+
+    auto setDrawerMode = [this](bool on) {
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/DrawerMode"_qs, on);
+        if (m_activeView)
+            m_activeView->setDrawerModeEnabled(on);
+        if (m_cockpitPanelsMenu) {
+            if (auto *da = m_cockpitPanelsMenu->findChild<QAction *>(u"CockpitOptionDrawerMode"_qs)) {
+                const QSignalBlocker b(da);
+                da->setChecked(on);
+            }
+        }
+    };
 
     switch (preset) {
     case CockpitLayoutPreset::FastSort:
@@ -1849,6 +2061,7 @@ void MainWindow::applyCockpitLayoutPreset(CockpitLayoutPreset preset)
         m_cockpitMainWindow->splitDockWidget(m_dockViewer3D, m_dockVariants, Qt::Vertical);
         m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockColors);
         m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockScanner);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockShutter);
         m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockWebcam);
         m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockAnalytics);
         m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockCatalog);
@@ -1856,11 +2069,6 @@ void MainWindow::applyCockpitLayoutPreset(CockpitLayoutPreset preset)
         m_dockDrawers->setVisible(Config::inst()->value(u"MainWindow/SortingCockpit/DrawerMode"_qs, true).toBool());
         m_dockViewer3D->setVisible(true);
         m_dockVariants->setVisible(true);
-        m_dockColors->setVisible(false);
-        m_dockScanner->setVisible(false);
-        m_dockWebcam->setVisible(false);
-        m_dockAnalytics->setVisible(false);
-        m_dockCatalog->setVisible(false);
         m_cockpitMainWindow->resizeDocks({ m_dockDrawers }, { 210 }, Qt::Horizontal);
         m_cockpitMainWindow->resizeDocks({ m_dockViewer3D, m_dockVariants }, { 340, 340 }, Qt::Horizontal);
         m_cockpitMainWindow->resizeDocks({ m_dockViewer3D, m_dockVariants }, { 285, 310 }, Qt::Vertical);
@@ -1869,14 +2077,7 @@ void MainWindow::applyCockpitLayoutPreset(CockpitLayoutPreset preset)
 
     case CockpitLayoutPreset::CompactSplit:
         m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockVariants);
-        m_dockDrawers->setVisible(false);
-        m_dockScanner->setVisible(false);
-        m_dockViewer3D->setVisible(false);
         m_dockVariants->setVisible(true);
-        m_dockAnalytics->setVisible(false);
-        m_dockCatalog->setVisible(false);
-        m_dockColors->setVisible(false);
-        m_dockWebcam->setVisible(false);
         m_cockpitMainWindow->resizeDocks({ m_dockVariants }, { 300 }, Qt::Horizontal);
         m_cockpitInspectorVisible = true;
         break;
@@ -1890,17 +2091,84 @@ void MainWindow::applyCockpitLayoutPreset(CockpitLayoutPreset preset)
         m_cockpitMainWindow->tabifyDockWidget(m_dockAnalytics, m_dockCatalog);
         for (QDockWidget *d : std::as_const(m_cockpitDocks)) {
             if (d)
-                d->setVisible(d != m_dockWebcam);
+                d->setVisible(d != m_dockWebcam && d != m_dockShutter && d != m_dockComesIn);
         }
         m_dockVariants->raise();
-        if (m_dockComesIn)
-            m_dockComesIn->setVisible(false);
         m_cockpitMainWindow->resizeDocks({ m_dockDrawers }, { 210 }, Qt::Horizontal);
         m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockViewer3D, m_dockVariants }, { 340, 340, 340 }, Qt::Horizontal);
         m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockViewer3D, m_dockVariants }, { 125, 255, 270 }, Qt::Vertical);
         m_cockpitInspectorVisible = true;
         break;
+
+    case CockpitLayoutPreset::PhoneSortingMinimal:
+        setDrawerMode(true);
+        View::setAudioMuted(false);
+        if (m_tableActionStrip)
+            m_tableActionStrip->refreshState();
+        m_cockpitMainWindow->addDockWidget(Qt::LeftDockWidgetArea, m_dockDrawers);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockViewer3D);
+        m_cockpitMainWindow->splitDockWidget(m_dockViewer3D, m_dockVariants, Qt::Vertical);
+        m_dockDrawers->setVisible(true);
+        m_dockViewer3D->setVisible(true);
+        m_dockVariants->setVisible(true);
+        m_cockpitMainWindow->resizeDocks({ m_dockDrawers }, { 200 }, Qt::Horizontal);
+        m_cockpitMainWindow->resizeDocks({ m_dockViewer3D, m_dockVariants }, { 290, 290 }, Qt::Horizontal);
+        m_cockpitInspectorVisible = true;
+        break;
+
+    case CockpitLayoutPreset::DeskWebcamCatalog:
+        m_cockpitMainWindow->addDockWidget(Qt::LeftDockWidgetArea, m_dockCatalog);
+        m_cockpitMainWindow->addDockWidget(Qt::BottomDockWidgetArea, m_dockColors);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockScanner);
+        m_cockpitMainWindow->splitDockWidget(m_dockScanner, m_dockComesIn, Qt::Vertical);
+        m_dockCatalog->setVisible(true);
+        m_dockColors->setVisible(true);
+        m_dockScanner->setVisible(true);
+        m_dockComesIn->setVisible(true);
+        m_cockpitMainWindow->resizeDocks({ m_dockCatalog }, { 300 }, Qt::Horizontal);
+        m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockComesIn }, { 320, 320 }, Qt::Horizontal);
+        m_cockpitMainWindow->resizeDocks({ m_dockScanner, m_dockComesIn }, { 290, 290 }, Qt::Vertical);
+        m_cockpitMainWindow->resizeDocks({ m_dockColors }, { 145 }, Qt::Vertical);
+        m_cockpitInspectorVisible = true;
+        break;
+
+    case CockpitLayoutPreset::PartOutColorCleanup:
+        setDrawerMode(true);
+        m_cockpitMainWindow->addDockWidget(Qt::LeftDockWidgetArea, m_dockDrawers);
+        m_cockpitMainWindow->addDockWidget(Qt::BottomDockWidgetArea, m_dockColors);
+        m_cockpitMainWindow->splitDockWidget(m_dockColors, m_dockVariants, Qt::Horizontal);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockComesIn);
+        m_dockDrawers->setVisible(true);
+        m_dockColors->setVisible(true);
+        m_dockVariants->setVisible(true);
+        m_dockComesIn->setVisible(true);
+        m_cockpitMainWindow->resizeDocks({ m_dockDrawers }, { 200 }, Qt::Horizontal);
+        m_cockpitMainWindow->resizeDocks({ m_dockComesIn }, { 300 }, Qt::Horizontal);
+        m_cockpitMainWindow->resizeDocks({ m_dockColors, m_dockVariants }, { 220, 220 }, Qt::Vertical);
+        m_cockpitInspectorVisible = true;
+        break;
+
+    case CockpitLayoutPreset::FlatCatalogNoDrawers:
+        setDrawerMode(false);
+        m_cockpitMainWindow->addDockWidget(Qt::LeftDockWidgetArea, m_dockCatalog);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockColors);
+        m_dockCatalog->setVisible(true);
+        m_dockColors->setVisible(true);
+        m_cockpitMainWindow->resizeDocks({ m_dockCatalog }, { 310 }, Qt::Horizontal);
+        m_cockpitMainWindow->resizeDocks({ m_dockColors }, { 300 }, Qt::Horizontal);
+        m_cockpitInspectorVisible = true;
+        break;
+
+    case CockpitLayoutPreset::WideVisualCatalog:
+        m_cockpitMainWindow->addDockWidget(Qt::BottomDockWidgetArea, m_dockCatalog);
+        m_dockCatalog->setVisible(true);
+        m_cockpitMainWindow->resizeDocks({ m_dockCatalog }, { 260 }, Qt::Vertical);
+        m_cockpitInspectorVisible = false;
+        break;
     }
+
+    for (QDockWidget *d : std::as_const(m_cockpitDocks))
+        updateCockpitDockOrientation(d);
 
     if (m_cockpitTopBar)
         m_cockpitTopBar->setInspectorOpen(m_cockpitInspectorVisible);
@@ -1922,6 +2190,10 @@ bool MainWindow::restoreCustomCockpitLayout()
     if (st.isEmpty())
         return false;
     const bool ok = m_cockpitMainWindow->restoreState(st, 1);
+    m_cockpitMainWindow->setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
+    m_cockpitMainWindow->setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
+    m_cockpitMainWindow->setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
+    m_cockpitMainWindow->setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
     if (ok && m_sortingCockpitMode)
         Config::inst()->setValue(u"MainWindow/SortingCockpit/DockState"_qs, m_cockpitMainWindow->saveState(1));
     return ok;
@@ -1999,6 +2271,12 @@ void MainWindow::setSortingCockpitMode(bool enabled)
         // Restore saved Cockpit dock layout or apply Fast Sort preset
         const QByteArray savedDockState = Config::inst()->value(u"MainWindow/SortingCockpit/DockState"_qs).toByteArray();
         if (!savedDockState.isEmpty() && m_cockpitMainWindow && m_cockpitMainWindow->restoreState(savedDockState, 1)) {
+            m_cockpitMainWindow->setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
+            m_cockpitMainWindow->setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
+            m_cockpitMainWindow->setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
+            m_cockpitMainWindow->setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+            for (QDockWidget *d : std::as_const(m_cockpitDocks))
+                updateCockpitDockOrientation(d);
             // Ensure at least one dock is visible if saved state was valid
         } else {
             applyCockpitLayoutPreset(CockpitLayoutPreset::FastSort);
@@ -2008,6 +2286,8 @@ void MainWindow::setSortingCockpitMode(bool enabled)
         if (m_cockpitMainWindow)
             Config::inst()->setValue(u"MainWindow/SortingCockpit/DockState"_qs, m_cockpitMainWindow->saveState(1));
 
+        if (m_cockpitHelp)
+            m_cockpitHelp->setActive(false);
         if (m_cockpitTopBar)
             m_cockpitTopBar->setVisible(false);
         if (m_tableActionStrip)

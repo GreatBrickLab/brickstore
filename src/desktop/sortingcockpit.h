@@ -19,7 +19,9 @@
 #include "scanner/core.h"
 #include "desktop/view.h"
 
+QT_FORWARD_DECLARE_CLASS(QBoxLayout)
 QT_FORWARD_DECLARE_CLASS(QButtonGroup)
+QT_FORWARD_DECLARE_CLASS(QKeySequenceEdit)
 QT_FORWARD_DECLARE_CLASS(QComboBox)
 QT_FORWARD_DECLARE_CLASS(QHBoxLayout)
 QT_FORWARD_DECLARE_CLASS(QLabel)
@@ -92,6 +94,8 @@ public:
     void refresh();
     void scheduleRefresh();
     void applyTheme();
+    void setHorizontalMode(bool horizontal);
+    bool isHorizontalMode() const { return m_horizontalMode; }
 
     QPushButton *newDrawerButton() const { return m_newDrawerBtn; }
     QPushButton *drawerRowButton(const QString &drawerKey) const;
@@ -120,9 +124,13 @@ private:
     QLabel *m_activeDrawerCount = nullptr;
     QPushButton *m_newDrawerBtn = nullptr;
 
+    QBoxLayout *m_rootLayout = nullptr;
+    QLabel *m_listHeader = nullptr;
+    QLabel *m_dropHint = nullptr;
     QScrollArea *m_listScroll = nullptr;
     QWidget *m_listContainer = nullptr;
-    QVBoxLayout *m_listLayout = nullptr;
+    QBoxLayout *m_listLayout = nullptr;
+    bool m_horizontalMode = false;
     QHash<QString, QPushButton *> m_drawerButtons;
 };
 
@@ -147,13 +155,17 @@ public:
     QToolButton *columnsButton() const { return m_columnsBtn; }
     QToolButton *phoneQrButton() const { return m_phoneQrBtn; }
     QToolButton *autoAddButton() const { return m_autoAddBtn; }
+    QToolButton *layoutsButton() const { return m_layoutsBtn; }
     QToolButton *panelsButton() const { return m_panelsBtn; }
+    QToolButton *helpButton() const { return m_helpBtn; }
     QToolButton *inspectorButton() const { return m_inspectorBtn; }
     QToolButton *classicViewButton() const { return m_classicViewBtn; }
+    void setHelpModeActive(bool active);
 
 signals:
     void quickAddToggled(bool expanded);
     void inspectorToggled(bool open);
+    void helpModeToggled(bool active);
     void classicViewRequested();
 
 protected:
@@ -179,7 +191,9 @@ private:
     QToolButton *m_autoAddBtn = nullptr;
     QPointer<QFrame> m_phoneQrPopover;
     QLabel *m_summaryPill = nullptr;
+    QToolButton *m_layoutsBtn = nullptr;
     QToolButton *m_panelsBtn = nullptr;
+    QToolButton *m_helpBtn = nullptr;
     QToolButton *m_inspectorBtn = nullptr;
     QToolButton *m_classicViewBtn = nullptr;
 };
@@ -237,6 +251,53 @@ private:
     QTimer *m_flashBadgeTimer = nullptr;
 };
 
+class CockpitShutterWidget : public QWidget
+{
+    Q_OBJECT
+public:
+    enum Status {
+        Idle = 0,
+        Live = 1,
+        Scanning = 2,
+    };
+
+    explicit CockpitShutterWidget(QWidget *parent = nullptr);
+
+    void setLiveFrame(const QImage &frame);
+    void setStatus(Status status, const QString &text = {});
+    void triggerFlash();
+
+    QKeySequence hotkey() const { return m_hotkey; }
+    void setHotkey(const QKeySequence &seq, bool persist = true);
+    QToolButton *hotkeyButton() const { return m_hotkeyBtn; }
+    void openHotkeyPopover();
+
+signals:
+    void snapRequested();
+    void hotkeyChanged(const QKeySequence &seq);
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void enterEvent(QEnterEvent *event) override;
+    void leaveEvent(QEvent *event) override;
+
+private:
+    void updateHotkeyBadge();
+
+    QImage m_liveFrame;
+    Status m_status = Idle;
+    QString m_statusText;
+    bool m_hovered = false;
+    bool m_flashing = false;
+    QTimer *m_flashTimer = nullptr;
+    QKeySequence m_hotkey;
+    QToolButton *m_hotkeyBtn = nullptr;
+    QFrame *m_hotkeyPopover = nullptr;
+    QKeySequenceEdit *m_hotkeyEdit = nullptr;
+};
+
 class CockpitInspectorWidget : public QFrame
 {
     Q_OBJECT
@@ -285,6 +346,10 @@ public:
     QWidget *catalogPanel() const { return m_catalogPanel; }
     CatalogSidebarWidget *catalogSidebar() const { return m_catalogSidebar; }
     QWidget *webcamPanel() const { return m_webcamPanel; }
+    CockpitShutterWidget *shutterPanel() const { return m_shutterWidget; }
+    void triggerShutterSnap();
+    void setScannerHorizontalMode(bool horizontal);
+    void setVariantsHorizontalMode(bool horizontal);
 
     QToolButton *autoAddButton() const { return m_autoAddBtn; }
     QPushButton *phoneStatusButton() const { return m_phoneStatusBtn; }
@@ -410,6 +475,12 @@ private:
     QWidget *m_analyticsPanel = nullptr;
     QWidget *m_catalogPanel = nullptr;
     QWidget *m_webcamPanel = nullptr;
+    CockpitShutterWidget *m_shutterWidget = nullptr;
+    qint64 m_lastShutterFrameMs = 0;
+    bool m_pendingShutterSnap = false;
+    QBoxLayout *m_scannerPageLayout = nullptr;
+    QWidget *m_scannerControlsPanel = nullptr;
+    QBoxLayout *m_variantsPageLayout = nullptr;
     Tab m_activeTab = TabScan;
     QToolButton *m_autoAddBtn = nullptr;
     QPushButton *m_phoneStatusBtn = nullptr;

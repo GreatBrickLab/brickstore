@@ -14,6 +14,7 @@
 #include "bricklink/item.h"
 #include "bricklink/color.h"
 
+QT_FORWARD_DECLARE_CLASS(QBoxLayout)
 QT_FORWARD_DECLARE_CLASS(QButtonGroup)
 QT_FORWARD_DECLARE_CLASS(QComboBox)
 QT_FORWARD_DECLARE_CLASS(QHBoxLayout)
@@ -127,6 +128,8 @@ public:
 
     void setGridMode(bool grid);
     bool isGridMode() const { return m_gridMode; }
+    void setHorizontalStrip(bool horizontal);
+    bool isHorizontalStrip() const { return m_horizontalStrip; }
     void setColorOverride(const BrickLink::Color *color) { m_colorOverride = color; }
     const BrickLink::Color *colorOverride() const { return m_colorOverride; }
     int columnCount() const { return m_columnCount; }
@@ -150,6 +153,7 @@ private:
     CatalogSidebarDelegate *m_delegate = nullptr;
     const BrickLink::Color *m_colorOverride = nullptr;
     bool m_gridMode = true;
+    bool m_horizontalStrip = false;
     int m_columnCount = 2;
     QPoint m_pressPos;
     QModelIndex m_pressIndex;
@@ -231,8 +235,13 @@ public:
     bool triggerQuickAddSelected();
     void refreshResults();
     void applyTheme();
+    void setHorizontalMode(bool horizontal);
+    bool isHorizontalMode() const { return m_horizontalMode; }
+    void openOptionsPopover();
 
     QLineEdit *searchEdit() const { return m_searchEdit; }
+    QToolButton *optionsButton() const { return m_optionsBtn; }
+    QWidget *optionsPopover() const { return m_optionsPopover; }
     QToolButton *viewModeButton() const { return m_viewModeBtn; }
     QSlider *photoSizeSlider() const { return m_photoSizeSlider; }
     QToolButton *photoOnlyButton() const { return m_photoOnlyBtn; }
@@ -313,7 +322,12 @@ private:
     QToolButton *m_jumpNearbyBtn = nullptr;
     QToolButton *m_jumpCatBtn = nullptr;
 
-    QLabel *m_hintLabel = nullptr;
+    QBoxLayout *m_mainLayout = nullptr;
+    QWidget *m_controlsPanel = nullptr;
+    QToolButton *m_optionsBtn = nullptr;
+    QFrame *m_optionsPopover = nullptr;
+    QLabel *m_photoSizeValueLabel = nullptr;
+    QWidget *m_footerWidget = nullptr;
     QLabel *m_countLabel = nullptr;
     CatalogSidebarModel *m_model = nullptr;
     CatalogSidebarDelegate *m_delegate = nullptr;
@@ -321,6 +335,7 @@ private:
     QPushButton *m_classicBtn = nullptr;
 
     char m_typeFilter = 'P';
+    bool m_horizontalMode = false;
     uint m_categoryFilter = 0;
     int m_photoSize = 64;
     bool m_photoOnly = false;

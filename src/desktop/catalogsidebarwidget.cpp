@@ -42,22 +42,6 @@
 
 namespace {
 
-static constexpr int kPhotoSteps[4] = { 40, 64, 96, 128 };
-
-int photoSizeToStep(int px)
-{
-    int best = 1;
-    int bestDist = std::abs(px - kPhotoSteps[1]);
-    for (int i = 0; i < 4; ++i) {
-        const int d = std::abs(px - kPhotoSteps[i]);
-        if (d < bestDist) {
-            bestDist = d;
-            best = i;
-        }
-    }
-    return best;
-}
-
 QIcon makeClearIcon(bool dark)
 {
     const QSize sz(16, 16);
@@ -623,7 +607,14 @@ const BrickLink::Color *CatalogSidebarListView::effectiveColor(const BrickLink::
 void CatalogSidebarListView::setGridMode(bool grid)
 {
     m_gridMode = grid;
+    if (m_horizontalStrip) {
+        m_delegate->setGridMode(true);
+        updateGridMetrics();
+        return;
+    }
     m_delegate->setGridMode(grid);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     if (grid) {
         setViewMode(QListView::IconMode);
         setFlow(QListView::LeftToRight);
@@ -641,10 +632,40 @@ void CatalogSidebarListView::setGridMode(bool grid)
     updateGridMetrics();
 }
 
+void CatalogSidebarListView::setHorizontalStrip(bool horizontal)
+{
+    if (m_horizontalStrip == horizontal)
+        return;
+    m_horizontalStrip = horizontal;
+    if (horizontal) {
+        m_delegate->setGridMode(true);
+        setViewMode(QListView::IconMode);
+        setFlow(QListView::LeftToRight);
+        setWrapping(false);
+        setResizeMode(QListView::Adjust);
+        setMovement(QListView::Static);
+        setSpacing(0);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+        updateGridMetrics();
+    } else {
+        setGridMode(m_gridMode);
+    }
+}
+
 void CatalogSidebarListView::updateGridMetrics()
 {
     const int vw = std::max(120, viewport()->width() - 4);
-    if (m_gridMode) {
+    if (m_horizontalStrip) {
+        const int photoPx = m_delegate->photoSize();
+        const int cardW = m_delegate->isPhotoOnly()
+            ? std::max(64, photoPx + 20)
+            : std::max(108, photoPx + 36);
+        m_columnCount = std::max(1, vw / cardW);
+        m_delegate->setCardWidth(cardW);
+        setGridSize(QSize(cardW, m_delegate->cardHeight()));
+    } else if (m_gridMode) {
         const int photoPx = m_delegate->photoSize();
         const int desiredCardW = m_delegate->isPhotoOnly()
             ? (photoPx + 22)
@@ -794,323 +815,376 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
 {
     setObjectName(u"CatalogSidebarWidget"_qs);
     setFrameShape(QFrame::NoFrame);
-    setMinimumWidth(210);
 
-    // Load persisted v2.7 view options
+    // Load persisted v2.7/v2.8 preferences
     m_photoSize = std::clamp(Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/PhotoSize"_qs, 64).toInt(), 40, 128);
     m_photoOnly = Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/PhotoOnly"_qs, false).toBool();
-    m_sortMode = static_cast<SortMode>(std::clamp(Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/SortMode"_qs, int(SortPopular)).toInt(), 0, 2));
-    m_scanMode = static_cast<ScanMode>(std::clamp(Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/ScanMode"_qs, int(ScanRecentStrip)).toInt(), 0, 2));
+    m_sortMode = static_cast<SortMode>(std::clamp(
+        Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/SortMode"_qs, int(SortPopular)).toInt(),
+        int(SortPopular), int(SortName)));
+    m_scanMode = static_cast<ScanMode>(std::clamp(
+        Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/ScanMode"_qs, int(ScanRecentStrip)).toInt(),
+        int(ScanRecentStrip), int(ScanPinnedCard)));
     m_colorSyncEnabled = Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/ColorSync"_qs, true).toBool();
     const bool initGrid = Config::inst()->value(u"MainWindow/SortingCockpit/Catalog/GridMode"_qs, true).toBool();
 
-    auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(8, 8, 8, 6);
-    root->setSpacing(5);
+    m_mainLayout = new QBoxLayout(QBoxLayout::TopToBottom, this);
+    m_mainLayout->setContentsMargins(6, 5, 6, 4);
+    m_mainLayout->setSpacing(4);
 
-    // 1. Sticky compact search box with crisp clear '×' button (debounced 120 ms)
-    m_searchEdit = new QLineEdit(this);
+    // Compact controls panel (top in vertical mode, fixed-width left column in horizontal mode)
+    m_controlsPanel = new QWidget(this);
+    m_controlsPanel->setObjectName(u"CatalogControlsPanel"_qs);
+    auto *ctrlLay = new QVBoxLayout(m_controlsPanel);
+    ctrlLay->setContentsMargins(0, 0, 0, 0);
+    ctrlLay->setSpacing(4);
+
+    // Row 1: Search box + compact ⚙ View/Options popover button
+    auto *searchRow = new QHBoxLayout();
+    searchRow->setContentsMargins(0, 0, 0, 0);
+    searchRow->setSpacing(4);
+
+    m_searchEdit = new QLineEdit(m_controlsPanel);
     m_searchEdit->setObjectName(u"CockpitCatalogSearch"_qs);
-    m_searchEdit->setPlaceholderText(tr("Search catalog (part #, name)…"));
+    m_searchEdit->setPlaceholderText(tr("Search parts, minifigs, sets (e.g. 3001, slope)..."));
     m_searchEdit->setClearButtonEnabled(true);
-    root->addWidget(m_searchEdit);
+    searchRow->addWidget(m_searchEdit, 1);
+
+    m_optionsBtn = new QToolButton(m_controlsPanel);
+    m_optionsBtn->setObjectName(u"CatalogOptionsBtn"_qs);
+    m_optionsBtn->setText(u"⚙"_qs);
+    m_optionsBtn->setToolTip(tr("Catalog view, sort, photo size & scan options"));
+    m_optionsBtn->setCursor(Qt::PointingHandCursor);
+    m_optionsBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    connect(m_optionsBtn, &QToolButton::clicked, this, &CatalogSidebarWidget::openOptionsPopover);
+    searchRow->addWidget(m_optionsBtn, 0);
+    ctrlLay->addLayout(searchRow);
 
     m_searchTimer = new QTimer(this);
     m_searchTimer->setSingleShot(true);
     m_searchTimer->setInterval(120);
-    connect(m_searchEdit, &QLineEdit::textChanged, m_searchTimer, qOverload<>(&QTimer::start));
     connect(m_searchTimer, &QTimer::timeout, this, &CatalogSidebarWidget::refreshResults);
+    connect(m_searchEdit, &QLineEdit::textChanged, this, [this]() {
+        m_searchTimer->start();
+    });
 
-    // 2. Type pills (Parts, Minifigs, Sets, All) — NO overwhelming Categories dropdown
-    auto *pillsRow = new QHBoxLayout();
-    pillsRow->setContentsMargins(0, 0, 0, 0);
-    pillsRow->setSpacing(4);
+    // Clean ⚙ Options Popover (child of CatalogSidebarWidget so findChild & signals work)
+    m_optionsPopover = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
+    m_optionsPopover->setObjectName(u"CatalogOptionsPopover"_qs);
+    m_optionsPopover->setFrameShape(QFrame::StyledPanel);
+    auto *popLay = new QVBoxLayout(m_optionsPopover);
+    popLay->setContentsMargins(10, 9, 10, 9);
+    popLay->setSpacing(7);
+
+    // Popover section 1: Item Type pills
+    auto *typeRow = new QHBoxLayout();
+    typeRow->setContentsMargins(0, 0, 0, 0);
+    typeRow->setSpacing(4);
     m_typeGroup = new QButtonGroup(this);
     m_typeGroup->setExclusive(true);
 
-    auto makePill = [&](const QString &text, const QString &objName, char typeId) {
-        auto *btn = new QToolButton(this);
-        btn->setObjectName(objName);
-        btn->setProperty("catalogPill", true);
-        btn->setText(text);
-        btn->setCheckable(true);
-        btn->setCursor(Qt::PointingHandCursor);
-        btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        m_typeGroup->addButton(btn, int(typeId));
-        pillsRow->addWidget(btn);
-        return btn;
+    auto makePill = [this](const QString &label, char typeId, const QString &objName) {
+        auto *b = new QToolButton(m_optionsPopover);
+        b->setObjectName(objName);
+        b->setProperty("catalogPill", true);
+        b->setCheckable(true);
+        b->setText(label);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        m_typeGroup->addButton(b, int(typeId));
+        return b;
     };
-    m_typePartsBtn    = makePill(tr("Parts"),    u"CatalogTypeParts"_qs,    'P');
-    m_typeMinifigsBtn = makePill(tr("Minifigs"), u"CatalogTypeMinifigs"_qs, 'M');
-    m_typeSetsBtn     = makePill(tr("Sets"),     u"CatalogTypeSets"_qs,     'S');
-    m_typeAllBtn      = makePill(tr("All"),      u"CatalogTypeAll"_qs,      0);
+
+    m_typePartsBtn    = makePill(tr("Parts"),    'P', u"CatalogTypeParts"_qs);
+    m_typeMinifigsBtn = makePill(tr("Minifigs"), 'M', u"CatalogTypeMinifigs"_qs);
+    m_typeSetsBtn     = makePill(tr("Sets"),     'S', u"CatalogTypeSets"_qs);
+    m_typeAllBtn      = makePill(tr("All"),       0,  u"CatalogTypeAll"_qs);
     m_typePartsBtn->setChecked(true);
-    root->addLayout(pillsRow);
+
+    typeRow->addWidget(m_typePartsBtn);
+    typeRow->addWidget(m_typeMinifigsBtn);
+    typeRow->addWidget(m_typeSetsBtn);
+    typeRow->addWidget(m_typeAllBtn);
+    typeRow->addStretch(1);
+    popLay->addLayout(typeRow);
 
     connect(m_typeGroup, &QButtonGroup::idClicked, this, [this](int id) {
-        m_typeFilter = char(id);
-        refreshResults();
+        setItemTypeFilter(static_cast<char>(id));
     });
 
-    // 3. Compact View Options bar: Sort | Photo Size Slider | Photo-Only | Grid/List
-    auto *optsRow = new QHBoxLayout();
-    optsRow->setContentsMargins(0, 0, 0, 0);
-    optsRow->setSpacing(4);
+    // Popover section 2: Sort + Photo-only + Grid/List
+    auto *sortViewRow = new QHBoxLayout();
+    sortViewRow->setContentsMargins(0, 0, 0, 0);
+    sortViewRow->setSpacing(6);
 
-    m_sortCombo = new QComboBox(this);
+    auto *sortLbl = new QLabel(tr("Sort:"), m_optionsPopover);
+    sortLbl->setObjectName(u"CatalogScanLabel"_qs);
+    sortViewRow->addWidget(sortLbl, 0);
+
+    m_sortCombo = new QComboBox(m_optionsPopover);
     m_sortCombo->setObjectName(u"CatalogSortCombo"_qs);
+    m_sortCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_sortCombo->addItem(tr("Popular"), int(SortPopular));
     m_sortCombo->addItem(tr("Part #"),  int(SortPartNo));
     m_sortCombo->addItem(tr("Name"),    int(SortName));
     m_sortCombo->setCurrentIndex(int(m_sortMode));
-    m_sortCombo->setToolTip(tr("Sort catalog by popularity (set count), Part #, or Name"));
+    m_sortCombo->setToolTip(tr("Sort Catalog results by popularity (set count), Part #, or Name"));
     connect(m_sortCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (idx >= 0)
             setSortMode(static_cast<SortMode>(m_sortCombo->itemData(idx).toInt()));
     });
-    optsRow->addWidget(m_sortCombo, 0);
+    sortViewRow->addWidget(m_sortCombo, 0);
 
-    m_photoSizeSlider = new QSlider(Qt::Horizontal, this);
-    m_photoSizeSlider->setObjectName(u"CatalogPhotoSizeSlider"_qs);
-    m_photoSizeSlider->setRange(0, 3);
-    m_photoSizeSlider->setSingleStep(1);
-    m_photoSizeSlider->setPageStep(1);
-    m_photoSizeSlider->setTickPosition(QSlider::NoTicks);
-    m_photoSizeSlider->setFixedWidth(56);
-    m_photoSizeSlider->setValue(photoSizeToStep(m_photoSize));
-    m_photoSizeSlider->setToolTip(tr("Thumbnail size (Small / Medium / Large / XL)"));
-    connect(m_photoSizeSlider, &QSlider::valueChanged, this, [this](int step) {
-        setPhotoSize(kPhotoSteps[std::clamp(step, 0, 3)]);
-    });
-    optsRow->addWidget(m_photoSizeSlider, 0);
-
-    m_photoOnlyBtn = new QToolButton(this);
+    m_photoOnlyBtn = new QToolButton(m_optionsPopover);
     m_photoOnlyBtn->setObjectName(u"CatalogPhotoOnlyBtn"_qs);
     m_photoOnlyBtn->setCheckable(true);
     m_photoOnlyBtn->setChecked(m_photoOnly);
-    m_photoOnlyBtn->setText(tr("Photo"));
-    m_photoOnlyBtn->setToolTip(tr("Photo-only cards (hide text; hover shows full details)"));
+    m_photoOnlyBtn->setText(tr("Photo-only"));
+    m_photoOnlyBtn->setToolTip(tr("Hide text on cards; hover shows full part details"));
     m_photoOnlyBtn->setCursor(Qt::PointingHandCursor);
+    m_photoOnlyBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     connect(m_photoOnlyBtn, &QToolButton::toggled, this, &CatalogSidebarWidget::setPhotoOnly);
-    optsRow->addWidget(m_photoOnlyBtn, 0);
+    sortViewRow->addWidget(m_photoOnlyBtn, 0);
 
-    m_viewModeBtn = new QToolButton(this);
+    m_viewModeBtn = new QToolButton(m_optionsPopover);
     m_viewModeBtn->setObjectName(u"CatalogViewModeBtn"_qs);
     m_viewModeBtn->setCursor(Qt::PointingHandCursor);
+    m_viewModeBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_viewModeBtn->setToolTip(tr("Switch between auto-fit Grid and compact List view"));
     connect(m_viewModeBtn, &QToolButton::clicked, this, [this]() {
         setGridMode(!isGridMode());
     });
-    optsRow->addWidget(m_viewModeBtn, 0);
-    optsRow->addStretch(1);
-    root->addLayout(optsRow);
+    sortViewRow->addWidget(m_viewModeBtn, 0);
+    sortViewRow->addStretch(1);
+    popLay->addLayout(sortViewRow);
 
-    // 4. Quick Color pill bar + Sync with Smart Colors
-    m_colorBar = new QFrame(this);
+    // Popover section 3: Photo Size slider (40-128 px)
+    auto *sizeRow = new QHBoxLayout();
+    sizeRow->setContentsMargins(0, 0, 0, 0);
+    sizeRow->setSpacing(6);
+    auto *sizeLbl = new QLabel(tr("Photo size:"), m_optionsPopover);
+    sizeLbl->setObjectName(u"CatalogScanLabel"_qs);
+    sizeRow->addWidget(sizeLbl, 0);
+
+    m_photoSizeSlider = new QSlider(Qt::Horizontal, m_optionsPopover);
+    m_photoSizeSlider->setObjectName(u"CatalogPhotoSizeSlider"_qs);
+    m_photoSizeSlider->setRange(40, 128);
+    m_photoSizeSlider->setSingleStep(4);
+    m_photoSizeSlider->setPageStep(16);
+    m_photoSizeSlider->setTickPosition(QSlider::NoTicks);
+    m_photoSizeSlider->setFixedWidth(120);
+    m_photoSizeSlider->setValue(m_photoSize);
+    m_photoSizeSlider->setToolTip(tr("Thumbnail size (40-128 px)"));
+    m_photoSizeValueLabel = new QLabel(tr("%1 px").arg(m_photoSize), m_optionsPopover);
+    m_photoSizeValueLabel->setObjectName(u"CatalogCountLabel"_qs);
+    m_photoSizeValueLabel->setFixedWidth(38);
+    connect(m_photoSizeSlider, &QSlider::valueChanged, this, [this](int px) {
+        setPhotoSize(px);
+    });
+    sizeRow->addWidget(m_photoSizeSlider, 0);
+    sizeRow->addWidget(m_photoSizeValueLabel, 0);
+    sizeRow->addStretch(1);
+    popLay->addLayout(sizeRow);
+
+    // Popover section 4: On Scan mode selector
+    auto *scanRow = new QHBoxLayout();
+    scanRow->setContentsMargins(0, 0, 0, 0);
+    scanRow->setSpacing(6);
+    auto *scanLbl = new QLabel(tr("On Scan:"), m_optionsPopover);
+    scanLbl->setObjectName(u"CatalogScanLabel"_qs);
+    scanRow->addWidget(scanLbl, 0);
+
+    m_scanModeCombo = new QComboBox(m_optionsPopover);
+    m_scanModeCombo->setObjectName(u"CatalogScanModeCombo"_qs);
+    m_scanModeCombo->addItem(tr("Recent Scans + See Nearby"), int(ScanRecentStrip));
+    m_scanModeCombo->addItem(tr("Auto-jump to Category"),     int(ScanAutoJump));
+    m_scanModeCombo->addItem(tr("Pinned Top Card"),           int(ScanPinnedCard));
+    m_scanModeCombo->setCurrentIndex(int(m_scanMode));
+    m_scanModeCombo->setToolTip(tr("Choose how Catalog responds when you scan a part"));
+    connect(m_scanModeCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (idx >= 0)
+            setScanMode(static_cast<ScanMode>(m_scanModeCombo->itemData(idx).toInt()));
+    });
+    scanRow->addWidget(m_scanModeCombo, 1);
+    popLay->addLayout(scanRow);
+
+    // Row 2: Compact Quick Color strip (non-truncated color chip + swatches + Any + ⇄ sync)
+    m_colorBar = new QFrame(m_controlsPanel);
     m_colorBar->setObjectName(u"CatalogQuickColorBar"_qs);
     auto *colorLay = new QHBoxLayout(m_colorBar);
-    colorLay->setContentsMargins(4, 3, 4, 3);
+    colorLay->setContentsMargins(4, 2, 4, 2);
     colorLay->setSpacing(3);
 
     m_activeColorBtn = new QToolButton(m_colorBar);
     m_activeColorBtn->setObjectName(u"CatalogActiveColorBtn"_qs);
     m_activeColorBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_activeColorBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_activeColorBtn->setCursor(Qt::PointingHandCursor);
     m_activeColorBtn->setToolTip(tr("Pick any BrickLink color for Catalog thumbnails & quick-add"));
     connect(m_activeColorBtn, &QToolButton::clicked, this, &CatalogSidebarWidget::openMoreColorsMenu);
-    colorLay->addWidget(m_activeColorBtn);
+    colorLay->addWidget(m_activeColorBtn, 0);
 
     static constexpr uint kCommonColorIds[] = { 11, 1, 86, 85, 5, 7, 3, 88 };
     for (uint cid : kCommonColorIds) {
-        const auto *col = BrickLink::core() ? BrickLink::core()->color(cid) : nullptr;
+        const auto *col = BrickLink::core()->color(cid);
         if (!col)
             continue;
-        auto *sw = new QToolButton(m_colorBar);
-        sw->setObjectName(u"CatalogSwatch_%1"_qs.arg(cid));
-        sw->setProperty("colorId", cid);
-        sw->setFixedSize(16, 16);
-        sw->setIconSize(QSize(14, 14));
-        sw->setIcon(makeColorSwatchIcon(col->color(), 14));
-        sw->setToolTip(col->name());
-        sw->setCursor(Qt::PointingHandCursor);
-        sw->setAutoRaise(true);
-        connect(sw, &QToolButton::clicked, this, [this, col]() { setSelectedColor(col, false); });
-        m_swatchButtons.append(sw);
-        colorLay->addWidget(sw);
+        auto *sb = new QToolButton(m_colorBar);
+        sb->setObjectName(u"CatalogSwatch_"_qs + QString::number(cid));
+        sb->setProperty("catalogSwatch", true);
+        sb->setProperty("colorId", cid);
+        sb->setFixedSize(18, 18);
+        sb->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        sb->setIcon(makeColorSwatchIcon(col->color(), 14));
+        sb->setIconSize(QSize(14, 14));
+        sb->setToolTip(col->name());
+        sb->setCursor(Qt::PointingHandCursor);
+        connect(sb, &QToolButton::clicked, this, [this, col]() {
+            setSelectedColor(col);
+        });
+        m_swatchButtons.append(sb);
+        colorLay->addWidget(sb, 0);
     }
-
-    colorLay->addStretch(1);
 
     m_colorAnyBtn = new QToolButton(m_colorBar);
     m_colorAnyBtn->setObjectName(u"CatalogColorAnyBtn"_qs);
     m_colorAnyBtn->setText(tr("Any"));
-    m_colorAnyBtn->setToolTip(tr("Reset Catalog color to default"));
+    m_colorAnyBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_colorAnyBtn->setToolTip(tr("Use each part's default color"));
     m_colorAnyBtn->setCursor(Qt::PointingHandCursor);
-    connect(m_colorAnyBtn, &QToolButton::clicked, this, [this]() { setSelectedColor(nullptr, false); });
-    colorLay->addWidget(m_colorAnyBtn);
+    connect(m_colorAnyBtn, &QToolButton::clicked, this, [this]() {
+        setSelectedColor(nullptr);
+    });
+    colorLay->addWidget(m_colorAnyBtn, 0);
+
+    colorLay->addStretch(1);
 
     m_colorSyncBtn = new QToolButton(m_colorBar);
     m_colorSyncBtn->setObjectName(u"CatalogColorSyncBtn"_qs);
     m_colorSyncBtn->setCheckable(true);
     m_colorSyncBtn->setChecked(m_colorSyncEnabled);
     m_colorSyncBtn->setText(u"⇄"_qs);
-    m_colorSyncBtn->setToolTip(tr("Sync Catalog Quick Color with Smart Colors panel"));
+    m_colorSyncBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_colorSyncBtn->setToolTip(tr("Sync Quick Color with Smart Colors sidebar & Quick-Add"));
     m_colorSyncBtn->setCursor(Qt::PointingHandCursor);
     connect(m_colorSyncBtn, &QToolButton::toggled, this, &CatalogSidebarWidget::setColorSyncEnabled);
-    colorLay->addWidget(m_colorSyncBtn);
+    colorLay->addWidget(m_colorSyncBtn, 0);
 
-    root->addWidget(m_colorBar);
+    ctrlLay->addWidget(m_colorBar);
     rebuildQuickColorBar();
 
-    // 5. On Scan mode selector
-    auto *scanRow = new QHBoxLayout();
-    scanRow->setContentsMargins(0, 0, 0, 0);
-    scanRow->setSpacing(4);
-    auto *scanLbl = new QLabel(tr("On Scan:"), this);
-    scanLbl->setObjectName(u"CatalogScanLabel"_qs);
-    scanRow->addWidget(scanLbl);
-
-    m_scanModeCombo = new QComboBox(this);
-    m_scanModeCombo->setObjectName(u"CatalogScanModeCombo"_qs);
-    m_scanModeCombo->addItem(tr("Recent Scans + See Nearby"), int(ScanRecentStrip));
-    m_scanModeCombo->addItem(tr("Auto-jump to Category"),     int(ScanAutoJump));
-    m_scanModeCombo->addItem(tr("Pinned Top Card"),           int(ScanPinnedCard));
-    m_scanModeCombo->setCurrentIndex(int(m_scanMode));
-    m_scanModeCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    connect(m_scanModeCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
-        if (idx >= 0)
-            setScanMode(static_cast<ScanMode>(m_scanModeCombo->itemData(idx).toInt()));
-    });
-    scanRow->addWidget(m_scanModeCombo, 1);
-    root->addLayout(scanRow);
-
-    // 5a. Recent Scans horizontal strip + 1-click See Nearby
-    m_recentScansBar = new QFrame(this);
+    // Conditional Recent Scans strip (visible only in ScanRecentStrip mode when non-empty)
+    m_recentScansBar = new QFrame(m_controlsPanel);
     m_recentScansBar->setObjectName(u"CatalogRecentScansBar"_qs);
-    auto *rsOuter = new QHBoxLayout(m_recentScansBar);
-    rsOuter->setContentsMargins(4, 3, 4, 3);
-    rsOuter->setSpacing(4);
-    m_recentScansLayout = new QHBoxLayout();
-    m_recentScansLayout->setContentsMargins(0, 0, 0, 0);
-    m_recentScansLayout->setSpacing(3);
-    rsOuter->addLayout(m_recentScansLayout, 1);
-    m_seeNearbyBtn = new QToolButton(m_recentScansBar);
-    m_seeNearbyBtn->setObjectName(u"CatalogSeeNearbyBtn"_qs);
-    m_seeNearbyBtn->setText(tr("See Nearby"));
-    m_seeNearbyBtn->setCursor(Qt::PointingHandCursor);
-    connect(m_seeNearbyBtn, &QToolButton::clicked, this, [this]() {
-        if (!m_recentScans.isEmpty())
-            jumpToItem(m_recentScans.constFirst().item);
-    });
-    rsOuter->addWidget(m_seeNearbyBtn, 0);
+    m_recentScansLayout = new QHBoxLayout(m_recentScansBar);
+    m_recentScansLayout->setContentsMargins(5, 3, 5, 3);
+    m_recentScansLayout->setSpacing(4);
     m_recentScansBar->setVisible(false);
-    root->addWidget(m_recentScansBar);
+    ctrlLay->addWidget(m_recentScansBar);
 
-    // 5b. Pinned Top Card (does not scroll catalog)
-    m_pinnedScanCard = new QFrame(this);
+    // Conditional Pinned Top Card (visible only in ScanPinnedCard mode when a part was scanned)
+    m_pinnedScanCard = new QFrame(m_controlsPanel);
     m_pinnedScanCard->setObjectName(u"CatalogPinnedScanCard"_qs);
-    m_pinnedScanCard->setCursor(Qt::OpenHandCursor);
-    m_pinnedScanCard->installEventFilter(this);
     auto *pinLay = new QHBoxLayout(m_pinnedScanCard);
     pinLay->setContentsMargins(6, 4, 6, 4);
     pinLay->setSpacing(6);
     m_pinnedThumb = new QLabel(m_pinnedScanCard);
-    m_pinnedThumb->setFixedSize(34, 34);
+    m_pinnedThumb->setFixedSize(36, 36);
     m_pinnedThumb->setAlignment(Qt::AlignCenter);
-    pinLay->addWidget(m_pinnedThumb);
+    pinLay->addWidget(m_pinnedThumb, 0);
     m_pinnedText = new QLabel(m_pinnedScanCard);
     m_pinnedText->setWordWrap(true);
     pinLay->addWidget(m_pinnedText, 1);
     m_pinnedNearbyBtn = new QToolButton(m_pinnedScanCard);
     m_pinnedNearbyBtn->setObjectName(u"CatalogPinnedNearbyBtn"_qs);
     m_pinnedNearbyBtn->setText(tr("Nearby"));
+    m_pinnedNearbyBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_pinnedNearbyBtn->setCursor(Qt::PointingHandCursor);
     connect(m_pinnedNearbyBtn, &QToolButton::clicked, this, [this]() {
-        if (!m_recentScans.isEmpty())
+        if (!m_recentScans.isEmpty() && m_recentScans.constFirst().item)
             jumpToItem(m_recentScans.constFirst().item);
     });
-    pinLay->addWidget(m_pinnedNearbyBtn);
+    pinLay->addWidget(m_pinnedNearbyBtn, 0);
     m_pinnedAddBtn = new QToolButton(m_pinnedScanCard);
     m_pinnedAddBtn->setObjectName(u"CatalogPinnedAddBtn"_qs);
     m_pinnedAddBtn->setText(u"+"_qs);
+    m_pinnedAddBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_pinnedAddBtn->setCursor(Qt::PointingHandCursor);
     connect(m_pinnedAddBtn, &QToolButton::clicked, this, [this]() {
-        if (!m_recentScans.isEmpty()) {
+        if (!m_recentScans.isEmpty() && m_recentScans.constFirst().item) {
             const auto &e = m_recentScans.constFirst();
-            emit itemQuickAddRequested(e.item, m_selectedColor ? m_selectedColor : (e.color ? e.color : e.item->defaultColor()));
+            const auto *col = m_selectedColor ? m_selectedColor : (e.color ? e.color : e.item->defaultColor());
+            emit itemQuickAddRequested(e.item, col);
         }
     });
-    pinLay->addWidget(m_pinnedAddBtn);
+    pinLay->addWidget(m_pinnedAddBtn, 0);
     m_pinnedScanCard->setVisible(false);
-    root->addWidget(m_pinnedScanCard);
+    m_pinnedScanCard->installEventFilter(this);
+    ctrlLay->addWidget(m_pinnedScanCard);
 
-    // 6. Active Jump filter banner (Category + Part-# neighbors) with '×' clear button
-    m_jumpBanner = new QFrame(this);
+    // Conditional compact Jump filter banner (visible ONLY when a jump filter is active)
+    m_jumpBanner = new QFrame(m_controlsPanel);
     m_jumpBanner->setObjectName(u"CatalogJumpBanner"_qs);
-    auto *jbVert = new QVBoxLayout(m_jumpBanner);
-    jbVert->setContentsMargins(6, 4, 6, 4);
-    jbVert->setSpacing(4);
-    auto *jbTop = new QHBoxLayout();
-    jbTop->setContentsMargins(0, 0, 0, 0);
-    jbTop->setSpacing(4);
+    auto *jumpV = new QVBoxLayout(m_jumpBanner);
+    jumpV->setContentsMargins(6, 3, 6, 3);
+    jumpV->setSpacing(3);
+    auto *jumpTop = new QHBoxLayout();
+    jumpTop->setContentsMargins(0, 0, 0, 0);
+    jumpTop->setSpacing(4);
     m_jumpLabel = new QLabel(m_jumpBanner);
     m_jumpLabel->setObjectName(u"CatalogJumpLabel"_qs);
-    m_jumpLabel->setWordWrap(true);
-    jbTop->addWidget(m_jumpLabel, 1);
+    m_jumpLabel->setWordWrap(false);
+    jumpTop->addWidget(m_jumpLabel, 1);
     m_jumpClearBtn = new QToolButton(m_jumpBanner);
     m_jumpClearBtn->setObjectName(u"CatalogJumpClearBtn"_qs);
     m_jumpClearBtn->setText(u"×"_qs);
+    m_jumpClearBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_jumpClearBtn->setToolTip(tr("Clear Category & Nearby filter"));
     m_jumpClearBtn->setCursor(Qt::PointingHandCursor);
     connect(m_jumpClearBtn, &QToolButton::clicked, this, &CatalogSidebarWidget::clearJumpFilter);
-    jbTop->addWidget(m_jumpClearBtn, 0);
-    jbVert->addLayout(jbTop);
+    jumpTop->addWidget(m_jumpClearBtn, 0);
+    jumpV->addLayout(jumpTop);
 
-    auto *jbScope = new QHBoxLayout();
-    jbScope->setContentsMargins(0, 0, 0, 0);
-    jbScope->setSpacing(3);
+    auto *jumpScopeRow = new QHBoxLayout();
+    jumpScopeRow->setContentsMargins(0, 0, 0, 0);
+    jumpScopeRow->setSpacing(4);
     m_jumpScopeGroup = new QButtonGroup(this);
     m_jumpScopeGroup->setExclusive(true);
-    auto makeScope = [&](const QString &lbl, const QString &obj, JumpScope sc) {
+    auto makeScopePill = [this](const QString &lbl, JumpScope sc, const QString &obj) {
         auto *b = new QToolButton(m_jumpBanner);
         b->setObjectName(obj);
         b->setProperty("catalogPill", true);
-        b->setText(lbl);
         b->setCheckable(true);
+        b->setText(lbl);
+        b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         b->setCursor(Qt::PointingHandCursor);
         m_jumpScopeGroup->addButton(b, int(sc));
-        jbScope->addWidget(b);
         return b;
     };
-    m_jumpAllBtn    = makeScope(tr("All Related"), u"CatalogJumpAll"_qs,      JumpAllRelated);
-    m_jumpNearbyBtn = makeScope(tr("Nearby #"),    u"CatalogJumpNearby"_qs,   JumpNearbyOnly);
-    m_jumpCatBtn    = makeScope(tr("Category"),    u"CatalogJumpCategory"_qs, JumpCategoryOnly);
+    m_jumpAllBtn    = makeScopePill(tr("All Related"), JumpAllRelated, u"CatalogJumpAllBtn"_qs);
+    m_jumpNearbyBtn = makeScopePill(tr("Nearby #"),    JumpNearbyOnly, u"CatalogJumpNearbyBtn"_qs);
+    m_jumpCatBtn    = makeScopePill(tr("Category"),    JumpCategoryOnly, u"CatalogJumpCatBtn"_qs);
     m_jumpAllBtn->setChecked(true);
-    jbScope->addStretch(1);
-    jbVert->addLayout(jbScope);
+    jumpScopeRow->addWidget(m_jumpAllBtn);
+    jumpScopeRow->addWidget(m_jumpNearbyBtn);
+    jumpScopeRow->addWidget(m_jumpCatBtn);
+    jumpScopeRow->addStretch(1);
+    jumpV->addLayout(jumpScopeRow);
     connect(m_jumpScopeGroup, &QButtonGroup::idClicked, this, [this](int id) {
         setJumpScope(static_cast<JumpScope>(id));
     });
     m_jumpBanner->setVisible(false);
-    root->addWidget(m_jumpBanner);
+    ctrlLay->addWidget(m_jumpBanner);
 
-    // 7. Discovery hint + result count
-    m_hintLabel = new QLabel(tr("⋮⋮ Drag any part into your list or onto a drawer, or click +"), this);
-    m_hintLabel->setObjectName(u"CatalogHintLabel"_qs);
-    m_hintLabel->setWordWrap(true);
-    root->addWidget(m_hintLabel);
+    m_mainLayout->addWidget(m_controlsPanel, 0);
 
-    m_countLabel = new QLabel(this);
-    m_countLabel->setObjectName(u"CatalogCountLabel"_qs);
-    root->addWidget(m_countLabel);
-
-    // 8. Fast virtualized visual card grid / list
+    // Fast virtualized visual card grid / list (or horizontal scrolling shelf in Top/Bottom mode)
     m_model = new CatalogSidebarModel(this);
     m_delegate = new CatalogSidebarDelegate(this);
     m_delegate->setPhotoSize(m_photoSize);
     m_delegate->setPhotoOnly(m_photoOnly);
     m_listView = new CatalogSidebarListView(m_model, m_delegate, this);
-    root->addWidget(m_listView, 1);
+    m_mainLayout->addWidget(m_listView, 1);
 
     connect(m_model, &CatalogSidebarModel::visibleCountChanged,
             this, &CatalogSidebarWidget::updateCountLabel);
@@ -1122,18 +1196,69 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
         if (sb && sb->maximum() > 0 && val >= sb->maximum() - 240 && m_model->canFetchMore(QModelIndex()))
             m_model->fetchMore(QModelIndex());
     });
+    connect(m_listView->horizontalScrollBar(), &QScrollBar::valueChanged, this, [this](int val) {
+        auto *sb = m_listView->horizontalScrollBar();
+        if (sb && sb->maximum() > 0 && val >= sb->maximum() - 240 && m_model->canFetchMore(QModelIndex()))
+            m_model->fetchMore(QModelIndex());
+    });
 
-    // Subtle footer link to Classic Add Dialog
-    m_classicBtn = new QPushButton(tr("Classic Add Dialog ↗"), this);
+    // Subtle single-row footer: tiny result count on left, Classic Add Dialog link on right
+    m_footerWidget = new QWidget(this);
+    m_footerWidget->setObjectName(u"CatalogFooterWidget"_qs);
+    auto *footLay = new QHBoxLayout(m_footerWidget);
+    footLay->setContentsMargins(2, 0, 2, 0);
+    footLay->setSpacing(6);
+    m_countLabel = new QLabel(m_footerWidget);
+    m_countLabel->setObjectName(u"CatalogCountLabel"_qs);
+    footLay->addWidget(m_countLabel, 1);
+
+    m_classicBtn = new QPushButton(tr("Classic ↗"), m_footerWidget);
     m_classicBtn->setObjectName(u"CatalogClassicLink"_qs);
     m_classicBtn->setFlat(true);
+    m_classicBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_classicBtn->setCursor(Qt::PointingHandCursor);
+    m_classicBtn->setToolTip(tr("Open Classic Add Items dialog"));
     connect(m_classicBtn, &QPushButton::clicked, this, &CatalogSidebarWidget::openClassicCatalogRequested);
-    root->addWidget(m_classicBtn, 0, Qt::AlignRight);
+    footLay->addWidget(m_classicBtn, 0);
+    m_mainLayout->addWidget(m_footerWidget, 0);
 
     setGridMode(initGrid);
     applyTheme();
     refreshResults();
+}
+
+void CatalogSidebarWidget::openOptionsPopover()
+{
+    if (!m_optionsPopover || !m_optionsBtn)
+        return;
+    m_optionsPopover->adjustSize();
+    const QPoint below = m_optionsBtn->mapToGlobal(QPoint(m_optionsBtn->width() - m_optionsPopover->sizeHint().width(),
+                                                          m_optionsBtn->height() + 4));
+    m_optionsPopover->move(below);
+    m_optionsPopover->show();
+    m_optionsPopover->raise();
+}
+
+void CatalogSidebarWidget::setHorizontalMode(bool horizontal)
+{
+    if (m_horizontalMode == horizontal)
+        return;
+    m_horizontalMode = horizontal;
+    if (m_mainLayout)
+        m_mainLayout->setDirection(horizontal ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    if (m_controlsPanel) {
+        if (horizontal) {
+            m_controlsPanel->setMinimumWidth(220);
+            m_controlsPanel->setMaximumWidth(260);
+        } else {
+            m_controlsPanel->setMinimumWidth(0);
+            m_controlsPanel->setMaximumWidth(QWIDGETSIZE_MAX);
+        }
+    }
+    if (m_footerWidget)
+        m_footerWidget->setVisible(!horizontal);
+    if (m_listView)
+        m_listView->setHorizontalStrip(horizontal);
 }
 
 void CatalogSidebarWidget::changeEvent(QEvent *e)
@@ -1220,6 +1345,10 @@ void CatalogSidebarWidget::applyTheme()
             background: %2; color: %4; border: 1px solid %3;
             border-radius: 6px; padding: 3px 6px; font-size: 11px;
         }
+        QFrame#CatalogOptionsPopover {
+            background: %1; color: %4; border: 1.5px solid %6; border-radius: 9px;
+        }
+        QToolButton#CatalogOptionsBtn,
         QToolButton#CatalogViewModeBtn, QToolButton#CatalogPhotoOnlyBtn,
         QToolButton#CatalogActiveColorBtn, QToolButton#CatalogColorAnyBtn,
         QToolButton#CatalogColorSyncBtn, QToolButton#CatalogSeeNearbyBtn,
@@ -1298,15 +1427,19 @@ bool CatalogSidebarWidget::isGridMode() const
 
 void CatalogSidebarWidget::setPhotoSize(int px)
 {
-    px = std::clamp(px, 40, 128);
-    m_photoSize = px;
-    Config::inst()->setValue(u"MainWindow/SortingCockpit/Catalog/PhotoSize"_qs, px);
-    if (m_photoSizeSlider) {
+    const int clamped = std::clamp(px, 40, 128);
+    if (m_photoSize == clamped && m_delegate && m_delegate->photoSize() == clamped)
+        return;
+    m_photoSize = clamped;
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/Catalog/PhotoSize"_qs, clamped);
+    if (m_photoSizeSlider && m_photoSizeSlider->value() != clamped) {
         const QSignalBlocker b(m_photoSizeSlider);
-        m_photoSizeSlider->setValue(photoSizeToStep(px));
+        m_photoSizeSlider->setValue(clamped);
     }
+    if (m_photoSizeValueLabel)
+        m_photoSizeValueLabel->setText(tr("%1 px").arg(clamped));
     if (m_delegate)
-        m_delegate->setPhotoSize(px);
+        m_delegate->setPhotoSize(clamped);
     if (m_listView)
         m_listView->updateGridMetrics();
 }
@@ -1681,6 +1814,8 @@ void CatalogSidebarWidget::updateCountLabel()
     } else {
         m_countLabel->setText(tr("Showing %1 %2").arg(loc.toString(total), typePluralLabel()));
     }
+    if (m_listView)
+        m_listView->setToolTip(m_countLabel->text());
 }
 
 void CatalogSidebarWidget::refreshResults()

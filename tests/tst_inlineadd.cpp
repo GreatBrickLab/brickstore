@@ -52,6 +52,7 @@
 #include <QPushButton>
 #include "desktop/quickaddbar.h"
 #include "desktop/catalogsidebarwidget.h"
+#include "desktop/cockpithelp.h"
 #include "desktop/sortingcockpit.h"
 #include "desktop/view.h"
 #include "desktop/view_p.h"
@@ -2117,7 +2118,7 @@ private slots:
         waitMs(120);
 
         const auto docks = mw->cockpitDocks();
-        QCOMPARE(docks.size(), 9);
+        QCOMPARE(docks.size(), 10);
         for (QDockWidget *d : docks) {
             QVERIFY(d != nullptr);
             const auto feats = d->features();
@@ -2154,7 +2155,7 @@ private slots:
         mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::Full);
         waitMs(80);
         for (QDockWidget *d : docks) {
-            if (d->objectName() == u"CockpitDockWebcam"_qs || d->objectName() == u"CockpitDockComesIn"_qs)
+            if (d->objectName() == u"CockpitDockWebcam"_qs || d->objectName() == u"CockpitDockComesIn"_qs || d->objectName() == u"CockpitDockShutter"_qs)
                 QVERIFY(!d->isVisible());
             else
                 QVERIFY(d->isVisible());
@@ -4876,6 +4877,10 @@ private slots:
             picker->setTarget(view, lot);
             picker->refreshSmartSections();
             QCoreApplication::processEvents();
+            // A background dataChanged (e.g. a late picture/price update) makes the Colors dock
+            // resync to the table selection; re-assert the lot under test before inspecting it.
+            picker->setTarget(view, lot);
+            picker->refreshSmartSections();
             QSet<QString> cards;
             for (auto *b : era->findChildren<QToolButton *>()) {
                 if (b->objectName().startsWith(u"CockpitEraCard_"_qs))
@@ -6404,6 +6409,177 @@ private slots:
 
         // Restore defaults
         cat->setScanMode(CatalogSidebarWidget::ScanRecentStrip);
+        mw->setSortingCockpitMode(false);
+    }
+
+    void testV28CompactPanelsHorizontalDocksLayoutsHelpAndShutter()
+    {
+        auto *mw = MainWindow::inst();
+        QVERIFY(mw);
+        mw->setSortingCockpitMode(true);
+        waitMs(200);
+
+        // 1. Compact Catalog 2-row header + ⚙ Options popover + no permanent drag-hint line
+        auto *cat = mw->cockpitInspector()->catalogSidebar();
+        QVERIFY(cat);
+        QVERIFY(cat->optionsButton());
+        QVERIFY(cat->optionsPopover());
+        QVERIFY(!cat->findChild<QLabel *>(u"CatalogHintLabel"_qs));
+        QCOMPARE(cat->photoSizeSlider()->minimum(), 40);
+        QCOMPARE(cat->photoSizeSlider()->maximum(), 128);
+        cat->openOptionsPopover();
+        waitMs(80);
+        QVERIFY(cat->optionsPopover()->isVisible());
+        cat->optionsPopover()->hide();
+        cat->setPhotoSize(96);
+        QCOMPARE(cat->photoSize(), 96);
+        cat->setPhotoSize(64);
+
+        // Unified Sound/Sounds button in action strip
+        auto *soundsBtn = mw->findChild<QToolButton *>(u"CockpitSoundsMenuBtn"_qs);
+        QVERIFY(soundsBtn);
+        QVERIFY(soundsBtn->menu());
+        QVERIFY(soundsBtn->menu()->findChild<QAction *>(u"CockpitSoundsMuteAction"_qs));
+
+        // 2. Center-column Top/Bottom corners + Orientation-aware dock switching
+        auto *cmw = mw->cockpitMainWindow();
+        QVERIFY(cmw);
+        QCOMPARE(cmw->corner(Qt::TopLeftCorner), Qt::LeftDockWidgetArea);
+        QCOMPARE(cmw->corner(Qt::BottomLeftCorner), Qt::LeftDockWidgetArea);
+        QCOMPARE(cmw->corner(Qt::TopRightCorner), Qt::RightDockWidgetArea);
+        QCOMPARE(cmw->corner(Qt::BottomRightCorner), Qt::RightDockWidgetArea);
+
+        auto *catDock = mw->cockpitDock(u"CockpitDockCatalog"_qs);
+        auto *colDock = mw->cockpitDock(u"CockpitDockColors"_qs);
+        auto *drwDock = mw->cockpitDock(u"CockpitDockDrawers"_qs);
+        QVERIFY(catDock && colDock && drwDock);
+
+        cmw->addDockWidget(Qt::BottomDockWidgetArea, catDock);
+        catDock->setVisible(true);
+        waitMs(100);
+        QVERIFY(cat->isHorizontalMode());
+        QVERIFY(cat->listView()->isHorizontalStrip());
+        cmw->addDockWidget(Qt::LeftDockWidgetArea, catDock);
+        waitMs(100);
+        QVERIFY(!cat->isHorizontalMode());
+        QVERIFY(!cat->listView()->isHorizontalStrip());
+
+        auto *cp = mw->cockpitColorPickerWidget();
+        QVERIFY(cp);
+        cmw->addDockWidget(Qt::BottomDockWidgetArea, colDock);
+        colDock->setVisible(true);
+        waitMs(100);
+        QVERIFY(cp->isHorizontalMode());
+        cmw->addDockWidget(Qt::RightDockWidgetArea, colDock);
+        waitMs(100);
+        QVERIFY(!cp->isHorizontalMode());
+
+        auto *drw = mw->drawerRail();
+        QVERIFY(drw);
+        cmw->addDockWidget(Qt::TopDockWidgetArea, drwDock);
+        drwDock->setVisible(true);
+        waitMs(100);
+        QVERIFY(drw->isHorizontalMode());
+        cmw->addDockWidget(Qt::LeftDockWidgetArea, drwDock);
+        waitMs(100);
+        QVERIFY(!drw->isHorizontalMode());
+
+        // 3. All 5 Layouts ▾ presets + custom layout save/restore/delete
+        QVERIFY(mw->cockpitTopBar()->layoutsButton());
+        QVERIFY(mw->cockpitTopBar()->layoutsButton()->menu());
+
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::PhoneSortingMinimal);
+        waitMs(100);
+        QVERIFY(drwDock->isVisible());
+        QVERIFY(!catDock->isVisible());
+        QVERIFY(!View::isAudioMuted());
+
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::DeskWebcamCatalog);
+        waitMs(100);
+        QVERIFY(catDock->isVisible());
+        QVERIFY(colDock->isVisible());
+        QCOMPARE(cmw->dockWidgetArea(colDock), Qt::BottomDockWidgetArea);
+        QVERIFY(cp->isHorizontalMode());
+
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::PartOutColorCleanup);
+        waitMs(100);
+        QVERIFY(colDock->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDockVariants"_qs)->isVisible());
+        QVERIFY(cp->isHorizontalMode());
+
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FlatCatalogNoDrawers);
+        waitMs(100);
+        QVERIFY(!drwDock->isVisible());
+        QVERIFY(!Config::inst()->value(u"MainWindow/SortingCockpit/DrawerMode"_qs, true).toBool());
+
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::WideVisualCatalog);
+        waitMs(100);
+        QVERIFY(catDock->isVisible());
+        QCOMPARE(cmw->dockWidgetArea(catDock), Qt::BottomDockWidgetArea);
+        QVERIFY(cat->isHorizontalMode());
+
+        mw->saveNamedCockpitLayout(u"TestV28Custom"_qs);
+        QVERIFY(mw->savedCockpitLayoutNames().contains(u"TestV28Custom"_qs));
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        waitMs(80);
+        QVERIFY(mw->applyNamedCockpitLayout(u"TestV28Custom"_qs));
+        waitMs(80);
+        mw->deleteNamedCockpitLayout(u"TestV28Custom"_qs);
+        QVERIFY(!mw->savedCockpitLayoutNames().contains(u"TestV28Custom"_qs));
+
+        // 4. ? Click-to-Explain Help Mode + Search + 5-step Guided Tour
+        auto *help = mw->cockpitHelpController();
+        QVERIFY(help);
+        help->setActive(true);
+        QVERIFY(help->isActive());
+        QVERIFY(mw->cockpitTopBar()->helpButton()->isChecked());
+
+        const auto *catEntry = help->lookupEntryForWidget(cat);
+        QVERIFY(catEntry);
+        QCOMPARE(catEntry->id, u"catalog"_qs);
+        QVERIFY(catEntry->proTip.contains(u"Show in Catalog"_qs));
+
+        QVERIFY(!help->searchEntries(u"color"_qs).isEmpty());
+        QVERIFY(!help->searchEntries(u"drawer"_qs).isEmpty());
+        QVERIFY(!help->searchEntries(u"layout"_qs).isEmpty());
+        QVERIFY(!help->searchEntries(u"shutter"_qs).isEmpty());
+
+        help->startGuidedTour();
+        QCOMPARE(help->guidedTourStep(), 0);
+        QCOMPARE(help->guidedTourStepCount(), 5);
+        for (int s = 1; s < 5; ++s) {
+            help->advanceGuidedTour();
+            QCOMPARE(help->guidedTourStep(), s);
+        }
+        help->advanceGuidedTour();
+        QVERIFY(!help->isActive());
+
+        // 5. Resizable Live Camera Shutter dock + custom hotkey persistence + snap signal
+        auto *shutterDock = mw->cockpitShutterDock();
+        auto *shutter = mw->cockpitInspector()->shutterPanel();
+        QVERIFY(shutterDock && shutter);
+        shutterDock->setVisible(true);
+        shutterDock->setFloating(true);
+        shutterDock->resize(140, 100);
+        waitMs(80);
+        QVERIFY(shutterDock->isFloating());
+        shutterDock->setFloating(false);
+        waitMs(80);
+
+        const QKeySequence origKey = shutter->hotkey();
+        shutter->setHotkey(QKeySequence(u"F10"_qs), true);
+        QCOMPARE(shutter->hotkey(), QKeySequence(u"F10"_qs));
+        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/ShutterHotkey"_qs).toString(), u"F10"_qs);
+        shutter->setHotkey(origKey.isEmpty() ? QKeySequence(u"F9"_qs) : origKey, true);
+
+        QSignalSpy snapSpy(shutter, &CockpitShutterWidget::snapRequested);
+        QTest::mouseClick(shutter, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
+        QCOMPARE(snapSpy.count(), 1);
+        shutterDock->setVisible(false);
+
+        // Restore default DrawerMode ON & FastSort
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/DrawerMode"_qs, true);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
         mw->setSortingCockpitMode(false);
     }
 

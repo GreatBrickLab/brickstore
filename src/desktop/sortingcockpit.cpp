@@ -24,7 +24,10 @@
 #include <QPointer>
 #include <QListWidget>
 #include <QMap>
+#include <QKeySequenceEdit>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPalette>
 #include <QPen>
 #include <QPixmap>
@@ -341,9 +344,10 @@ DrawerRailWidget::DrawerRailWidget(QWidget *parent)
     setMinimumWidth(184);
     setMaximumWidth(260);
 
-    auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(12, 12, 12, 12);
-    root->setSpacing(10);
+    m_rootLayout = new QBoxLayout(QBoxLayout::TopToBottom, this);
+    m_rootLayout->setContentsMargins(10, 8, 10, 8);
+    m_rootLayout->setSpacing(8);
+    auto *root = m_rootLayout;
 
     m_activeCard = new QFrame(this);
     m_activeCard->setObjectName(u"CockpitActiveDrawerCard"_qs);
@@ -371,6 +375,7 @@ DrawerRailWidget::DrawerRailWidget(QWidget *parent)
     m_newDrawerBtn = new QPushButton(tr("+ New Drawer"), m_activeCard);
     m_newDrawerBtn->setObjectName(u"CockpitPrimaryBtn"_qs);
     m_newDrawerBtn->setCursor(Qt::PointingHandCursor);
+    m_newDrawerBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_newDrawerBtn->setToolTip(tr("Start a new drawer (Ctrl+Shift+D)"));
     connect(m_newDrawerBtn, &QPushButton::clicked, this, &DrawerRailWidget::newDrawerRequested);
 
@@ -380,14 +385,14 @@ DrawerRailWidget::DrawerRailWidget(QWidget *parent)
 
     root->addWidget(m_activeCard, 0);
 
-    auto *listHeader = new QLabel(tr("DRAWERS IN FILE"), this);
-    listHeader->setObjectName(u"CockpitSectionCaption"_qs);
-    root->addWidget(listHeader, 0);
+    m_listHeader = new QLabel(tr("DRAWERS IN FILE"), this);
+    m_listHeader->setObjectName(u"CockpitSectionCaption"_qs);
+    root->addWidget(m_listHeader, 0);
 
-    auto *dropHint = new QLabel(tr("Click to filter · Drop a part onto a drawer"), this);
-    dropHint->setObjectName(u"CockpitMutedText"_qs);
-    dropHint->setWordWrap(true);
-    root->addWidget(dropHint, 0);
+    m_dropHint = new QLabel(tr("Click to filter · Drop a part onto a drawer"), this);
+    m_dropHint->setObjectName(u"CockpitMutedText"_qs);
+    m_dropHint->setWordWrap(true);
+    root->addWidget(m_dropHint, 0);
 
     m_listScroll = new QScrollArea(this);
     m_listScroll->setObjectName(u"CockpitRailScroll"_qs);
@@ -397,7 +402,7 @@ DrawerRailWidget::DrawerRailWidget(QWidget *parent)
 
     m_listContainer = new QWidget(m_listScroll);
     m_listContainer->setObjectName(u"CockpitRailContainer"_qs);
-    m_listLayout = new QVBoxLayout(m_listContainer);
+    m_listLayout = new QBoxLayout(QBoxLayout::TopToBottom, m_listContainer);
     m_listLayout->setContentsMargins(0, 0, 0, 0);
     m_listLayout->setSpacing(4);
     m_listScroll->setWidget(m_listContainer);
@@ -406,6 +411,38 @@ DrawerRailWidget::DrawerRailWidget(QWidget *parent)
 
     applyTheme();
     refresh();
+}
+
+void DrawerRailWidget::setHorizontalMode(bool horizontal)
+{
+    if (m_horizontalMode == horizontal)
+        return;
+    m_horizontalMode = horizontal;
+    if (horizontal) {
+        setMinimumWidth(0);
+        setMaximumWidth(QWIDGETSIZE_MAX);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    } else {
+        setMinimumWidth(184);
+        setMaximumWidth(260);
+        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    }
+    if (m_rootLayout)
+        m_rootLayout->setDirection(horizontal ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    if (m_listHeader)
+        m_listHeader->setVisible(!horizontal);
+    if (m_dropHint)
+        m_dropHint->setVisible(!horizontal);
+    if (m_listLayout)
+        m_listLayout->setDirection(horizontal ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    if (m_listScroll) {
+        m_listScroll->setHorizontalScrollBarPolicy(horizontal ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+        m_listScroll->setVerticalScrollBarPolicy(horizontal ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+    }
+    for (auto *btn : std::as_const(m_drawerButtons)) {
+        if (btn)
+            btn->setSizePolicy(horizontal ? QSizePolicy::Fixed : QSizePolicy::Preferred, QSizePolicy::Fixed);
+    }
 }
 
 void DrawerRailWidget::changeEvent(QEvent *e)
@@ -716,10 +753,10 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     m_headerBar = new QFrame(this);
     m_headerBar->setObjectName(u"CockpitHeaderBar"_qs);
     auto *hLayout = new QHBoxLayout(m_headerBar);
-    hLayout->setContentsMargins(8, 5, 8, 5);
-    hLayout->setSpacing(5);
+    hLayout->setContentsMargins(6, 3, 6, 3);
+    hLayout->setSpacing(4);
 
-    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.7"), m_headerBar);
+    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.8"), m_headerBar);
     m_brandBadge->setObjectName(u"CockpitBrandBadge"_qs);
 
     m_docTitleEdit = new QLineEdit(tr("Untitled"), m_headerBar);
@@ -748,7 +785,9 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     connect(m_quickAddToggleBtn, &QToolButton::toggled, this, &CockpitTopBar::quickAddToggled);
 
     m_columnsBtn = new QToolButton(m_headerBar);
-    m_columnsBtn->setObjectName(u"CockpitGhostBtn"_qs);
+    m_columnsBtn->setObjectName(u"CockpitColumnsBtn"_qs);
+    m_columnsBtn->setProperty("cockpitGhost", true);
+    m_columnsBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_columnsBtn->setCursor(Qt::PointingHandCursor);
     m_columnsBtn->setText(tr("Columns"));
     m_columnsBtn->setToolTip(tr("Load Column Layout"));
@@ -761,16 +800,42 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     m_summaryPill->setObjectName(u"CockpitSummaryPill"_qs);
     m_summaryPill->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
+    m_layoutsBtn = new QToolButton(m_headerBar);
+    m_layoutsBtn->setObjectName(u"CockpitLayoutsBtn"_qs);
+    m_layoutsBtn->setProperty("cockpitGhost", true);
+    m_layoutsBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_layoutsBtn->setCursor(Qt::PointingHandCursor);
+    m_layoutsBtn->setText(tr("Layouts ▾"));
+    m_layoutsBtn->setToolTip(tr("1-click workspace layouts & saved custom layouts"));
+    m_layoutsBtn->setAccessibleName(tr("Layouts"));
+    m_layoutsBtn->setPopupMode(QToolButton::InstantPopup);
+
     m_panelsBtn = new QToolButton(m_headerBar);
-    m_panelsBtn->setObjectName(u"CockpitGhostBtn"_qs);
+    m_panelsBtn->setObjectName(u"CockpitPanelsBtn"_qs);
+    m_panelsBtn->setProperty("cockpitGhost", true);
+    m_panelsBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_panelsBtn->setCursor(Qt::PointingHandCursor);
     m_panelsBtn->setText(tr("Panels"));
     m_panelsBtn->setToolTip(tr("Show/hide dockable panels, apply presets, or save/restore layout"));
     m_panelsBtn->setAccessibleName(tr("Panels"));
     m_panelsBtn->setPopupMode(QToolButton::InstantPopup);
 
+    m_helpBtn = new QToolButton(m_headerBar);
+    m_helpBtn->setObjectName(u"CockpitHelpBtn"_qs);
+    m_helpBtn->setProperty("cockpitGhost", true);
+    m_helpBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_helpBtn->setCheckable(true);
+    m_helpBtn->setChecked(false);
+    m_helpBtn->setCursor(Qt::PointingHandCursor);
+    m_helpBtn->setText(u"?"_qs);
+    m_helpBtn->setToolTip(tr("Click-to-Explain Help Mode (F1)"));
+    m_helpBtn->setAccessibleName(tr("Help"));
+    connect(m_helpBtn, &QToolButton::toggled, this, &CockpitTopBar::helpModeToggled);
+
     m_inspectorBtn = new QToolButton(m_headerBar);
-    m_inspectorBtn->setObjectName(u"CockpitGhostBtn"_qs);
+    m_inspectorBtn->setObjectName(u"CockpitInspectorBtn"_qs);
+    m_inspectorBtn->setProperty("cockpitGhost", true);
+    m_inspectorBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_inspectorBtn->setCheckable(true);
     m_inspectorBtn->setChecked(true);
     m_inspectorBtn->setCursor(Qt::PointingHandCursor);
@@ -778,7 +843,9 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     connect(m_inspectorBtn, &QToolButton::toggled, this, &CockpitTopBar::inspectorToggled);
 
     m_classicViewBtn = new QToolButton(m_headerBar);
-    m_classicViewBtn->setObjectName(u"CockpitGhostBtn"_qs);
+    m_classicViewBtn->setObjectName(u"CockpitClassicBtn"_qs);
+    m_classicViewBtn->setProperty("cockpitGhost", true);
+    m_classicViewBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_classicViewBtn->setCursor(Qt::PointingHandCursor);
     m_classicViewBtn->setText(tr("← Classic"));
     m_classicViewBtn->setToolTip(tr("Return to Classic BrickStore layout (Ctrl+Shift+K)"));
@@ -811,7 +878,9 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     hLayout->addWidget(m_phoneQrBtn, 0);
     hLayout->addWidget(m_autoAddBtn, 0);
     hLayout->addWidget(m_summaryPill, 0);
+    hLayout->addWidget(m_layoutsBtn, 0);
     hLayout->addWidget(m_panelsBtn, 0);
+    hLayout->addWidget(m_helpBtn, 0);
     hLayout->addWidget(m_inspectorBtn, 0);
     hLayout->addWidget(m_classicViewBtn, 0);
 
@@ -876,7 +945,7 @@ void CockpitTopBar::applyTheme()
             font-size: 10px;
             font-weight: 600;
         }
-        QToolButton#CockpitGhostBtn {
+        QToolButton#CockpitGhostBtn, QToolButton[cockpitGhost="true"] {
             background: %1;
             color: %5;
             border: 1px solid %4;
@@ -885,10 +954,10 @@ void CockpitTopBar::applyTheme()
             font-size: 11px;
             font-weight: 600;
         }
-        QToolButton#CockpitGhostBtn:hover {
+        QToolButton#CockpitGhostBtn:hover, QToolButton[cockpitGhost="true"]:hover {
             background: %3;
         }
-        QToolButton#CockpitGhostBtn:checked, QToolButton#CockpitTopAutoAddBtn:checked {
+        QToolButton#CockpitGhostBtn:checked, QToolButton[cockpitGhost="true"]:checked, QToolButton#CockpitTopAutoAddBtn:checked {
             background: %7;
             color: #ffffff;
             border-color: %7;
@@ -987,6 +1056,14 @@ void CockpitTopBar::scheduleRefreshSummary()
         m_summaryPending = false;
         refreshSummary();
     });
+}
+
+void CockpitTopBar::setHelpModeActive(bool active)
+{
+    if (m_helpBtn && m_helpBtn->isChecked() != active) {
+        const QSignalBlocker b(m_helpBtn);
+        m_helpBtn->setChecked(active);
+    }
 }
 
 void CockpitTopBar::setInspectorOpen(bool open)
@@ -1141,12 +1218,13 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
     setFrameShape(QFrame::NoFrame);
 
     auto *row = new QHBoxLayout(this);
-    row->setContentsMargins(10, 4, 10, 4);
-    row->setSpacing(8);
+    row->setContentsMargins(8, 2, 8, 2);
+    row->setSpacing(6);
 
     auto makeBtn = [this](const QString &text, const QString &tip, const QString &objName = u"CockpitStripBtn"_qs) {
         auto *b = new QToolButton(this);
         b->setObjectName(objName);
+        b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         b->setCursor(Qt::PointingHandCursor);
         b->setText(text);
         b->setToolTip(tip);
@@ -1181,13 +1259,10 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
             Config::inst()->setValue(u"MainWindow/SortingCockpit/AutoPrice"_qs, enabled);
     });
 
-    m_muteBtn = makeBtn(View::isAudioMuted() ? tr("Muted") : tr("Sound"), tr("Toggle subtle audio feedback tones"));
-    m_muteBtn->setCheckable(true);
-    m_muteBtn->setChecked(View::isAudioMuted());
-    connect(m_muteBtn, &QToolButton::toggled, this, [this](bool muted) {
-        View::setAudioMuted(muted);
-        m_muteBtn->setText(muted ? tr("Muted") : tr("Sound"));
-    });
+    m_muteBtn = makeBtn(View::isAudioMuted() ? tr("🔇 Muted ▾") : tr("🔊 Sound ▾"),
+                        tr("Mute/unmute or customize the Sorting Cockpit sounds"),
+                        u"CockpitSoundsMenuBtn"_qs);
+    m_muteBtn->setPopupMode(QToolButton::InstantPopup);
 
     // Zoom slider (0.75..2.20, persisted in MainWindow/SortingCockpit/ZoomFactor)
     auto *zoomLbl = new QLabel(tr("Zoom"), this);
@@ -1249,24 +1324,14 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
     row->addWidget(m_drawerChip, 0);
     row->addWidget(m_condBtn, 0);
     row->addWidget(m_autoPriceBtn, 0);
-    row->addWidget(m_muteBtn, 0);
-
-    // v2.5.5: Sounds menu beside the Sound/Muted toggle.
-    auto *soundsMenuBtn = makeBtn(tr("Sounds ▾"), tr("Mute/unmute or customize the Sorting Cockpit sounds"));
-    soundsMenuBtn->setObjectName(u"CockpitSoundsMenuBtn"_qs);
-    soundsMenuBtn->setPopupMode(QToolButton::InstantPopup);
-    auto *soundsMenu = new QMenu(soundsMenuBtn);
+    auto *soundsMenu = new QMenu(m_muteBtn);
     soundsMenu->setObjectName(u"CockpitSoundsMenu"_qs);
     auto *muteAct = soundsMenu->addAction(tr("Mute Sounds"));
     muteAct->setObjectName(u"CockpitSoundsMuteAction"_qs);
     connect(muteAct, &QAction::triggered, this, [this]() {
         View::setAudioMuted(!View::isAudioMuted());
-        if (m_muteBtn) {
-            m_muteBtn->blockSignals(true);
-            m_muteBtn->setChecked(View::isAudioMuted());
-            m_muteBtn->setText(View::isAudioMuted() ? tr("Muted") : tr("Sound"));
-            m_muteBtn->blockSignals(false);
-        }
+        if (m_muteBtn)
+            m_muteBtn->setText(View::isAudioMuted() ? tr("🔇 Muted ▾") : tr("🔊 Sound ▾"));
     });
     soundsMenu->addSeparator();
     auto *themeGroup = new QActionGroup(soundsMenu);
@@ -1282,13 +1347,6 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
             CockpitSounds::preview(CockpitSounds::soundFor(View::FeedbackTone::NewPart));
         });
     }
-    connect(soundsMenu, &QMenu::aboutToShow, this, [soundsMenu]() {
-        const auto cur = CockpitSounds::themeId(CockpitSounds::currentTheme());
-        for (auto *a : soundsMenu->actions()) {
-            if (a->objectName().startsWith(u"CockpitSoundsTheme_"_qs))
-                a->setChecked(a->objectName().mid(19) == cur);
-        }
-    });
     soundsMenu->addSeparator();
     auto *demoAct = soundsMenu->addAction(tr("▶ Test Full Run"));
     demoAct->setObjectName(u"CockpitSoundsTestFullRunAction"_qs);
@@ -1296,11 +1354,19 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
     auto *customizeAct = soundsMenu->addAction(tr("Customize Sounds…"));
     customizeAct->setObjectName(u"CockpitCustomizeSoundsAction"_qs);
     connect(customizeAct, &QAction::triggered, this, [this]() { SortingSoundsDialog::showDialog(this); });
-    connect(soundsMenu, &QMenu::aboutToShow, this, [muteAct]() {
-        muteAct->setText(View::isAudioMuted() ? tr("Unmute Sounds") : tr("Mute Sounds"));
+    connect(soundsMenu, &QMenu::aboutToShow, this, [this, soundsMenu, muteAct]() {
+        const bool muted = View::isAudioMuted();
+        muteAct->setText(muted ? tr("Unmute Sounds") : tr("Mute Sounds"));
+        if (m_muteBtn)
+            m_muteBtn->setText(muted ? tr("🔇 Muted ▾") : tr("🔊 Sound ▾"));
+        const auto cur = CockpitSounds::themeId(CockpitSounds::currentTheme());
+        for (auto *a : soundsMenu->actions()) {
+            if (a->objectName().startsWith(u"CockpitSoundsTheme_"_qs))
+                a->setChecked(a->objectName().mid(19) == cur);
+        }
     });
-    soundsMenuBtn->setMenu(soundsMenu);
-    row->addWidget(soundsMenuBtn, 0);
+    m_muteBtn->setMenu(soundsMenu);
+    row->addWidget(m_muteBtn, 0);
     row->addStretch(1);
     row->addWidget(zoomLbl, 0);
     row->addWidget(m_zoomSlider, 0);
@@ -1527,7 +1593,7 @@ void CockpitTableActionStrip::refreshState()
     }
     m_muteBtn->blockSignals(true);
     m_muteBtn->setChecked(View::isAudioMuted());
-    m_muteBtn->setText(View::isAudioMuted() ? tr("Muted") : tr("Sound"));
+    m_muteBtn->setText(View::isAudioMuted() ? tr("🔇 Muted ▾") : tr("🔊 Sound ▾"));
     m_muteBtn->blockSignals(false);
 }
 
@@ -1605,6 +1671,10 @@ CockpitInspectorWidget::CockpitInspectorWidget(QWidget *parent)
     // Build the 5 standalone dockable panels (Scanner, 3D Viewer, Variants, Analytics, Catalog)
     m_scannerPanel = buildScanPage();
     m_analyticsPanel = buildAnalyticsPage();
+    m_shutterWidget = new CockpitShutterWidget(this);
+    connect(m_shutterWidget, &CockpitShutterWidget::snapRequested,
+            this, &CockpitInspectorWidget::triggerShutterSnap);
+
     m_webcamPanel = new QWidget(this);
     m_webcamPanel->setObjectName(u"CockpitWebcamPanel"_qs);
     {
@@ -1764,11 +1834,17 @@ QWidget *CockpitInspectorWidget::buildScanPage()
 
     auto *page = new QWidget(scroll);
     page->setObjectName(u"CockpitInspectorPage"_qs);
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(8, 10, 8, 10);
-    layout->setSpacing(12);
+    m_scannerPageLayout = new QBoxLayout(QBoxLayout::TopToBottom, page);
+    m_scannerPageLayout->setContentsMargins(6, 6, 6, 6);
+    m_scannerPageLayout->setSpacing(6);
+    auto *layout = m_scannerPageLayout;
 
-    // 3 Source Pills + Load Photo
+    m_scannerControlsPanel = new QWidget(page);
+    auto *srcWrap = new QVBoxLayout(m_scannerControlsPanel);
+    srcWrap->setContentsMargins(0, 0, 0, 0);
+    srcWrap->setSpacing(4);
+
+    // 4 concise source pills: Cam | Phone | Multi | Photo
     auto *srcRow = new QHBoxLayout();
     srcRow->setContentsMargins(0, 0, 0, 0);
     srcRow->setSpacing(4);
@@ -1776,26 +1852,27 @@ QWidget *CockpitInspectorWidget::buildScanPage()
     m_scanSourceGroup = new QButtonGroup(this);
     m_scanSourceGroup->setExclusive(true);
 
-    auto makeSrcBtn = [this, page](const QString &text, int id) {
-        auto *b = new QToolButton(page);
+    auto makeSrcBtn = [this](const QString &text, int id) {
+        auto *b = new QToolButton(m_scannerControlsPanel);
         b->setProperty("scanSrc", true);
         b->setCheckable(true);
         b->setCursor(Qt::PointingHandCursor);
         b->setText(text);
-        b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         m_scanSourceGroup->addButton(b, id);
         return b;
     };
 
-    m_srcWebcamBtn = makeSrcBtn(tr("Webcam"), SourceWebcam);
+    m_srcWebcamBtn = makeSrcBtn(tr("Cam"), SourceWebcam);
     m_srcPhoneBtn = makeSrcBtn(tr("Phone"), SourcePhone);
-    m_srcMultiPartBtn = makeSrcBtn(tr("Multi-Part"), SourceMultiPart);
+    m_srcMultiPartBtn = makeSrcBtn(tr("Multi"), SourceMultiPart);
     m_srcPhoneBtn->setChecked(true);
 
-    m_loadPhotoBtn = new QToolButton(page);
+    m_loadPhotoBtn = new QToolButton(m_scannerControlsPanel);
     m_loadPhotoBtn->setObjectName(u"CockpitSmallBtn"_qs);
+    m_loadPhotoBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_loadPhotoBtn->setCursor(Qt::PointingHandCursor);
-    m_loadPhotoBtn->setText(tr("Photo..."));
+    m_loadPhotoBtn->setText(tr("Photo"));
     m_loadPhotoBtn->setToolTip(tr("Load a part or mat photo from disk"));
     connect(m_loadPhotoBtn, &QToolButton::clicked, this, &CockpitInspectorWidget::loadPhotoFromDisk);
 
@@ -1803,20 +1880,16 @@ QWidget *CockpitInspectorWidget::buildScanPage()
     srcRow->addWidget(m_srcPhoneBtn);
     srcRow->addWidget(m_srcMultiPartBtn);
     srcRow->addWidget(m_loadPhotoBtn);
-    layout->addLayout(srcRow);
+    srcRow->addStretch(1);
+    srcWrap->addLayout(srcRow);
+    layout->addWidget(m_scannerControlsPanel, 0);
 
-    auto *autoRow = new QHBoxLayout();
-    autoRow->setContentsMargins(0, 0, 0, 0);
-    autoRow->setSpacing(6);
+    // Keep hidden m_autoAddBtn for API compatibility (visible Auto-Add lives in top bar)
     m_autoAddBtn = new QToolButton(page);
     m_autoAddBtn->setObjectName(u"CockpitAutoAddBtn"_qs);
     m_autoAddBtn->setCheckable(true);
-    m_autoAddBtn->setCursor(Qt::PointingHandCursor);
     m_autoAddBtn->setText(tr("Auto-Add: OFF"));
-    m_autoAddBtn->setToolTip(tr("Automatically add #1 phone/webcam scan match to the active drawer"));
-    autoRow->addWidget(m_autoAddBtn, 0);
-    autoRow->addStretch(1);
-    layout->addLayout(autoRow);
+    m_autoAddBtn->hide();
 
     // Source Stack
     m_scanSourceStack = new QStackedWidget(page);
@@ -1841,8 +1914,8 @@ QWidget *CockpitInspectorWidget::buildScanPage()
         m_captureSession = new QMediaCaptureSession(this);
         m_imageCapture = new QImageCapture(this);
         m_videoWidget = new QVideoWidget(camCard);
-        m_videoWidget->setMinimumHeight(148);
-        m_videoWidget->setMaximumHeight(170);
+        m_videoWidget->setMinimumHeight(110);
+        m_videoWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         m_videoWidget->setStyleSheet(u"background: #0d1117; border-radius: 6px;"_qs);
         m_captureSession->setVideoOutput(m_videoWidget);
         m_videoSink = m_videoWidget->videoSink();
@@ -1870,8 +1943,9 @@ QWidget *CockpitInspectorWidget::buildScanPage()
                     }
                 });
 
-        m_webcamToggleBtn = new QPushButton(tr("Start Camera"), camCard);
+        m_webcamToggleBtn = new QPushButton(tr("Start"), camCard);
         m_webcamToggleBtn->setObjectName(u"CockpitPrimaryBtn"_qs);
+        m_webcamToggleBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         m_webcamToggleBtn->setCursor(Qt::PointingHandCursor);
         connect(m_webcamToggleBtn, &QPushButton::clicked, this, [this]() {
             if (m_camera)
@@ -1880,10 +1954,18 @@ QWidget *CockpitInspectorWidget::buildScanPage()
                 startWebcam();
         });
 
+        auto *camTopRow = new QHBoxLayout();
+        camTopRow->setContentsMargins(0, 0, 0, 0);
+        camTopRow->setSpacing(5);
+        camTopRow->addWidget(m_webcamCombo, 1);
+        camTopRow->addWidget(m_webcamToggleBtn, 0);
+
         auto *snapRow = new QHBoxLayout();
+        snapRow->setContentsMargins(0, 0, 0, 0);
         snapRow->setSpacing(6);
         m_webcamSnapSingleBtn = new QPushButton(tr("Snap Part"), camCard);
         m_webcamSnapSingleBtn->setObjectName(u"CockpitSecondaryBtn"_qs);
+        m_webcamSnapSingleBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         m_webcamSnapSingleBtn->setCursor(Qt::PointingHandCursor);
         m_webcamSnapSingleBtn->setEnabled(false);
         connect(m_webcamSnapSingleBtn, &QPushButton::clicked, this, [this]() {
@@ -1892,37 +1974,26 @@ QWidget *CockpitInspectorWidget::buildScanPage()
 
         m_webcamSnapMatBtn = new QPushButton(tr("Snap Mat"), camCard);
         m_webcamSnapMatBtn->setObjectName(u"CockpitSecondaryBtn"_qs);
+        m_webcamSnapMatBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         m_webcamSnapMatBtn->setCursor(Qt::PointingHandCursor);
         m_webcamSnapMatBtn->setEnabled(false);
         connect(m_webcamSnapMatBtn, &QPushButton::clicked, this, [this]() {
             captureWebcamFrame(true);
         });
-        snapRow->addWidget(m_webcamSnapSingleBtn);
-        snapRow->addWidget(m_webcamSnapMatBtn);
+        snapRow->addWidget(m_webcamSnapSingleBtn, 0);
+        snapRow->addWidget(m_webcamSnapMatBtn, 0);
+        snapRow->addStretch(1);
 
+        // Auto-Snap removed from visible UI per user preference
         m_autoSnapBtn = new QToolButton(camCard);
-        m_autoSnapBtn->setObjectName(u"CockpitGhostBtn"_qs);
-        m_autoSnapBtn->setCheckable(true);
-        m_autoSnapBtn->setChecked(false);
-        m_autoSnapBtn->setCursor(Qt::PointingHandCursor);
-        m_autoSnapBtn->setText(tr("Auto-Snap: OFF"));
-        m_autoSnapBtn->setToolTip(tr("Automatically snap a part photo when the camera sees motion and then holds still"));
-        connect(m_autoSnapBtn, &QToolButton::toggled, this, [this](bool on) {
-            m_autoSnapEnabled = on;
-            m_autoSnapBtn->setText(on ? tr("Auto-Snap: ON") : tr("Auto-Snap: OFF"));
-            m_autoSnapPrevFrame.clear();
-            m_autoSnapStillFrame.clear();
-            m_autoSnapMotionSeen = false;
-            m_autoSnapArmed = true;
-            m_autoSnapStillSince = 0;
-        });
-        cl->addWidget(m_autoSnapBtn, 0, Qt::AlignLeft);
+        m_autoSnapBtn->hide();
 
-        cl->addWidget(m_webcamCombo);
-        cl->addWidget(m_videoWidget);
-        cl->addWidget(m_webcamToggleBtn);
-        cl->addLayout(snapRow);
-        cl->addWidget(m_webcamStatusLabel);
+        cl->setContentsMargins(6, 6, 6, 6);
+        cl->setSpacing(5);
+        cl->addLayout(camTopRow, 0);
+        cl->addWidget(m_videoWidget, 1);
+        cl->addLayout(snapRow, 0);
+        cl->addWidget(m_webcamStatusLabel, 0);
         refreshWebcamDevices();
 #else
         m_webcamStatusLabel->setText(tr("Qt Multimedia webcam support is not enabled in this build. Use Phone or Photo instead."));
@@ -3585,13 +3656,15 @@ void CockpitInspectorWidget::startWebcam()
     m_camera->start();
 
     if (m_webcamToggleBtn)
-        m_webcamToggleBtn->setText(tr("Stop Camera"));
+        m_webcamToggleBtn->setText(tr("Stop"));
     if (m_webcamSnapSingleBtn)
         m_webcamSnapSingleBtn->setEnabled(true);
     if (m_webcamSnapMatBtn)
         m_webcamSnapMatBtn->setEnabled(true);
     if (m_webcamStatusLabel)
         m_webcamStatusLabel->setText(tr("Camera live — snap a single part or multi-part mat."));
+    if (m_shutterWidget)
+        m_shutterWidget->setStatus(CockpitShutterWidget::Live, tr("Snap"));
 }
 
 void CockpitInspectorWidget::stopWebcam()
@@ -3606,11 +3679,15 @@ void CockpitInspectorWidget::stopWebcam()
         m_camera.reset();
     }
     if (m_webcamToggleBtn)
-        m_webcamToggleBtn->setText(tr("Start Camera"));
+        m_webcamToggleBtn->setText(tr("Start"));
     if (m_webcamSnapSingleBtn)
         m_webcamSnapSingleBtn->setEnabled(false);
     if (m_webcamSnapMatBtn)
         m_webcamSnapMatBtn->setEnabled(false);
+    if (m_shutterWidget) {
+        m_shutterWidget->setLiveFrame(QImage());
+        m_shutterWidget->setStatus(CockpitShutterWidget::Idle, tr("Ready"));
+    }
 }
 
 void CockpitInspectorWidget::captureWebcamFrame(bool multiPartMode)
@@ -3751,7 +3828,18 @@ bool CockpitInspectorWidget::addSelectedCatalogItem()
 #if defined(BS_HAS_QT_MULTIMEDIA)
 void CockpitInspectorWidget::handleAutoSnapFrame(const QVideoFrame &frame)
 {
-    if (!m_autoSnapEnabled || !frame.isValid())
+    if (!frame.isValid())
+        return;
+    if (m_shutterWidget && m_shutterWidget->isVisible()) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (now - m_lastShutterFrameMs >= 55) {
+            m_lastShutterFrameMs = now;
+            const QImage img = frame.toImage();
+            if (!img.isNull())
+                m_shutterWidget->setLiveFrame(img);
+        }
+    }
+    if (!m_autoSnapEnabled)
         return;
     if (!isVisible() || (currentTab() != TabScan) || (scanSource() != SourceWebcam))
         return;
@@ -3827,3 +3915,287 @@ void CockpitInspectorWidget::handleAutoSnapFrame(const QVideoFrame &frame)
     }
 }
 #endif
+
+
+// ============================================================================
+// CockpitShutterWidget (Resizable Live Camera Preview Shutter Button)
+// ============================================================================
+
+CockpitShutterWidget::CockpitShutterWidget(QWidget *parent)
+    : QWidget(parent)
+{
+    setObjectName(u"CockpitShutterWidget"_qs);
+    setMinimumSize(84, 64);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    setCursor(Qt::PointingHandCursor);
+    setMouseTracking(true);
+    setToolTip(tr("Click anywhere on the live preview to snap a part (or press your custom hotkey)"));
+
+    m_flashTimer = new QTimer(this);
+    m_flashTimer->setSingleShot(true);
+    m_flashTimer->setInterval(180);
+    connect(m_flashTimer, &QTimer::timeout, this, [this]() {
+        m_flashing = false;
+        update();
+    });
+
+    const QString savedKey = Config::inst()->value(u"MainWindow/SortingCockpit/ShutterHotkey"_qs, u"F9"_qs).toString();
+    m_hotkey = QKeySequence(savedKey);
+
+    m_hotkeyBtn = new QToolButton(this);
+    m_hotkeyBtn->setObjectName(u"CockpitShutterHotkeyBtn"_qs);
+    m_hotkeyBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_hotkeyBtn->setCursor(Qt::PointingHandCursor);
+    m_hotkeyBtn->setToolTip(tr("Click to set custom keyboard shortcut for Shutter Snap"));
+    m_hotkeyBtn->setStyleSheet(
+        u"QToolButton { background: rgba(13, 17, 23, 195); color: #EEAC28; border: 1px solid rgba(238, 172, 40, 180); "
+        "border-radius: 5px; padding: 2px 6px; font-size: 10px; font-weight: 700; } "
+        "QToolButton:hover { background: #EEAC28; color: #111827; }"_qs);
+    connect(m_hotkeyBtn, &QToolButton::clicked, this, &CockpitShutterWidget::openHotkeyPopover);
+
+    m_hotkeyPopover = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
+    m_hotkeyPopover->setObjectName(u"CockpitShutterHotkeyPopover"_qs);
+    m_hotkeyPopover->setStyleSheet(
+        u"QFrame#CockpitShutterHotkeyPopover { background: #161b22; color: #e6edf3; border: 1.5px solid #EEAC28; border-radius: 8px; } "
+        "QPushButton { background: #1a7f8a; color: #ffffff; border: none; border-radius: 5px; padding: 4px 8px; font-size: 11px; font-weight: 600; } "
+        "QPushButton#CockpitShutterClearKeyBtn { background: #262c34; color: #c9d1d9; border: 1px solid #373e47; }"_qs);
+    auto *popLay = new QVBoxLayout(m_hotkeyPopover);
+    popLay->setContentsMargins(8, 8, 8, 8);
+    popLay->setSpacing(6);
+    auto *popLbl = new QLabel(tr("Shutter Shortcut:"), m_hotkeyPopover);
+    popLbl->setStyleSheet(u"font-size: 11px; font-weight: 700;"_qs);
+    popLay->addWidget(popLbl);
+
+    m_hotkeyEdit = new QKeySequenceEdit(m_hotkey, m_hotkeyPopover);
+    m_hotkeyEdit->setObjectName(u"CockpitShutterHotkeyEdit"_qs);
+    m_hotkeyEdit->setMaximumSequenceLength(1);
+    popLay->addWidget(m_hotkeyEdit);
+
+    auto *popBtns = new QHBoxLayout();
+    popBtns->setSpacing(5);
+    auto *setBtn = new QPushButton(tr("Save"), m_hotkeyPopover);
+    setBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    connect(setBtn, &QPushButton::clicked, this, [this]() {
+        setHotkey(m_hotkeyEdit->keySequence(), true);
+        m_hotkeyPopover->hide();
+    });
+    auto *clrBtn = new QPushButton(tr("Clear"), m_hotkeyPopover);
+    clrBtn->setObjectName(u"CockpitShutterClearKeyBtn"_qs);
+    clrBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    connect(clrBtn, &QPushButton::clicked, this, [this]() {
+        m_hotkeyEdit->clear();
+        setHotkey(QKeySequence(), true);
+        m_hotkeyPopover->hide();
+    });
+    popBtns->addWidget(setBtn);
+    popBtns->addWidget(clrBtn);
+    popBtns->addStretch(1);
+    popLay->addLayout(popBtns);
+
+    updateHotkeyBadge();
+}
+
+void CockpitShutterWidget::setLiveFrame(const QImage &frame)
+{
+    m_liveFrame = frame;
+    if (isVisible())
+        update();
+}
+
+void CockpitShutterWidget::setStatus(Status status, const QString &text)
+{
+    m_status = status;
+    m_statusText = text;
+    if (isVisible())
+        update();
+}
+
+void CockpitShutterWidget::triggerFlash()
+{
+    m_flashing = true;
+    m_flashTimer->start();
+    update();
+}
+
+void CockpitShutterWidget::setHotkey(const QKeySequence &seq, bool persist)
+{
+    m_hotkey = seq;
+    if (persist)
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ShutterHotkey"_qs, m_hotkey.toString(QKeySequence::PortableText));
+    if (m_hotkeyEdit && m_hotkeyEdit->keySequence() != m_hotkey)
+        m_hotkeyEdit->setKeySequence(m_hotkey);
+    updateHotkeyBadge();
+    emit hotkeyChanged(m_hotkey);
+}
+
+void CockpitShutterWidget::updateHotkeyBadge()
+{
+    if (!m_hotkeyBtn)
+        return;
+    const QString txt = m_hotkey.isEmpty() ? tr("Key") : m_hotkey.toString(QKeySequence::NativeText);
+    m_hotkeyBtn->setText(txt);
+    m_hotkeyBtn->adjustSize();
+    m_hotkeyBtn->move(std::max(4, width() - m_hotkeyBtn->width() - 6), 6);
+}
+
+void CockpitShutterWidget::openHotkeyPopover()
+{
+    if (!m_hotkeyPopover || !m_hotkeyBtn)
+        return;
+    if (m_hotkeyEdit)
+        m_hotkeyEdit->setKeySequence(m_hotkey);
+    m_hotkeyPopover->adjustSize();
+    const QPoint pos = m_hotkeyBtn->mapToGlobal(QPoint(m_hotkeyBtn->width() - m_hotkeyPopover->sizeHint().width(),
+                                                       m_hotkeyBtn->height() + 4));
+    m_hotkeyPopover->move(pos);
+    m_hotkeyPopover->show();
+    m_hotkeyPopover->raise();
+    if (m_hotkeyEdit)
+        m_hotkeyEdit->setFocus();
+}
+
+void CockpitShutterWidget::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    updateHotkeyBadge();
+}
+
+void CockpitShutterWidget::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton) {
+        triggerFlash();
+        emit snapRequested();
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void CockpitShutterWidget::enterEvent(QEnterEvent *event)
+{
+    m_hovered = true;
+    update();
+    QWidget::enterEvent(event);
+}
+
+void CockpitShutterWidget::leaveEvent(QEvent *event)
+{
+    m_hovered = false;
+    update();
+    QWidget::leaveEvent(event);
+}
+
+void CockpitShutterWidget::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+    const QRectF r = QRectF(rect()).adjusted(2.0, 2.0, -2.0, -2.0);
+    QPainterPath clip;
+    clip.addRoundedRect(r, 8.0, 8.0);
+    p.save();
+    p.setClipPath(clip);
+
+    p.fillRect(r, QColor(u"#0d1117"_qs));
+    if (!m_liveFrame.isNull()) {
+        const QSize target = m_liveFrame.size().scaled(r.size().toSize(), Qt::KeepAspectRatioByExpanding);
+        const QRectF dest(r.center().x() - target.width() / 2.0,
+                          r.center().y() - target.height() / 2.0,
+                          target.width(), target.height());
+        p.drawImage(dest, m_liveFrame);
+    } else {
+        p.setPen(QColor(u"#c9d1d9"_qs));
+        QFont f = font();
+        f.setPointSize(width() < 130 ? 8 : 10);
+        f.setBold(true);
+        p.setFont(f);
+        const QString msg = (width() < 130) ? tr("📷 Snap") : tr("📷 Click to start & snap");
+        p.drawText(r.adjusted(6, 18, -6, -18), Qt::AlignCenter | Qt::TextWordWrap, msg);
+    }
+
+    const QString pillTxt = m_statusText.isEmpty()
+        ? (m_status == Live ? tr("Snap") : (m_status == Scanning ? tr("Scanning…") : tr("Ready")))
+        : m_statusText;
+    QFont pf = font();
+    pf.setPointSize(9);
+    pf.setBold(true);
+    p.setFont(pf);
+    const QFontMetrics pfm(pf);
+    const int pw = std::min(int(r.width()) - 14, pfm.horizontalAdvance(pillTxt) + 24);
+    const int ph = 20;
+    const QRectF pillR(r.left() + 6.0, r.bottom() - ph - 6.0, std::max(44, pw), ph);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(13, 17, 23, 195));
+    p.drawRoundedRect(pillR, 6.0, 6.0);
+
+    const QColor dotCol = (m_status == Live)
+        ? QColor(u"#22c55e"_qs)
+        : (m_status == Scanning ? QColor(u"#EEAC28"_qs) : QColor(u"#8b949e"_qs));
+    p.setBrush(dotCol);
+    p.drawEllipse(QPointF(pillR.left() + 9.0, pillR.center().y()), 3.5, 3.5);
+
+    p.setPen(QColor(u"#e6edf3"_qs));
+    const QRectF txtR = pillR.adjusted(17.0, 0.0, -5.0, 0.0);
+    p.drawText(txtR, Qt::AlignLeft | Qt::AlignVCenter,
+               pfm.elidedText(pillTxt, Qt::ElideRight, int(txtR.width())));
+
+    if (m_flashing) {
+        p.fillRect(r, QColor(255, 255, 255, 90));
+    }
+    p.restore();
+
+    const QColor borderCol = m_flashing
+        ? QColor(u"#ffffff"_qs)
+        : (m_hovered ? QColor(u"#EEAC28"_qs) : QColor(u"#30363d"_qs));
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(borderCol, (m_flashing || m_hovered) ? 2.5 : 1.2));
+    p.drawRoundedRect(r, 8.0, 8.0);
+}
+
+void CockpitInspectorWidget::triggerShutterSnap()
+{
+    if (m_shutterWidget)
+        m_shutterWidget->triggerFlash();
+#if defined(BS_HAS_QT_MULTIMEDIA)
+    if (m_camera && m_imageCapture && m_imageCapture->isReadyForCapture()) {
+        if (m_shutterWidget)
+            m_shutterWidget->setStatus(CockpitShutterWidget::Scanning, tr("Scanning…"));
+        captureWebcamFrame(false);
+        return;
+    }
+    if (m_webcamCombo && m_webcamCombo->count() > 0 && !m_webcamCombo->currentData().toByteArray().isEmpty()) {
+        startWebcam();
+        m_pendingShutterSnap = true;
+        if (m_shutterWidget)
+            m_shutterWidget->setStatus(CockpitShutterWidget::Scanning, tr("Starting…"));
+        QTimer::singleShot(650, this, [this]() {
+            if (!m_pendingShutterSnap)
+                return;
+            m_pendingShutterSnap = false;
+            if (m_camera && m_imageCapture && m_imageCapture->isReadyForCapture()) {
+                if (m_shutterWidget)
+                    m_shutterWidget->setStatus(CockpitShutterWidget::Scanning, tr("Scanning…"));
+                captureWebcamFrame(false);
+            }
+        });
+        return;
+    }
+#endif
+    if (m_shutterWidget)
+        m_shutterWidget->setStatus(CockpitShutterWidget::Idle, tr("No camera"));
+}
+
+void CockpitInspectorWidget::setScannerHorizontalMode(bool horizontal)
+{
+    if (m_scannerPageLayout)
+        m_scannerPageLayout->setDirection(horizontal ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    if (m_scannerControlsPanel)
+        m_scannerControlsPanel->setMaximumWidth(horizontal ? 220 : QWIDGETSIZE_MAX);
+}
+
+void CockpitInspectorWidget::setVariantsHorizontalMode(bool horizontal)
+{
+    if (m_variantsPageLayout)
+        m_variantsPageLayout->setDirection(horizontal ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+}

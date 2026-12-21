@@ -2437,7 +2437,15 @@ struct CockpitColorPickerWidget::Impl {
     QVector<const BrickLink::Color *> allColors;
     bool showAll = false;
     bool closeOnPick = false;
+    bool horizontalMode = false;
     ColorTintFamily activeFamily = ColorTintFamily::Blues;
+
+    QBoxLayout *rootLayout = nullptr;
+    QWidget *headerPanel = nullptr;
+    QWidget *verticalBody = nullptr;
+    QScrollArea *horizStripScroll = nullptr;
+    QWidget *horizStripContainer = nullptr;
+    QHBoxLayout *horizStripLayout = nullptr;
 
     QToolButton *knownAllBtn = nullptr;
     QToolButton *wheelModeBtn = nullptr;
@@ -2669,8 +2677,56 @@ struct CockpitColorPickerWidget::Impl {
         }
     }
 
+    void rebuildHorizontalStrip()
+    {
+        if (!horizStripLayout || !horizStripContainer)
+            return;
+        while (QLayoutItem *li = horizStripLayout->takeAt(0)) {
+            delete li->widget();
+            delete li;
+        }
+        const QString filter = shorthandEdit ? shorthandEdit->text().trimmed().toLower() : QString();
+        const BrickLink::Color *aliasCol = filter.isEmpty() ? nullptr : View::resolveColorShorthand(filter);
+        QVector<const BrickLink::Color *> src = (showAll || knownWithSets.isEmpty()) ? allColors : knownWithSets;
+        int added = 0;
+        auto addChip = [this, &added](const BrickLink::Color *col) {
+            if (!col || added >= 80)
+                return;
+            auto *btn = new QToolButton(horizStripContainer);
+            btn->setObjectName(u"CockpitHorizSwatch_"_qs + QString::number(col->id()));
+            btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            btn->setIcon(QIcon(QPixmap::fromImage(col->sampleImage(14, 14))));
+            btn->setIconSize(QSize(14, 14));
+            btn->setText(View::colorShortName(col));
+            btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+            btn->setCursor(Qt::PointingHandCursor);
+            const int sets = setCountFor(col);
+            btn->setToolTip(sets > 0 ? QObject::tr("%1 (%2 sets)").arg(col->name()).arg(sets) : col->name());
+            const bool isCur = (lot && lot->color() == col);
+            if (isCur) {
+                btn->setStyleSheet(
+                    u"QToolButton { background: #12263a; color: #ffffff; border: 1.5px solid #EEAC28; border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 700; }"_qs);
+            }
+            QObject::connect(btn, &QToolButton::clicked, q, [this, col]() { pickColor(col); });
+            horizStripLayout->addWidget(btn, 0);
+            ++added;
+        };
+        if (aliasCol)
+            addChip(aliasCol);
+        for (const auto *col : std::as_const(src)) {
+            if (!col || col == aliasCol)
+                continue;
+            if (!filter.isEmpty() && !col->name().toLower().contains(filter))
+                continue;
+            addChip(col);
+        }
+        horizStripLayout->addStretch(1);
+    }
+
     void rebuildList()
     {
+        if (horizontalMode)
+            rebuildHorizontalStrip();
         listWidget->clear();
         QString filter = searchEdit ? searchEdit->text().trimmed().toLower() : QString();
         if (const auto *alias = View::resolveColorShorthand(filter))
@@ -2764,14 +2820,20 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     for (const BrickLink::Color &col : BrickLink::core()->colors())
         d->allColors.append(&col);
 
-    auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(10, 8, 10, 8);
-    root->setSpacing(6);
+    d->rootLayout = new QBoxLayout(QBoxLayout::TopToBottom, this);
+    d->rootLayout->setContentsMargins(8, 6, 8, 6);
+    d->rootLayout->setSpacing(6);
 
-    // Row 1: Known/All + Wheel | Groups | List + optional Pin button
+    d->headerPanel = new QWidget(this);
+    d->headerPanel->setObjectName(u"CockpitColorHeaderPanel"_qs);
+    auto *hdrLay = new QVBoxLayout(d->headerPanel);
+    hdrLay->setContentsMargins(0, 0, 0, 0);
+    hdrLay->setSpacing(4);
+
+    // Row 1: Known/All + Wheel | Groups | List + ⚙
     auto *topBar = new QHBoxLayout();
     topBar->setContentsMargins(0, 0, 0, 0);
-    topBar->setSpacing(5);
+    topBar->setSpacing(4);
 
     d->knownAllBtn = new QToolButton(this);
     d->knownAllBtn->setObjectName(u"CockpitColorKnownAllBtn"_qs);
@@ -2871,8 +2933,19 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
         refreshSmartSections();
     });
     d->customizeBtn->setMenu(custMenu);
+    for (auto *tb : { d->knownAllBtn, d->wheelModeBtn, d->groupsModeBtn, d->listModeBtn, d->customizeBtn }) {
+        if (tb)
+            tb->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    }
     topBar->addWidget(d->customizeBtn);
-    root->addLayout(topBar);
+    hdrLay->addLayout(topBar);
+    d->rootLayout->addWidget(d->headerPanel, 0);
+
+    d->verticalBody = new QWidget(this);
+    d->verticalBody->setObjectName(u"CockpitColorVerticalBody"_qs);
+    auto *root = new QVBoxLayout(d->verticalBody);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(5);
 
     // Row 2: Recommended / Most common bar
     d->recHost = new QWidget(this);
@@ -2975,7 +3048,7 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     d->shorthandHint->setStyleSheet(u"QLabel { color: #79c0ff; font-size: 11px; font-weight: 700; }"_qs);
     shortRow->addWidget(d->shorthandEdit, 1);
     shortRow->addWidget(d->shorthandHint, 0);
-    root->addLayout(shortRow);
+    hdrLay->addLayout(shortRow);
 
     connect(d->shorthandEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
         const auto *alias = View::resolveColorShorthand(text);
@@ -3098,6 +3171,24 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     d->hoverReadout->setStyleSheet(
         u"QLabel { background: #161b22; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 3px 8px; font-size: 12px; }"_qs);
     root->addWidget(d->hoverReadout);
+    d->rootLayout->addWidget(d->verticalBody, 1);
+
+    // Horizontal single-row scrolling swatch strip (shown when docked Top/Bottom)
+    d->horizStripScroll = new QScrollArea(this);
+    d->horizStripScroll->setObjectName(u"CockpitColorHorizStrip"_qs);
+    d->horizStripScroll->setFrameShape(QFrame::NoFrame);
+    d->horizStripScroll->setWidgetResizable(true);
+    d->horizStripScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    d->horizStripScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    d->horizStripScroll->setStyleSheet(u"QScrollArea { background: transparent; }"_qs);
+    d->horizStripContainer = new QWidget(d->horizStripScroll);
+    d->horizStripContainer->setStyleSheet(u"background: transparent;"_qs);
+    d->horizStripLayout = new QHBoxLayout(d->horizStripContainer);
+    d->horizStripLayout->setContentsMargins(2, 2, 2, 2);
+    d->horizStripLayout->setSpacing(5);
+    d->horizStripScroll->setWidget(d->horizStripContainer);
+    d->horizStripScroll->setVisible(false);
+    d->rootLayout->addWidget(d->horizStripScroll, 1);
 
     const QString savedMode = Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, u"wheel"_qs).toString();
     Impl::Mode initMode = Impl::ModeWheel;
@@ -3114,6 +3205,39 @@ CockpitColorPickerWidget::~CockpitColorPickerWidget() = default;
 void CockpitColorPickerWidget::setCloseOnPick(bool closeOnPick)
 {
     d->closeOnPick = closeOnPick;
+}
+
+void CockpitColorPickerWidget::setHorizontalMode(bool horizontal)
+{
+    if (d->horizontalMode == horizontal)
+        return;
+    d->horizontalMode = horizontal;
+    if (d->rootLayout)
+        d->rootLayout->setDirection(horizontal ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    if (d->headerPanel) {
+        if (horizontal) {
+            d->headerPanel->setMinimumWidth(190);
+            d->headerPanel->setMaximumWidth(240);
+        } else {
+            d->headerPanel->setMinimumWidth(0);
+            d->headerPanel->setMaximumWidth(QWIDGETSIZE_MAX);
+        }
+    }
+    for (auto *tb : { d->wheelModeBtn, d->groupsModeBtn, d->listModeBtn }) {
+        if (tb)
+            tb->setVisible(!horizontal);
+    }
+    if (d->verticalBody)
+        d->verticalBody->setVisible(!horizontal);
+    if (d->horizStripScroll)
+        d->horizStripScroll->setVisible(horizontal);
+    if (horizontal)
+        d->rebuildHorizontalStrip();
+}
+
+bool CockpitColorPickerWidget::isHorizontalMode() const
+{
+    return d->horizontalMode;
 }
 
 void CockpitColorPickerWidget::handleTypeToFilter(const QString &text)
@@ -3368,14 +3492,15 @@ void View::pruneLotScanMeta()
     for (const BrickLink::Lot *lot : lots) {
         if (!lot || m_lotScanMeta.contains(lot))
             continue;
-        int match = -1;
-        for (int i = int(m_deletedRowScans.size()) - 1; i >= 0 && match < 0; --i) {
-            if (m_deletedRowScans.at(i).lot == lot)
-                match = i;
-        }
         const char typeId = lot->itemTypeId();
         const QByteArray itemId = lot->item() ? QByteArray(lot->item()->id()) : QByteArray();
         const uint colorId = lot->color() ? lot->color()->id() : 0;
+        int match = -1;
+        for (int i = int(m_deletedRowScans.size()) - 1; i >= 0 && match < 0; --i) {
+            const auto &d = m_deletedRowScans.at(i);
+            if (d.lot == lot && d.itemTypeId == typeId && d.itemId == itemId)
+                match = i;
+        }
         for (int i = int(m_deletedRowScans.size()) - 1; i >= 0 && match < 0; --i) {
             const auto &d = m_deletedRowScans.at(i);
             if ((d.itemTypeId == typeId) && (d.itemId == itemId) && (d.colorId == colorId) && (d.remarks == lot->remarks()))

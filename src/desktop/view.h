@@ -435,6 +435,8 @@ public:
     void focusColorSearch();
     bool applyPhotoMatchIndex(int index);
     void refreshSmartSections();
+    void setHorizontalMode(bool horizontal);
+    bool isHorizontalMode() const;
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
