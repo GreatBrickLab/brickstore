@@ -7303,7 +7303,7 @@ private slots:
             QVERIFY(!reply.contains(token.toUtf8()));
             QVERIFY(!QString::fromUtf8(reply).contains(u"token"_qs, Qt::CaseInsensitive));
         } else {
-            QWARN("UDP discovery port 45829 busy on this machine; checking reply builder only");
+            qWarning() << "UDP discovery port 45829 busy on this machine; checking reply builder only");
         }
         const QByteArray built = server.discoveryReply();
         const QJsonObject bo = QJsonDocument::fromJson(built).object();
