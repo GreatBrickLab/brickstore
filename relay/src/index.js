@@ -1,20 +1,53 @@
 // BrickStore Sorting Cockpit — Cloudflare Workers + Durable Objects WebSocket Hibernation Relay
-// Idle connections hibernate at $0 duration. Zero photos or tokens are ever stored on disk/R2/D1.
+// Hardened per security review (H1-H5, M1-M6):
+// - Two distinct secrets: desktopKey (private, never in QR) & pairToken (QR/phone only), stored as SHA-256 hashes
+// - Constant-time hash verification; 1 active phone per room; per-socket rate limits; idle & max-session timeouts
+// - Edge validation (route, roomId, key/token format, Origin, Content-Length) BEFORE touching any Durable Object
+// - Strict security headers + per-response CSP nonces on every response
 
 import { renderPhoneCameraHtml } from "./phone-ui.js";
 
-export const MAX_BINARY_BYTES = 4 * 1024 * 1024; // 4 MB max JPEG frame
-export const MAX_TEXT_BYTES = 64 * 1024;         // 64 KB max JSON command/status
+export const MAX_BINARY_BYTES = 4 * 1024 * 1024;       // 4 MB max JPEG frame
+export const MAX_TEXT_BYTES = 64 * 1024;               // 64 KB max JSON command/status
+export const MAX_TEXT_PER_SEC = 5;                     // H3: max 5 text cmds/sec per phone
+export const MAX_PHOTOS_PER_SEC = 2;                   // H3: max 2 binary photos/sec per phone
+export const IDLE_TIMEOUT_MS = 30 * 60 * 1000;         // M6: 30 min idle close
+export const MAX_SESSION_MS = 12 * 60 * 60 * 1000;     // M6: 12 hr max session lifetime
+
 const ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
-const TOKEN_RE = /^[A-Za-z0-9_-]{12,128}$/;
+const SECRET_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+function generateNonce() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function securityHeaders(cspNonce = null) {
+  const csp = cspNonce
+    ? `default-src 'none'; script-src 'nonce-${cspNonce}'; style-src 'nonce-${cspNonce}'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`
+    : "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+  return {
+    "content-security-policy": csp,
+    "strict-transport-security": "max-age=31536000; includeSubDomains",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "no-referrer",
+    "permissions-policy": "camera=(self), microphone=(), geolocation=()",
+    "x-robots-tag": "noindex, nofollow",
+    "cache-control": "no-store",
+  };
+}
 
 function jsonResponse(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store"
-    }
+      ...securityHeaders(null),
+    },
   });
 }
 
@@ -22,14 +55,74 @@ function validRoomId(id) {
   return typeof id === "string" && ID_RE.test(id);
 }
 
-function validToken(tok) {
-  return typeof tok === "string" && TOKEN_RE.test(tok);
+function validSecret(s) {
+  return typeof s === "string" && SECRET_RE.test(s);
+}
+
+export async function sha256Hex(value) {
+  const data = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  const bytes = new Uint8Array(digest);
+  let hex = "";
+  for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, "0");
+  return hex;
+}
+
+export function timingSafeEqualHex(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length || a.length === 0)
+    return false;
+  const enc = new TextEncoder();
+  const ba = enc.encode(a);
+  const bb = enc.encode(b);
+  if (typeof crypto !== "undefined" && crypto.subtle && typeof crypto.subtle.timingSafeEqual === "function") {
+    return crypto.subtle.timingSafeEqual(ba, bb);
+  }
+  let diff = 0;
+  for (let i = 0; i < ba.length; i++) diff |= ba[i] ^ bb[i];
+  return diff === 0;
+}
+
+function extractDesktopSecrets(request, url) {
+  const desktopKey = (request.headers.get("X-BrickStore-Desktop-Key") || url.searchParams.get("desktopKey") || "").trim();
+  const pairToken = (request.headers.get("X-BrickStore-Pair-Token") || url.searchParams.get("pairToken") || "").trim();
+  return { desktopKey, pairToken };
+}
+
+async function readStreamWithLimit(request, maxBytes) {
+  if (!request.body || typeof request.body.getReader !== "function") {
+    const buf = await request.arrayBuffer();
+    if (buf.byteLength > maxBytes) return { tooLarge: true, buffer: null };
+    return { tooLarge: false, buffer: buf };
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch {}
+        return { tooLarge: true, buffer: null };
+      }
+      chunks.push(value);
+    }
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return { tooLarge: false, buffer: out.buffer };
 }
 
 export class CameraRoom {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
+    this._rates = new WeakMap();
     if (typeof ctx.setWebSocketAutoResponse === "function" && typeof globalThis.WebSocketRequestResponsePair === "function") {
       ctx.setWebSocketAutoResponse(new globalThis.WebSocketRequestResponsePair("ping", "pong"));
     }
@@ -40,74 +133,171 @@ export class CameraRoom {
     return sockets.length ? sockets[sockets.length - 1] : null;
   }
 
-  roomToken() {
+  getAttachment(ws) {
+    return ws && typeof ws.deserializeAttachment === "function" ? ws.deserializeAttachment() : null;
+  }
+
+  setAttachment(ws, obj) {
+    if (ws && typeof ws.serializeAttachment === "function") ws.serializeAttachment(obj);
+  }
+
+  async scheduleAlarm(nowMs) {
+    if (this.ctx.storage && typeof this.ctx.storage.setAlarm === "function") {
+      try { await this.ctx.storage.setAlarm(nowMs + IDLE_TIMEOUT_MS); } catch {}
+    }
+  }
+
+  async checkTimeouts(nowMs = Date.now()) {
     const desk = this.activeDesktop();
-    if (!desk) return null;
-    const att = typeof desk.deserializeAttachment === "function" ? desk.deserializeAttachment() : null;
-    return att && typeof att.token === "string" ? att.token : null;
+    if (desk) {
+      const att = this.getAttachment(desk);
+      if (att) {
+        const age = nowMs - (att.createdAt || nowMs);
+        const idle = nowMs - (att.lastActivityAt || att.createdAt || nowMs);
+        if (age >= MAX_SESSION_MS || idle >= IDLE_TIMEOUT_MS) {
+          const reason = age >= MAX_SESSION_MS ? "session_expired" : "idle_timeout";
+          for (const phone of this.ctx.getWebSockets("phone") || []) {
+            try { phone.close(1001, reason); } catch {}
+          }
+          try { desk.close(1001, reason); } catch {}
+          return true;
+        }
+      }
+    }
+    for (const phone of this.ctx.getWebSockets("phone") || []) {
+      const att = this.getAttachment(phone);
+      if (att && (nowMs - (att.lastActivityAt || att.createdAt || nowMs)) >= IDLE_TIMEOUT_MS) {
+        try { phone.close(1001, "idle_timeout"); } catch {}
+      }
+    }
+    return false;
+  }
+
+  async alarm() {
+    const nowMs = Date.now();
+    await this.checkTimeouts(nowMs);
+    if (this.activeDesktop()) {
+      await this.scheduleAlarm(nowMs);
+    }
+  }
+
+  checkRateLimit(ws, isBinary, nowMs) {
+    let rec = this._rates.get(ws);
+    if (!rec) {
+      rec = { textTs: [], binTs: [], violations: 0 };
+      this._rates.set(ws, rec);
+    }
+    const cutoff = nowMs - 1000;
+    const arr = isBinary ? rec.binTs : rec.textTs;
+    while (arr.length && arr[0] <= cutoff) arr.shift();
+    const limit = isBinary ? MAX_PHOTOS_PER_SEC : MAX_TEXT_PER_SEC;
+    if (arr.length >= limit) {
+      rec.violations += 1;
+      return { allowed: false, shouldClose: rec.violations >= 3 };
+    }
+    arr.push(nowMs);
+    return { allowed: true, shouldClose: false };
   }
 
   async fetch(request) {
     const url = new URL(request.url);
     const parts = url.pathname.split("/").filter(Boolean);
+    const nowMs = Date.now();
 
-    // POST /api/v1/snap/:roomId (future-proof native app single snap relay)
+    // POST /api/v1/snap/:roomId (header X-BrickStore-Token only, M5 streaming cap)
     if (request.method === "POST" && parts[0] === "api" && parts[1] === "v1" && parts[2] === "snap") {
-      const token = (request.headers.get("X-BrickStore-Token") || url.searchParams.get("token") || "").trim();
-      if (!validToken(token))
+      if (url.searchParams.has("token") || url.searchParams.has("k"))
+        return jsonResponse({ ok: false, error: "token query parameter not allowed; use X-BrickStore-Token header" }, 400);
+      const token = (request.headers.get("X-BrickStore-Token") || "").trim();
+      if (!validSecret(token))
         return jsonResponse({ ok: false, error: "invalid or missing token" }, 401);
       const desk = this.activeDesktop();
-      const expected = this.roomToken();
-      if (!desk || !expected)
+      const deskAtt = this.getAttachment(desk);
+      if (!desk || !deskAtt || !deskAtt.pairTokenHash)
         return jsonResponse({ ok: false, error: "desktop not connected" }, 404);
-      if (token !== expected)
+      const tokenHash = await sha256Hex(token);
+      if (!timingSafeEqualHex(tokenHash, deskAtt.pairTokenHash))
         return jsonResponse({ ok: false, error: "invalid token" }, 403);
-      const buf = await request.arrayBuffer();
-      if (buf.byteLength === 0)
-        return jsonResponse({ ok: false, error: "empty body" }, 400);
-      if (buf.byteLength > MAX_BINARY_BYTES)
+
+      const { tooLarge, buffer } = await readStreamWithLimit(request, MAX_BINARY_BYTES);
+      if (tooLarge)
         return jsonResponse({ ok: false, error: "payload too large" }, 413);
-      desk.send(buf);
+      if (!buffer || buffer.byteLength === 0)
+        return jsonResponse({ ok: false, error: "empty body" }, 400);
+
+      deskAtt.lastActivityAt = nowMs;
+      this.setAttachment(desk, deskAtt);
+      desk.send(buffer);
       return jsonResponse({ ok: true, queued: true }, 200);
     }
 
     // WebSocket upgrade routes: /ws/desktop/:roomId or /ws/phone/:roomId
     if (parts[0] === "ws" && (parts[1] === "desktop" || parts[1] === "phone")) {
       const role = parts[1];
-      const token = (url.searchParams.get("token") || request.headers.get("X-BrickStore-Token") || "").trim();
-      if (!validToken(token))
-        return jsonResponse({ ok: false, error: "invalid or missing token" }, 401);
-
       const upgrade = (request.headers.get("Upgrade") || "").toLowerCase();
       if (upgrade !== "websocket")
         return jsonResponse({ ok: false, error: "expected websocket upgrade" }, 426);
 
+      let attachment;
       if (role === "desktop") {
+        const { desktopKey, pairToken } = extractDesktopSecrets(request, url);
+        if (!validSecret(desktopKey) || !validSecret(pairToken))
+          return jsonResponse({ ok: false, error: "invalid or missing desktopKey/pairToken" }, 401);
+        if (desktopKey === pairToken)
+          return jsonResponse({ ok: false, error: "desktopKey and pairToken must be distinct" }, 400);
+
+        const desktopKeyHash = await sha256Hex(desktopKey);
+        const pairTokenHash = await sha256Hex(pairToken);
+
         const existing = this.ctx.getWebSockets("desktop") || [];
-        const currentToken = this.roomToken();
-        if (existing.length > 0 && currentToken && currentToken !== token) {
-          return jsonResponse({ ok: false, error: "room token mismatch" }, 403);
+        if (existing.length > 0) {
+          const curAtt = this.getAttachment(existing[existing.length - 1]);
+          if (!curAtt || !timingSafeEqualHex(desktopKeyHash, curAtt.desktopKeyHash)) {
+            return jsonResponse({ ok: false, error: "room key mismatch" }, 403);
+          }
+          for (const stale of existing) {
+            try { stale.close(4000, "replaced"); } catch {}
+          }
         }
-        // Replace stale desktop on reconnect with matching token
-        for (const stale of existing) {
-          try { stale.close(4000, "replaced"); } catch {}
-        }
+        attachment = {
+          role: "desktop",
+          desktopKeyHash,
+          pairTokenHash,
+          createdAt: nowMs,
+          lastActivityAt: nowMs,
+        };
       } else {
+        const token = (url.searchParams.get("token") || request.headers.get("X-BrickStore-Token") || "").trim();
+        if (!validSecret(token))
+          return jsonResponse({ ok: false, error: "invalid or missing token" }, 401);
+
         const desk = this.activeDesktop();
-        const expected = this.roomToken();
-        if (!desk || !expected)
+        const deskAtt = this.getAttachment(desk);
+        if (!desk || !deskAtt || !deskAtt.pairTokenHash)
           return jsonResponse({ ok: false, error: "desktop not connected" }, 404);
-        if (token !== expected)
+
+        const tokenHash = await sha256Hex(token);
+        if (!timingSafeEqualHex(tokenHash, deskAtt.pairTokenHash))
           return jsonResponse({ ok: false, error: "invalid token" }, 403);
+
+        // H3: Cap at 1 active phone per room
+        const existingPhones = this.ctx.getWebSockets("phone") || [];
+        if (existingPhones.length >= 1)
+          return jsonResponse({ ok: false, error: "room already has an active phone" }, 409);
+
+        attachment = {
+          role: "phone",
+          createdAt: nowMs,
+          lastActivityAt: nowMs,
+        };
       }
 
       const pair = new globalThis.WebSocketPair();
       const client = pair[0];
       const server = pair[1];
       this.ctx.acceptWebSocket(server, [role]);
-      if (typeof server.serializeAttachment === "function") {
-        server.serializeAttachment({ role, token });
-      }
+      this.setAttachment(server, attachment);
+      await this.scheduleAlarm(nowMs);
 
       if (role === "phone") {
         const desk = this.activeDesktop();
@@ -123,8 +313,16 @@ export class CameraRoom {
   }
 
   async webSocketMessage(ws, message) {
-    const att = typeof ws.deserializeAttachment === "function" ? ws.deserializeAttachment() : null;
+    const nowMs = Date.now();
+    if (await this.checkTimeouts(nowMs))
+      return;
+
+    const att = this.getAttachment(ws);
     const role = att && att.role ? att.role : "phone";
+    if (att) {
+      att.lastActivityAt = nowMs;
+      this.setAttachment(ws, att);
+    }
 
     if (typeof message === "string") {
       if (message === "ping") {
@@ -138,8 +336,16 @@ export class CameraRoom {
         return;
       }
       if (role === "phone") {
+        const rl = this.checkRateLimit(ws, false, nowMs);
+        if (!rl.allowed) {
+          try { ws.send(JSON.stringify({ ok: false, error: "rate limit exceeded" })); } catch {}
+          if (rl.shouldClose) { try { ws.close(1008, "rate_limit"); } catch {} }
+          return;
+        }
         const desk = this.activeDesktop();
         if (desk) {
+          const dAtt = this.getAttachment(desk);
+          if (dAtt) { dAtt.lastActivityAt = nowMs; this.setAttachment(desk, dAtt); }
           try { desk.send(message); } catch {}
         }
       } else {
@@ -158,18 +364,25 @@ export class CameraRoom {
       return;
     }
     if (role === "phone") {
+      const rl = this.checkRateLimit(ws, true, nowMs);
+      if (!rl.allowed) {
+        try { ws.send(JSON.stringify({ ok: false, error: "photo rate limit exceeded" })); } catch {}
+        if (rl.shouldClose) { try { ws.close(1008, "rate_limit"); } catch {} }
+        return;
+      }
       const desk = this.activeDesktop();
       if (desk) {
+        const dAtt = this.getAttachment(desk);
+        if (dAtt) { dAtt.lastActivityAt = nowMs; this.setAttachment(desk, dAtt); }
         try { desk.send(message); } catch {}
       }
     }
   }
 
   async webSocketClose(ws) {
-    const att = typeof ws.deserializeAttachment === "function" ? ws.deserializeAttachment() : null;
+    const att = this.getAttachment(ws);
     const role = att && att.role ? att.role : "phone";
     if (role === "desktop") {
-      // Only close phones if no other active desktop replaced this one
       const remaining = (this.ctx.getWebSockets("desktop") || []).filter(s => s !== ws);
       if (remaining.length === 0) {
         for (const phone of this.ctx.getWebSockets("phone") || []) {
@@ -202,33 +415,75 @@ export default {
       const roomId = parts[1];
       if (!validRoomId(roomId))
         return jsonResponse({ ok: false, error: "invalid room id" }, 400);
-      return new Response(renderPhoneCameraHtml(roomId), {
+      const nonce = generateNonce();
+      return new Response(renderPhoneCameraHtml(roomId, nonce), {
         status: 200,
         headers: {
           "content-type": "text/html; charset=utf-8",
-          "cache-control": "no-store"
-        }
+          ...securityHeaders(nonce),
+        },
       });
     }
 
-    if (parts.length === 3 && parts[0] === "ws" && (parts[1] === "desktop" || parts[1] === "phone")) {
+    // H4 + M3: Validate route, roomId, Upgrade, secrets, and Origin at the edge BEFORE touching DO
+    if (request.method === "GET" && parts.length === 3 && parts[0] === "ws" && (parts[1] === "desktop" || parts[1] === "phone")) {
+      const role = parts[1];
       const roomId = parts[2];
       if (!validRoomId(roomId))
         return jsonResponse({ ok: false, error: "invalid room id" }, 400);
+
+      const upgrade = (request.headers.get("Upgrade") || "").toLowerCase();
+      if (upgrade !== "websocket")
+        return jsonResponse({ ok: false, error: "expected websocket upgrade" }, 426);
+
+      const origin = request.headers.get("Origin");
+      if (role === "desktop") {
+        // Desktop (Qt) sends no Origin; reject cross-site browser Origins
+        if (origin !== null && origin !== "")
+          return jsonResponse({ ok: false, error: "browser origin not allowed on desktop route" }, 403);
+        const { desktopKey, pairToken } = extractDesktopSecrets(request, url);
+        if (!validSecret(desktopKey) || !validSecret(pairToken))
+          return jsonResponse({ ok: false, error: "invalid or missing desktopKey/pairToken" }, 401);
+        if (desktopKey === pairToken)
+          return jsonResponse({ ok: false, error: "desktopKey and pairToken must be distinct" }, 400);
+      } else {
+        // M3: Phone connections must carry exact same-origin header
+        if (!origin || origin !== url.origin)
+          return jsonResponse({ ok: false, error: "invalid or missing origin" }, 403);
+        const token = (url.searchParams.get("token") || request.headers.get("X-BrickStore-Token") || "").trim();
+        if (!validSecret(token))
+          return jsonResponse({ ok: false, error: "invalid or missing token" }, 401);
+      }
+
       const id = env.CAMERA_ROOMS.idFromName(roomId);
       const stub = env.CAMERA_ROOMS.get(id);
       return stub.fetch(request);
     }
 
+    // H4 + M5: Validate roomId, header-only token, and Content-Length BEFORE touching DO
     if (request.method === "POST" && parts.length === 4 && parts[0] === "api" && parts[1] === "v1" && parts[2] === "snap") {
       const roomId = parts[3];
       if (!validRoomId(roomId))
         return jsonResponse({ ok: false, error: "invalid room id" }, 400);
+      if (url.searchParams.has("token") || url.searchParams.has("k"))
+        return jsonResponse({ ok: false, error: "token query parameter not allowed; use X-BrickStore-Token header" }, 400);
+      const token = (request.headers.get("X-BrickStore-Token") || "").trim();
+      if (!validSecret(token))
+        return jsonResponse({ ok: false, error: "invalid or missing token" }, 401);
+      const clHeader = request.headers.get("Content-Length");
+      if (clHeader === null || !/^\d+$/.test(clHeader.trim()))
+        return jsonResponse({ ok: false, error: "Content-Length header required" }, 411);
+      const cl = Number(clHeader.trim());
+      if (cl <= 0)
+        return jsonResponse({ ok: false, error: "empty body" }, 400);
+      if (cl > MAX_BINARY_BYTES)
+        return jsonResponse({ ok: false, error: "payload too large" }, 413);
+
       const id = env.CAMERA_ROOMS.idFromName(roomId);
       const stub = env.CAMERA_ROOMS.get(id);
       return stub.fetch(request);
     }
 
     return jsonResponse({ ok: false, error: "not found" }, 404);
-  }
+  },
 };

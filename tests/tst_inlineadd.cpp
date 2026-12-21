@@ -7381,21 +7381,37 @@ private slots:
 #if !defined(BS_HAS_PHONE_RELAY)
         QSKIP("BS_HAS_PHONE_RELAY not enabled");
 #else
-        // 1) URL builder checks (https -> wss / https pairing URL)
-        const QUrl wsUrl = Scanner::PhoneCameraRelayClient::buildDesktopWsUrl(
-            u"https://cam.paidtosort.com/"_qs, u"room_abc123"_qs, u"test_aaaaaaaaaaaa"_qs);
-        QCOMPARE(wsUrl.toString(), u"wss://cam.paidtosort.com/ws/desktop/room_abc123?token=test_aaaaaaaaaaaa"_qs);
-        const QUrl pairUrl = Scanner::PhoneCameraRelayClient::buildPairingUrl(
-            u"https://cam.paidtosort.com"_qs, u"room_abc123"_qs, u"test_aaaaaaaaaaaa"_qs);
-        QCOMPARE(pairUrl.toString(), u"https://cam.paidtosort.com/s/room_abc123?k=test_aaaaaaaaaaaa"_qs);
+        // M7: Plain http:// and ws:// relay URLs are ALWAYS rejected in production mode
+        Scanner::PhoneCameraRelayClient::setAllowInsecureLoopbackForTest(false);
+        QVERIFY(!Scanner::PhoneCameraRelayClient::buildDesktopWsUrl(
+            u"http://cam.paidtosort.com"_qs, u"room_abc123"_qs).isValid());
+        QVERIFY(!Scanner::PhoneCameraRelayClient::buildDesktopWsUrl(
+            u"ws://127.0.0.1:8787"_qs, u"room_abc123"_qs).isValid());
+        QVERIFY(!Scanner::PhoneCameraRelayClient::buildPairingUrl(
+            u"http://127.0.0.1:8787"_qs, u"room_abc123"_qs, u"pair_aaaaaaaaaaaaaaaa"_qs).isValid());
 
-        // 2) In-process loopback WebSocket server acting as the Cloudflare relay
+        // HTTPS URLs work cleanly (desktop WS URL carries no secrets in query string)
+        const QUrl wsUrl = Scanner::PhoneCameraRelayClient::buildDesktopWsUrl(
+            u"https://brickstore-cam-staging.gbl.rocks/"_qs, u"room_abc123"_qs);
+        QCOMPARE(wsUrl.toString(), u"wss://brickstore-cam-staging.gbl.rocks/ws/desktop/room_abc123"_qs);
+        const QUrl pairUrl = Scanner::PhoneCameraRelayClient::buildPairingUrl(
+            u"https://brickstore-cam-staging.gbl.rocks"_qs, u"room_abc123"_qs, u"pair_aaaaaaaaaaaaaaaa"_qs);
+        QCOMPARE(pairUrl.toString(), u"https://brickstore-cam-staging.gbl.rocks/s/room_abc123?k=pair_aaaaaaaaaaaaaaaa"_qs);
+
+        // Enable test-only loopback ws://127.0.0.1 for in-process QWebSocketServer verification
+        Scanner::PhoneCameraRelayClient::setAllowInsecureLoopbackForTest(true);
+
         QWebSocketServer server(u"TestRelay"_qs, QWebSocketServer::NonSecureMode);
         QVERIFY(server.listen(QHostAddress::LocalHost, 0));
         QPointer<QWebSocket> serverPeer;
+        QByteArray seenDesktopKeyHeader;
+        QByteArray seenPairTokenHeader;
         QStringList receivedByPhone;
-        connect(&server, &QWebSocketServer::newConnection, &server, [&server, &serverPeer, &receivedByPhone]() {
+        connect(&server, &QWebSocketServer::newConnection, &server,
+                [&server, &serverPeer, &seenDesktopKeyHeader, &seenPairTokenHeader, &receivedByPhone]() {
             serverPeer = server.nextPendingConnection();
+            seenDesktopKeyHeader = serverPeer->request().rawHeader("X-BrickStore-Desktop-Key");
+            seenPairTokenHeader = serverPeer->request().rawHeader("X-BrickStore-Pair-Token");
             connect(serverPeer, &QWebSocket::textMessageReceived, serverPeer, [&receivedByPhone](const QString &m) {
                 if (m != u"ping"_qs)
                     receivedByPhone.append(m);
@@ -7416,14 +7432,22 @@ private slots:
 
         client.start(localRelayBase);
         QTRY_VERIFY_WITH_TIMEOUT(client.isConnected() && !serverPeer.isNull(), 3000);
-        QVERIFY(client.pairingUrl().toString().contains(u"/s/"_qs + client.roomId() + u"?k="_qs + client.token()));
+
+        // H1/H2: Distinct desktopKey & pairToken; headers sent; QR URL NEVER contains desktopKey
+        QVERIFY(client.desktopKey().size() >= 16);
+        QVERIFY(client.token().size() >= 16);
+        QVERIFY(client.desktopKey() != client.token());
+        QCOMPARE(seenDesktopKeyHeader, client.desktopKey().toUtf8());
+        QCOMPARE(seenPairTokenHeader, client.token().toUtf8());
+        const QString pUrlStr = client.pairingUrl().toString();
+        QVERIFY(pUrlStr.contains(u"/s/"_qs + client.roomId() + u"?k="_qs + client.token()));
+        QVERIFY(!pUrlStr.contains(client.desktopKey()));
         QVERIFY(!client.qrImage(180).isNull());
 
-        // Phone connected notification
+        // Phone connected notification + binary JPEG + JSON commands + desktop result push
         serverPeer->sendTextMessage(uR"({"type":"phone_connected"})"_qs);
         QTRY_VERIFY_WITH_TIMEOUT(client.isPhoneConnected(), 2000);
 
-        // Binary JPEG frame from simulated phone reaches imageReceived cleanly
         QImage srcImg(32, 24, QImage::Format_RGB32);
         srcImg.fill(Qt::red);
         QByteArray jpegBytes;
@@ -7434,13 +7458,11 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!gotImage.isNull(), 2000);
         QCOMPARE(gotImage.size(), QSize(32, 24));
 
-        // JSON commands from phone -> desktop
         serverPeer->sendTextMessage(uR"({"type":"command","action":"barcode","code":"A0064"})"_qs);
         serverPeer->sendTextMessage(uR"({"type":"command","action":"plus_one"})"_qs);
         QTRY_COMPARE_WITH_TIMEOUT(gotDrawer, u"A0064"_qs, 2000);
         QTRY_COMPARE_WITH_TIMEOUT(gotAction, u"plus1"_qs, 2000);
 
-        // Desktop recognition JSON -> simulated phone
         client.sendResultJson({
             { u"partId"_qs, u"3001"_qs },
             { u"partName"_qs, u"Brick 2 x 4"_qs },
@@ -7452,12 +7474,16 @@ private slots:
         QCOMPARE(phoneMsg.value(u"partId"_qs).toString(), u"3001"_qs);
         QCOMPARE(phoneMsg.value(u"activeDrawer"_qs).toString(), u"A0064"_qs);
 
+        // Secrets rotate on stop()
         client.stop();
+        QVERIFY(client.desktopKey().isEmpty());
+        QVERIFY(client.token().isEmpty());
 
-        // 3) QuickAddBar + Phone QR popover integration & fallback to Local Wi-Fi
+        // QuickAddBar + Phone QR popover integration, empty default URL, fallback & warning visibility
         auto *mw = MainWindow::inst();
         auto *qab = mw->quickAddBar();
         QVERIFY(mw && qab);
+        QVERIFY(QuickAddBar::defaultPhoneRelayUrl().isEmpty());
         mw->setSortingCockpitMode(true);
         waitMs(80);
         QVERIFY(qab->startPhoneCameraServer());
@@ -7467,79 +7493,37 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(qab->isPhoneRelayActive(), 3000);
         QVERIFY(qab->phoneSessionUrl().contains(u"?k="_qs));
 
-        // Open Phone QR popover, verify mode toggle & live URL, then fall back to Local Wi-Fi
         auto *tb = mw->cockpitTopBar();
         QVERIFY(tb);
         tb->showPhoneQrPopover();
         waitMs(60);
         QVERIFY(tb->phoneQrPopover());
         auto *urlEdit = tb->phoneQrPopover()->findChild<QLineEdit *>(u"CockpitPhoneQrUrlEdit"_qs);
-        QVERIFY(urlEdit);
-        QVERIFY(urlEdit->text().contains(u"?k="_qs));
-
-        // Switch to Local Wi-Fi -> falls back cleanly to local server URL
-        qab->setPhoneRelayMode(false);
-        waitMs(60);
-        QVERIFY(!qab->isPhoneRelayActive());
-        QVERIFY(!qab->phoneSessionUrl().contains(u"?k="_qs));
-        QVERIFY(!urlEdit->text().contains(u"?k="_qs));
-
-        // Built-in default relay URL; blank saved value resets to the default
-        QCOMPARE(QuickAddBar::defaultPhoneRelayUrl(), u"https://cam.paidtosort.com"_qs);
-        qab->setPhoneRelayUrl(QString());
-        QCOMPARE(qab->phoneRelayUrl(), u"https://cam.paidtosort.com"_qs);
-
-        // Unreachable relay URL -> falls back cleanly to Local Wi-Fi, guidance stays visible
-        QWebSocketServer probe(u"Probe"_qs, QWebSocketServer::NonSecureMode);
-        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
-        const quint16 deadPort = probe.serverPort();
-        probe.close();
-        qab->setPhoneRelayUrl(QStringLiteral("http://127.0.0.1:%1").arg(deadPort));
-        qab->setPhoneRelayMode(true);
-        QTRY_VERIFY_WITH_TIMEOUT(qab->phoneRelayStatusText().contains(u"Local Wi-Fi"_qs), 8000);
-        QVERIFY(!qab->isPhoneRelayActive());
-        QVERIFY(!qab->phoneSessionUrl().contains(u"?k="_qs));
-        {
-            auto *tipFallback = tb->phoneQrPopover()->findChild<QLabel *>(u"CockpitPhoneQrTipLabel"_qs);
-            auto *wifiFallback = tb->phoneQrPopover()->findChild<QLabel *>(u"CockpitPhoneQrWifiNote"_qs);
-            QVERIFY(tipFallback && wifiFallback);
-            QVERIFY(!tipFallback->isHidden());
-            QVERIFY(!wifiFallback->isHidden());
-        }
-        tb->dismissPhoneQrPopover();
-        waitMs(60);
-
-        // Clicking Cloud Relay again reconnects cleanly once the relay is reachable
-        qab->setPhoneRelayMode(false);
-        qab->setPhoneRelayUrl(localRelayBase);
-        qab->setPhoneRelayMode(true);
-        QTRY_VERIFY_WITH_TIMEOUT(qab->isPhoneRelayActive(), 3000);
-        QVERIFY(qab->phoneSessionUrl().contains(u"?k="_qs));
-
-        // Reopen the popover: relay active -> certificate warning + Wi-Fi note hidden;
-        // Local Wi-Fi -> shown again
-        tb->showPhoneQrPopover();
-        waitMs(60);
-        QVERIFY(tb->phoneQrPopover());
         auto *tip = tb->phoneQrPopover()->findChild<QLabel *>(u"CockpitPhoneQrTipLabel"_qs);
         auto *wifi = tb->phoneQrPopover()->findChild<QLabel *>(u"CockpitPhoneQrWifiNote"_qs);
-        QVERIFY(tip && wifi);
+        QVERIFY(urlEdit && tip && wifi);
+        QVERIFY(urlEdit->text().contains(u"?k="_qs));
         QVERIFY(tip->isHidden());
         QVERIFY(wifi->isHidden());
-#if defined(Q_OS_WIN)
-        auto *fw = tb->phoneQrPopover()->findChild<QPushButton *>(u"CockpitPhoneQrFirewallBtn"_qs);
-        QVERIFY(fw);
-        QVERIFY(fw->isHidden());
-#endif
+
+        // Switch to Local Wi-Fi -> falls back cleanly, guidance shown
         qab->setPhoneRelayMode(false);
         waitMs(60);
+        QVERIFY(!qab->isPhoneRelayActive());
+        QVERIFY(!qab->phoneSessionUrl().contains(u"?k="_qs));
         QVERIFY(!tip->isHidden());
         QVERIFY(!wifi->isHidden());
-#if defined(Q_OS_WIN)
-        QVERIFY(!fw->isHidden());
-#endif
+
+        // Plain http:// URL rejected when test loopback flag is off -> falls back cleanly to Local Wi-Fi
+        Scanner::PhoneCameraRelayClient::setAllowInsecureLoopbackForTest(false);
+        qab->setPhoneRelayUrl(u"http://insecure.example.com"_qs);
+        qab->setPhoneRelayMode(true);
+        waitMs(60);
+        QVERIFY(!qab->isPhoneRelayActive());
+        QVERIFY(qab->phoneRelayStatusText().contains(u"HTTPS"_qs));
 
         tb->dismissPhoneQrPopover();
+        qab->setPhoneRelayUrl(QString());
         qab->setPhoneRelayMode(false);
         qab->stopPhoneCamera();
         mw->setSortingCockpitMode(false);

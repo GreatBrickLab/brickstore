@@ -104,7 +104,7 @@ public:
     QImage phoneSessionQrImage(int size = 180) const;
     bool isPhoneRelayMode() const;
     void setPhoneRelayMode(bool relay);
-    static QString defaultPhoneRelayUrl() { return u"https://cam.paidtosort.com"_qs; }
+    static QString defaultPhoneRelayUrl() { return QString(); }
     QString phoneRelayUrl() const;
     void setPhoneRelayUrl(const QString &url);
     bool isPhoneRelayActive() const;

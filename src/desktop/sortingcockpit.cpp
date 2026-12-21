@@ -1327,7 +1327,7 @@ void CockpitTopBar::showPhoneQrPopover()
     relayUrlRow->setSpacing(4);
     auto *relayUrlEdit = new QLineEdit(pop);
     relayUrlEdit->setObjectName(u"CockpitPhoneQrRelayUrlEdit"_qs);
-    relayUrlEdit->setPlaceholderText(u"https://cam.paidtosort.com"_qs);
+    relayUrlEdit->setPlaceholderText(u"https://brickstore-cam-staging.gbl.rocks"_qs);
 #if defined(BS_HAS_PHONE_CAMERA)
     if (m_quickAddBar)
         relayUrlEdit->setText(m_quickAddBar->phoneRelayUrl());

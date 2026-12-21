@@ -1,15 +1,17 @@
 // Mobile Phone Camera Web UI served over HTTPS by the Cloudflare Worker relay.
-// Matches BrickStore Sorting Cockpit's Phone Camera workflow with zero local firewall setup.
+// Strict CSP with per-response cryptographic nonces (no inline style attributes).
 
-export function renderPhoneCameraHtml(roomId) {
+export function renderPhoneCameraHtml(roomId, nonce) {
   const safeRoom = String(roomId).replace(/[^A-Za-z0-9_-]/g, "");
+  const safeNonce = String(nonce).replace(/[^A-Za-z0-9+/_=-]/g, "");
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <meta name="referrer" content="no-referrer" />
   <title>BrickStore Phone Camera</title>
-  <style>
+  <style nonce="${safeNonce}">
     :root { --bg:#0d1117; --card:#161b22; --navy:#033D4F; --gold:#EEAC28; --ok:#22c55e; --err:#f87171; --txt:#e6edf3; --muted:#8b949e; }
     * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
     html,body { margin:0; height:100%; background:var(--bg); color:var(--txt); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
@@ -24,11 +26,12 @@ export function renderPhoneCameraHtml(roomId) {
     .flash { position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none; transition:opacity .12s; }
     .flash.on { opacity:.55; }
     .toast { position:absolute; left:12px; right:12px; bottom:12px; background:rgba(13,17,23,.88); border:1px solid #30363d; border-radius:10px; padding:8px 12px; font-size:13px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+    .conf { color:var(--gold); font-weight:700; }
+    .hidden { display:none; }
     .controls { background:var(--card); border-top:1px solid #30363d; padding:10px 12px 14px; display:flex; flex-direction:column; gap:8px; }
     .row { display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; }
     button { background:#21262d; color:var(--txt); border:1px solid #30363d; border-radius:8px; padding:8px 10px; font-size:13px; font-weight:700; cursor:pointer; }
     button.active { background:var(--navy); border-color:var(--gold); color:#fff; }
-    button.gold { background:var(--gold); color:#111827; border-color:var(--gold); }
     .shutter-wrap { display:flex; align-items:center; justify-content:center; gap:14px; }
     #shutterBtn { width:70px; height:70px; border-radius:50%; background:var(--gold); color:#111827; border:4px solid #fff; font-size:14px; font-weight:800; }
     #shutterBtn:active { transform:scale(.94); }
@@ -41,13 +44,14 @@ export function renderPhoneCameraHtml(roomId) {
       <span id="statusPill" class="pill">Connecting…</span>
       <span id="drawerLbl" class="drawer">Drawer: —</span>
       <span id="queueLbl" class="pill">Queue: 0</span>
+      <button id="retryBtn" class="hidden">Retry</button>
     </div>
     <div class="stage" id="stage">
       <video id="video" autoplay playsinline muted></video>
       <div id="flash" class="flash"></div>
       <div class="toast" id="resultToast">
         <span id="resultText">Tap Snap or press Volume/Bluetooth shutter</span>
-        <span id="confText" style="color:var(--gold);font-weight:700;"></span>
+        <span id="confText" class="conf"></span>
       </div>
     </div>
     <div class="controls">
@@ -67,14 +71,20 @@ export function renderPhoneCameraHtml(roomId) {
       </div>
     </div>
   </div>
-  <canvas id="canvas" style="display:none;"></canvas>
-  <script>
+  <canvas id="canvas" class="hidden"></canvas>
+  <script nonce="${safeNonce}">
     const ROOM_ID = ${JSON.stringify(safeRoom)};
     const params = new URLSearchParams(location.search);
     const TOKEN = params.get("k") || params.get("token") || (location.hash ? location.hash.slice(1) : "");
+    // M1: Strip token from URL and browser history immediately on load
+    if (location.search || location.hash) {
+      try { history.replaceState(null, "", location.pathname); } catch {}
+    }
+
     const statusPill = document.getElementById("statusPill");
     const drawerLbl = document.getElementById("drawerLbl");
     const queueLbl = document.getElementById("queueLbl");
+    const retryBtn = document.getElementById("retryBtn");
     const resultText = document.getElementById("resultText");
     const confText = document.getElementById("confText");
     const video = document.getElementById("video");
@@ -86,6 +96,9 @@ export function renderPhoneCameraHtml(roomId) {
 
     let ws = null, track = null, torchOn = false, barcodeOn = false, pendingFrames = [];
     let pinchStartDist = 0, pinchStartZoom = 1, lastBarcode = "", lastBarcodeAt = 0;
+    let reconnectAttempts = 0, reconnectTimer = null, everOpened = false;
+    const MAX_RECONNECT_ATTEMPTS = 5;
+    const TERMINAL_CLOSE_CODES = new Set([1001, 1008, 4001, 4003, 4004, 4009]);
 
     function setStatus(txt, cls) {
       statusPill.textContent = txt;
@@ -128,21 +141,51 @@ export function renderPhoneCameraHtml(roomId) {
         });
         video.srcObject = stream;
         track = stream.getVideoTracks()[0] || null;
-      } catch (e) {
+      } catch {
         setStatus("Camera blocked", "err");
         resultText.textContent = "Allow camera access in your browser settings.";
       }
     }
 
+    function stopReconnect(message) {
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      setStatus(message, "err");
+      retryBtn.classList.remove("hidden");
+    }
+
     function connectWs() {
-      if (!TOKEN) { setStatus("Missing token", "err"); return; }
+      if (!TOKEN) { stopReconnect("Missing pairing token"); return; }
+      retryBtn.classList.add("hidden");
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       ws = new WebSocket(proto + "//" + location.host + "/ws/phone/" + encodeURIComponent(ROOM_ID) + "?token=" + encodeURIComponent(TOKEN));
       ws.binaryType = "arraybuffer";
-      ws.onopen = () => { setStatus("Connected (Relay)", "ok"); flushQueue(); };
+      ws.onopen = () => {
+        everOpened = true;
+        reconnectAttempts = 0;
+        setStatus("Connected (Relay)", "ok");
+        flushQueue();
+      };
       ws.onclose = (ev) => {
-        setStatus(ev.reason === "desktop_disconnected" ? "Desktop closed" : "Reconnecting…", "err");
-        setTimeout(connectWs, 2000);
+        // M2: Stop retrying on desktop-closed, auth/policy failures, or max attempts
+        if (ev.reason === "desktop_disconnected" || ev.reason === "session_expired" || ev.reason === "idle_timeout") {
+          stopReconnect("Desktop session ended");
+          resultText.textContent = "Scan a new QR code in BrickStore to reconnect.";
+          return;
+        }
+        if (TERMINAL_CLOSE_CODES.has(ev.code) || (!everOpened && reconnectAttempts >= 1)) {
+          stopReconnect("Session rejected or expired");
+          resultText.textContent = "Scan a fresh QR code in BrickStore.";
+          return;
+        }
+        reconnectAttempts += 1;
+        if (reconnectAttempts > MAX_RECONNECT_ATTEMPTS) {
+          stopReconnect("Disconnected");
+          resultText.textContent = "Connection lost. Tap Retry or scan a new QR code.";
+          return;
+        }
+        const delayMs = Math.min(30000, 2000 * Math.pow(2, reconnectAttempts - 1));
+        setStatus("Reconnecting…", "err");
+        reconnectTimer = setTimeout(connectWs, delayMs);
       };
       ws.onmessage = (ev) => {
         if (typeof ev.data !== "string" || ev.data === "pong") return;
@@ -153,12 +196,19 @@ export function renderPhoneCameraHtml(roomId) {
             resultText.textContent = (msg.partId ? msg.partId + " — " : "") + (msg.partName || "");
             confText.textContent = msg.confidence ? Math.round(msg.confidence * 100) + "%" : "";
             beep(1180);
+          } else if (msg.error) {
+            resultText.textContent = msg.error;
           } else if (msg.status) {
             resultText.textContent = msg.status;
           }
         } catch {}
       };
     }
+
+    retryBtn.addEventListener("click", () => {
+      reconnectAttempts = 0;
+      connectWs();
+    });
 
     function flushQueue() {
       while (ws && ws.readyState === WebSocket.OPEN && pendingFrames.length) {
@@ -212,7 +262,6 @@ export function renderPhoneCameraHtml(roomId) {
       barcodeBtn.classList.toggle("active", barcodeOn);
     });
 
-    // Pinch-to-zoom on video stage
     const stage = document.getElementById("stage");
     stage.addEventListener("touchstart", (e) => {
       if (e.touches.length === 2) {
@@ -227,7 +276,6 @@ export function renderPhoneCameraHtml(roomId) {
       }
     }, { passive: true });
 
-    // Bluetooth / volume shutter keys
     window.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " " || e.key === "AudioVolumeUp" || e.key === "VolumeUp") {
         e.preventDefault();
@@ -235,12 +283,10 @@ export function renderPhoneCameraHtml(roomId) {
       }
     });
 
-    // Keepalive ping (handled by Durable Object auto-response without waking DO)
     setInterval(() => {
       if (ws && ws.readyState === WebSocket.OPEN) ws.send("ping");
     }, 25000);
 
-    // Optional Auto-Barcode loop when supported
     setInterval(async () => {
       if (!barcodeOn || !("BarcodeDetector" in window) || !video.videoWidth) return;
       try {

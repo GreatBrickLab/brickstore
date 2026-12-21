@@ -3,6 +3,7 @@
 
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkRequest>
 #include <QRandomGenerator>
 #include <QTimer>
 #include <QUrlQuery>
@@ -16,6 +17,17 @@ namespace Scanner {
 static constexpr int kMaxBinaryFrameBytes = 4 * 1024 * 1024;
 static constexpr int kPingIntervalMs = 25'000;
 static constexpr int kConnectTimeoutMs = 5'000;
+static bool s_allowInsecureLoopbackForTest = false;
+
+void PhoneCameraRelayClient::setAllowInsecureLoopbackForTest(bool allow)
+{
+    s_allowInsecureLoopbackForTest = allow;
+}
+
+bool PhoneCameraRelayClient::allowInsecureLoopbackForTest()
+{
+    return s_allowInsecureLoopbackForTest;
+}
 
 QString PhoneCameraRelayClient::generateRandomId(int len)
 {
@@ -27,6 +39,12 @@ QString PhoneCameraRelayClient::generateRandomId(int len)
     for (int i = 0; i < len; ++i)
         out.append(QLatin1Char(kAlphabet[rng->bounded(kAlphaLen)]));
     return out;
+}
+
+static bool isLoopbackHost(const QString &host)
+{
+    const QString h = host.toLower();
+    return h == u"127.0.0.1"_qs || h == u"localhost"_qs || h == u"::1"_qs;
 }
 
 static QUrl normalizeBaseUrl(const QString &raw)
@@ -41,15 +59,22 @@ static QUrl normalizeBaseUrl(const QString &raw)
     const QUrl u(trimmed);
     if (!u.isValid() || u.host().isEmpty())
         return {};
-    return u;
+    const QString scheme = u.scheme().toLower();
+    if (scheme == u"https"_qs || scheme == u"wss"_qs)
+        return u;
+    if ((scheme == u"http"_qs || scheme == u"ws"_qs)
+        && s_allowInsecureLoopbackForTest && isLoopbackHost(u.host())) {
+        return u;
+    }
+    // M7: Reject plain http:// and ws:// URLs
+    return {};
 }
 
 QUrl PhoneCameraRelayClient::buildDesktopWsUrl(const QString &relayBaseUrl,
-                                               const QString &roomId,
-                                               const QString &token)
+                                               const QString &roomId)
 {
     QUrl u = normalizeBaseUrl(relayBaseUrl);
-    if (!u.isValid())
+    if (!u.isValid() || roomId.isEmpty())
         return {};
     const QString scheme = u.scheme().toLower();
     if (scheme == u"https"_qs || scheme == u"wss"_qs)
@@ -63,19 +88,16 @@ QUrl PhoneCameraRelayClient::buildDesktopWsUrl(const QString &relayBaseUrl,
     while (basePath.endsWith(QLatin1Char('/')))
         basePath.chop(1);
     u.setPath(basePath + u"/ws/desktop/"_qs + roomId);
-
-    QUrlQuery query;
-    query.addQueryItem(u"token"_qs, token);
-    u.setQuery(query);
+    u.setQuery(QString());
     return u;
 }
 
 QUrl PhoneCameraRelayClient::buildPairingUrl(const QString &relayBaseUrl,
                                              const QString &roomId,
-                                             const QString &token)
+                                             const QString &pairToken)
 {
     QUrl u = normalizeBaseUrl(relayBaseUrl);
-    if (!u.isValid())
+    if (!u.isValid() || roomId.isEmpty() || pairToken.isEmpty())
         return {};
     const QString scheme = u.scheme().toLower();
     if (scheme == u"https"_qs || scheme == u"wss"_qs)
@@ -91,7 +113,7 @@ QUrl PhoneCameraRelayClient::buildPairingUrl(const QString &relayBaseUrl,
     u.setPath(basePath + u"/s/"_qs + roomId);
 
     QUrlQuery query;
-    query.addQueryItem(u"k"_qs, token);
+    query.addQueryItem(u"k"_qs, pairToken);
     u.setQuery(query);
     return u;
 }
@@ -212,19 +234,30 @@ PhoneCameraRelayClient::~PhoneCameraRelayClient()
 
 void PhoneCameraRelayClient::start(const QString &relayBaseUrl)
 {
-    const QUrl testUrl = normalizeBaseUrl(relayBaseUrl);
-    if (!testUrl.isValid()) {
+    const QString trimmed = relayBaseUrl.trimmed();
+    if (trimmed.isEmpty()) {
         stop();
         setStatus(Status::FallbackToLocal, tr("No Relay URL set — using Local Wi-Fi"));
         return;
     }
+    const QUrl testUrl = normalizeBaseUrl(trimmed);
+    if (!testUrl.isValid()) {
+        stop();
+        setStatus(Status::FallbackToLocal, tr("Relay URL must use HTTPS — using Local Wi-Fi"));
+        return;
+    }
 
     m_stopping = false;
-    m_relayBaseUrl = relayBaseUrl.trimmed();
+    m_relayBaseUrl = trimmed;
     if (m_roomId.isEmpty())
         m_roomId = generateRandomId(12);
-    if (m_token.isEmpty())
-        m_token = generateRandomId(24);
+    if (m_desktopKey.isEmpty())
+        m_desktopKey = generateRandomId(24);
+    if (m_token.isEmpty() || m_token == m_desktopKey) {
+        do {
+            m_token = generateRandomId(24);
+        } while (m_token == m_desktopKey);
+    }
     m_reconnectAttempts = 0;
 
     openSocket();
@@ -238,6 +271,10 @@ void PhoneCameraRelayClient::stop()
     m_reconnectTimer->stop();
     if (m_socket->state() != QAbstractSocket::UnconnectedState)
         m_socket->close();
+    // H1/H2: Rotate room & both secrets when session ends
+    m_roomId.clear();
+    m_desktopKey.clear();
+    m_token.clear();
     const bool wasPhone = (m_status == Status::PhoneConnected);
     setStatus(Status::Disconnected, tr("Relay stopped"));
     if (wasPhone)
@@ -284,16 +321,20 @@ void PhoneCameraRelayClient::setStatus(Status st, const QString &msg)
 
 void PhoneCameraRelayClient::openSocket()
 {
-    const QUrl wsUrl = buildDesktopWsUrl(m_relayBaseUrl, m_roomId, m_token);
+    const QUrl wsUrl = buildDesktopWsUrl(m_relayBaseUrl, m_roomId);
     if (!wsUrl.isValid()) {
-        setStatus(Status::FallbackToLocal, tr("Invalid Relay URL — using Local Wi-Fi"));
+        setStatus(Status::FallbackToLocal, tr("Relay URL must use HTTPS — using Local Wi-Fi"));
         return;
     }
     if (m_socket->state() != QAbstractSocket::UnconnectedState)
         m_socket->abort();
     setStatus(Status::Connecting, tr("Connecting to Cloud Relay…"));
     m_connectTimeoutTimer->start();
-    m_socket->open(wsUrl);
+
+    QNetworkRequest req(wsUrl);
+    req.setRawHeader("X-BrickStore-Desktop-Key", m_desktopKey.toUtf8());
+    req.setRawHeader("X-BrickStore-Pair-Token", m_token.toUtf8());
+    m_socket->open(req);
 }
 
 void PhoneCameraRelayClient::scheduleReconnect()

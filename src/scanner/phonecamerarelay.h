@@ -40,6 +40,7 @@ public:
 
     QString relayBaseUrl() const { return m_relayBaseUrl; }
     QString roomId() const { return m_roomId; }
+    QString desktopKey() const { return m_desktopKey; }
     QString token() const { return m_token; }
 
     QUrl pairingUrl() const;
@@ -48,8 +49,13 @@ public:
     void setActiveDrawer(const QString &drawer);
     void sendResultJson(const QJsonObject &obj);
 
-    static QUrl buildDesktopWsUrl(const QString &relayBaseUrl, const QString &roomId, const QString &token);
-    static QUrl buildPairingUrl(const QString &relayBaseUrl, const QString &roomId, const QString &token);
+    static QUrl buildDesktopWsUrl(const QString &relayBaseUrl, const QString &roomId);
+    static QUrl buildPairingUrl(const QString &relayBaseUrl, const QString &roomId, const QString &pairToken);
+
+    // M7: Production rejects plain http:// and ws:// URLs (even on localhost).
+    // Only automated unit tests may enable loopback ws://127.0.0.1 explicitly.
+    static void setAllowInsecureLoopbackForTest(bool allow);
+    static bool allowInsecureLoopbackForTest();
 
 signals:
     void statusChanged(Scanner::PhoneCameraRelayClient::Status status, const QString &message);
@@ -71,6 +77,7 @@ private:
 
     QString m_relayBaseUrl;
     QString m_roomId;
+    QString m_desktopKey;
     QString m_token;
     QString m_activeDrawer;
     QString m_statusMessage;
