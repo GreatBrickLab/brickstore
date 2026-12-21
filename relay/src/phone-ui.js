@@ -1,0 +1,264 @@
+// Mobile Phone Camera Web UI served over HTTPS by the Cloudflare Worker relay.
+// Matches BrickStore Sorting Cockpit's Phone Camera workflow with zero local firewall setup.
+
+export function renderPhoneCameraHtml(roomId) {
+  const safeRoom = String(roomId).replace(/[^A-Za-z0-9_-]/g, "");
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>BrickStore Phone Camera</title>
+  <style>
+    :root { --bg:#0d1117; --card:#161b22; --navy:#033D4F; --gold:#EEAC28; --ok:#22c55e; --err:#f87171; --txt:#e6edf3; --muted:#8b949e; }
+    * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+    html,body { margin:0; height:100%; background:var(--bg); color:var(--txt); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
+    .app { display:flex; flex-direction:column; height:100%; }
+    .top { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 12px; background:var(--card); border-bottom:1px solid #30363d; }
+    .pill { font-size:12px; font-weight:700; padding:4px 9px; border-radius:999px; background:#21262d; color:var(--muted); }
+    .pill.ok { background:#143627; color:#4ade80; }
+    .pill.err { background:#3b1619; color:var(--err); }
+    .drawer { font-size:12px; font-weight:700; color:var(--gold); }
+    .stage { position:relative; flex:1; background:#000; overflow:hidden; display:flex; align-items:center; justify-content:center; }
+    video { width:100%; height:100%; object-fit:cover; }
+    .flash { position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none; transition:opacity .12s; }
+    .flash.on { opacity:.55; }
+    .toast { position:absolute; left:12px; right:12px; bottom:12px; background:rgba(13,17,23,.88); border:1px solid #30363d; border-radius:10px; padding:8px 12px; font-size:13px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+    .controls { background:var(--card); border-top:1px solid #30363d; padding:10px 12px 14px; display:flex; flex-direction:column; gap:8px; }
+    .row { display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; }
+    button { background:#21262d; color:var(--txt); border:1px solid #30363d; border-radius:8px; padding:8px 10px; font-size:13px; font-weight:700; cursor:pointer; }
+    button.active { background:var(--navy); border-color:var(--gold); color:#fff; }
+    button.gold { background:var(--gold); color:#111827; border-color:var(--gold); }
+    .shutter-wrap { display:flex; align-items:center; justify-content:center; gap:14px; }
+    #shutterBtn { width:70px; height:70px; border-radius:50%; background:var(--gold); color:#111827; border:4px solid #fff; font-size:14px; font-weight:800; }
+    #shutterBtn:active { transform:scale(.94); }
+    input[type="range"] { flex:1; accent-color:var(--gold); }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="top">
+      <span id="statusPill" class="pill">Connecting…</span>
+      <span id="drawerLbl" class="drawer">Drawer: —</span>
+      <span id="queueLbl" class="pill">Queue: 0</span>
+    </div>
+    <div class="stage" id="stage">
+      <video id="video" autoplay playsinline muted></video>
+      <div id="flash" class="flash"></div>
+      <div class="toast" id="resultToast">
+        <span id="resultText">Tap Snap or press Volume/Bluetooth shutter</span>
+        <span id="confText" style="color:var(--gold);font-weight:700;"></span>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="row">
+        <button data-zoom="1" class="zbtn active">1×</button>
+        <button data-zoom="2" class="zbtn">2×</button>
+        <button data-zoom="3" class="zbtn">3×</button>
+        <input id="zoomSlider" type="range" min="1" max="5" step="0.1" value="1" aria-label="Zoom" />
+        <button id="torchBtn">Torch</button>
+        <button id="barcodeBtn">Auto-Barcode</button>
+      </div>
+      <div class="shutter-wrap">
+        <button id="plusOneBtn">+1</button>
+        <button id="undoBtn">Undo</button>
+        <button id="shutterBtn" aria-label="Snap Part">SNAP</button>
+        <button id="nextDrawerBtn">Next Drawer</button>
+      </div>
+    </div>
+  </div>
+  <canvas id="canvas" style="display:none;"></canvas>
+  <script>
+    const ROOM_ID = ${JSON.stringify(safeRoom)};
+    const params = new URLSearchParams(location.search);
+    const TOKEN = params.get("k") || params.get("token") || (location.hash ? location.hash.slice(1) : "");
+    const statusPill = document.getElementById("statusPill");
+    const drawerLbl = document.getElementById("drawerLbl");
+    const queueLbl = document.getElementById("queueLbl");
+    const resultText = document.getElementById("resultText");
+    const confText = document.getElementById("confText");
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("canvas");
+    const flash = document.getElementById("flash");
+    const zoomSlider = document.getElementById("zoomSlider");
+    const torchBtn = document.getElementById("torchBtn");
+    const barcodeBtn = document.getElementById("barcodeBtn");
+
+    let ws = null, track = null, torchOn = false, barcodeOn = false, pendingFrames = [];
+    let pinchStartDist = 0, pinchStartZoom = 1, lastBarcode = "", lastBarcodeAt = 0;
+
+    function setStatus(txt, cls) {
+      statusPill.textContent = txt;
+      statusPill.className = "pill" + (cls ? " " + cls : "");
+    }
+    function beep(freq) {
+      try {
+        const ac = new (window.AudioContext || window.webkitAudioContext)();
+        const o = ac.createOscillator(), g = ac.createGain();
+        o.frequency.value = freq || 880;
+        g.gain.value = 0.08;
+        o.connect(g); g.connect(ac.destination);
+        o.start(); o.stop(ac.currentTime + 0.07);
+      } catch {}
+    }
+    function pulseFeedback() {
+      flash.classList.add("on");
+      setTimeout(() => flash.classList.remove("on"), 110);
+      if (navigator.vibrate) navigator.vibrate(25);
+      beep(920);
+    }
+
+    async function applyZoom(z) {
+      z = Math.max(1, Math.min(5, Number(z) || 1));
+      zoomSlider.value = String(z);
+      document.querySelectorAll(".zbtn").forEach(b => b.classList.toggle("active", Math.abs(Number(b.dataset.zoom) - z) < 0.15));
+      if (!track) return;
+      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      if (caps.zoom) {
+        const clamped = Math.max(caps.zoom.min, Math.min(caps.zoom.max, z));
+        try { await track.applyConstraints({ advanced: [{ zoom: clamped }] }); } catch {}
+      }
+    }
+
+    async function startCamera() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 960 } },
+          audio: false
+        });
+        video.srcObject = stream;
+        track = stream.getVideoTracks()[0] || null;
+      } catch (e) {
+        setStatus("Camera blocked", "err");
+        resultText.textContent = "Allow camera access in your browser settings.";
+      }
+    }
+
+    function connectWs() {
+      if (!TOKEN) { setStatus("Missing token", "err"); return; }
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(proto + "//" + location.host + "/ws/phone/" + encodeURIComponent(ROOM_ID) + "?token=" + encodeURIComponent(TOKEN));
+      ws.binaryType = "arraybuffer";
+      ws.onopen = () => { setStatus("Connected (Relay)", "ok"); flushQueue(); };
+      ws.onclose = (ev) => {
+        setStatus(ev.reason === "desktop_disconnected" ? "Desktop closed" : "Reconnecting…", "err");
+        setTimeout(connectWs, 2000);
+      };
+      ws.onmessage = (ev) => {
+        if (typeof ev.data !== "string" || ev.data === "pong") return;
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.activeDrawer !== undefined) drawerLbl.textContent = "Drawer: " + (msg.activeDrawer || "—");
+          if (msg.partName || msg.partId) {
+            resultText.textContent = (msg.partId ? msg.partId + " — " : "") + (msg.partName || "");
+            confText.textContent = msg.confidence ? Math.round(msg.confidence * 100) + "%" : "";
+            beep(1180);
+          } else if (msg.status) {
+            resultText.textContent = msg.status;
+          }
+        } catch {}
+      };
+    }
+
+    function flushQueue() {
+      while (ws && ws.readyState === WebSocket.OPEN && pendingFrames.length) {
+        ws.send(pendingFrames.shift());
+      }
+      queueLbl.textContent = "Queue: " + pendingFrames.length;
+    }
+
+    function sendCmd(action, extra) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify(Object.assign({ type: "command", action }, extra || {})));
+      if (navigator.vibrate) navigator.vibrate(15);
+    }
+
+    function snapPhoto() {
+      if (!video.videoWidth || !video.videoHeight) return;
+      pulseFeedback();
+      const maxDim = 1024;
+      let w = video.videoWidth, h = video.videoHeight;
+      if (Math.max(w, h) > maxDim) {
+        const s = maxDim / Math.max(w, h);
+        w = Math.round(w * s); h = Math.round(h * s);
+      }
+      canvas.width = w; canvas.height = h;
+      canvas.getContext("2d").drawImage(video, 0, 0, w, h);
+      canvas.toBlob(async (blob) => {
+        if (!blob) return;
+        const buf = await blob.arrayBuffer();
+        pendingFrames.push(buf);
+        queueLbl.textContent = "Queue: " + pendingFrames.length;
+        flushQueue();
+      }, "image/jpeg", 0.85);
+    }
+
+    document.getElementById("shutterBtn").addEventListener("click", snapPhoto);
+    document.getElementById("plusOneBtn").addEventListener("click", () => sendCmd("plus_one"));
+    document.getElementById("undoBtn").addEventListener("click", () => sendCmd("undo"));
+    document.getElementById("nextDrawerBtn").addEventListener("click", () => sendCmd("next_drawer"));
+    document.querySelectorAll(".zbtn").forEach(b => b.addEventListener("click", () => applyZoom(b.dataset.zoom)));
+    zoomSlider.addEventListener("input", () => applyZoom(zoomSlider.value));
+
+    torchBtn.addEventListener("click", async () => {
+      if (!track) return;
+      torchOn = !torchOn;
+      torchBtn.classList.toggle("active", torchOn);
+      try { await track.applyConstraints({ advanced: [{ torch: torchOn }] }); } catch {}
+    });
+
+    barcodeBtn.addEventListener("click", () => {
+      barcodeOn = !barcodeOn;
+      barcodeBtn.classList.toggle("active", barcodeOn);
+    });
+
+    // Pinch-to-zoom on video stage
+    const stage = document.getElementById("stage");
+    stage.addEventListener("touchstart", (e) => {
+      if (e.touches.length === 2) {
+        pinchStartDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        pinchStartZoom = Number(zoomSlider.value) || 1;
+      }
+    }, { passive: true });
+    stage.addEventListener("touchmove", (e) => {
+      if (e.touches.length === 2 && pinchStartDist > 0) {
+        const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        applyZoom(pinchStartZoom * (d / pinchStartDist));
+      }
+    }, { passive: true });
+
+    // Bluetooth / volume shutter keys
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " " || e.key === "AudioVolumeUp" || e.key === "VolumeUp") {
+        e.preventDefault();
+        snapPhoto();
+      }
+    });
+
+    // Keepalive ping (handled by Durable Object auto-response without waking DO)
+    setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send("ping");
+    }, 25000);
+
+    // Optional Auto-Barcode loop when supported
+    setInterval(async () => {
+      if (!barcodeOn || !("BarcodeDetector" in window) || !video.videoWidth) return;
+      try {
+        const det = new window.BarcodeDetector();
+        const codes = await det.detect(video);
+        if (codes.length && codes[0].rawValue) {
+          const val = codes[0].rawValue.trim();
+          if (val && (val !== lastBarcode || Date.now() - lastBarcodeAt > 3000)) {
+            lastBarcode = val; lastBarcodeAt = Date.now();
+            sendCmd("barcode", { code: val });
+          }
+        }
+      } catch {}
+    }, 600);
+
+    startCamera();
+    connectWs();
+  </script>
+</body>
+</html>`;
+}

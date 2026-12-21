@@ -45,6 +45,9 @@
 #if defined(BS_HAS_PHONE_CAMERA)
 #  include "scanner/core.h"
 #  include "scanner/phonecamera.h"
+#if defined(BS_HAS_PHONE_RELAY)
+#  include "scanner/phonecamerarelay.h"
+#endif
 #  include "phonecameradialog.h"
 #endif
 
@@ -347,6 +350,10 @@ void QuickAddBar::attach(View *view)
 #if defined(BS_HAS_PHONE_CAMERA)
             if (m_phoneCamera)
                 m_phoneCamera->setActiveDrawer(drawer);
+#if defined(BS_HAS_PHONE_RELAY)
+            if (m_phoneRelay)
+                m_phoneRelay->setActiveDrawer(drawer);
+#endif
 #endif
         });
     } else {
@@ -1248,7 +1255,7 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
                 if (m_phoneCamera) {
                     const bool isVar = m_view->shouldPlayVariantOrLowConfidenceCue(m_lastAutoAddedLot, best.score, secondScore);
                     const auto *lotCol = m_lastAutoAddedLot->color();
-                    m_phoneCamera->setLastScanFeedback({
+                    pushPhoneFeedback({
                         { u"status"_qs, isVar ? u"variant"_qs : u"matched"_qs },
                         { u"itemId"_qs, QString::fromLatin1(best.item->id()) },
                         { u"itemName"_qs, best.item->name() },
@@ -1350,12 +1357,195 @@ void QuickAddBar::applyScannedMatch(const BrickLink::Item *item, const BrickLink
 
 bool QuickAddBar::isPhoneCameraRunning() const
 {
-    return m_phoneCamera && m_phoneCamera->isListening();
+    const bool localOn = m_phoneCamera && m_phoneCamera->isListening();
+#if defined(BS_HAS_PHONE_RELAY)
+    const bool relayOn = m_phoneRelay && m_phoneRelay->isConnected();
+    return localOn || relayOn;
+#else
+    return localOn;
+#endif
+}
+
+bool QuickAddBar::isPhoneRelayMode() const
+{
+    return Config::inst()->value(u"MainWindow/SortingCockpit/PhoneConnectionMode"_qs, u"local"_qs).toString()
+        == u"relay"_qs;
+}
+
+void QuickAddBar::setPhoneRelayMode(bool relay)
+{
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/PhoneConnectionMode"_qs,
+                             relay ? u"relay"_qs : u"local"_qs);
+    syncPhoneRelayConnection();
+    emit phoneRelayStateChanged();
+}
+
+QString QuickAddBar::phoneRelayUrl() const
+{
+    return Config::inst()->value(u"MainWindow/SortingCockpit/PhoneRelayUrl"_qs, QString()).toString().trimmed();
+}
+
+void QuickAddBar::setPhoneRelayUrl(const QString &url)
+{
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/PhoneRelayUrl"_qs, url.trimmed());
+    if (isPhoneRelayMode())
+        syncPhoneRelayConnection();
+    emit phoneRelayStateChanged();
+}
+
+bool QuickAddBar::isPhoneRelayActive() const
+{
+#if defined(BS_HAS_PHONE_RELAY)
+    return isPhoneRelayMode() && m_phoneRelay && m_phoneRelay->isConnected();
+#else
+    return false;
+#endif
+}
+
+QString QuickAddBar::phoneRelayStatusText() const
+{
+    if (!isPhoneRelayMode())
+        return tr("Local Wi-Fi mode");
+#if defined(BS_HAS_PHONE_RELAY)
+    if (phoneRelayUrl().isEmpty())
+        return tr("No Relay URL set — using Local Wi-Fi");
+    if (m_phoneRelay && !m_phoneRelay->statusMessage().isEmpty())
+        return m_phoneRelay->statusMessage();
+    return tr("Connecting to Cloud Relay…");
+#else
+    return tr("Cloud Relay unavailable — using Local Wi-Fi");
+#endif
 }
 
 QString QuickAddBar::phoneSessionUrl() const
 {
+#if defined(BS_HAS_PHONE_RELAY)
+    if (isPhoneRelayActive())
+        return m_phoneRelay->pairingUrl().toString();
+#endif
     return (m_phoneCamera && m_phoneCamera->isListening()) ? m_phoneCamera->url().toString() : QString();
+}
+
+QImage QuickAddBar::phoneSessionQrImage(int size) const
+{
+#if defined(BS_HAS_PHONE_RELAY)
+    if (isPhoneRelayActive())
+        return m_phoneRelay->qrImage(size);
+#endif
+    if (m_phoneCamera && m_phoneCamera->isListening())
+        return m_phoneCamera->qrImage(size);
+    return {};
+}
+
+void QuickAddBar::pushPhoneFeedback(const QJsonObject &obj)
+{
+    if (m_phoneCamera)
+        m_phoneCamera->setLastScanFeedback(obj);
+#if defined(BS_HAS_PHONE_RELAY)
+    if (m_phoneRelay && m_phoneRelay->isConnected())
+        m_phoneRelay->sendResultJson(obj);
+#endif
+}
+
+void QuickAddBar::handlePhoneDrawerCode(const QString &code)
+{
+    const QString trimmed = code.trimmed();
+    if (!trimmed.isEmpty()) {
+        setActiveDrawer(trimmed);
+        showScanMessage(tr("Drawer set: %1").arg(trimmed));
+    }
+    if (m_view) {
+        if (m_phoneCamera)
+            m_phoneCamera->setActiveDrawer(m_view->activeDrawer());
+#if defined(BS_HAS_PHONE_RELAY)
+        if (m_phoneRelay)
+            m_phoneRelay->setActiveDrawer(m_view->activeDrawer());
+#endif
+        pushPhoneFeedback({
+            { u"status"_qs, u"drawer"_qs },
+            { u"activeDrawer"_qs, m_view->activeDrawer() },
+        });
+    }
+}
+
+void QuickAddBar::handlePhoneAction(const QString &action, int colorId)
+{
+    if (!m_view)
+        return;
+    if (action == u"set_color"_qs) {
+        BrickLink::Lot *lot = nullptr;
+        if (hasAutoAddedLot())
+            lot = m_lastAutoAddedLot;
+        else if (m_view->lastPhoneScanLot() && m_view->model()
+                 && m_view->model()->index(m_view->lastPhoneScanLot()).isValid())
+            lot = m_view->lastPhoneScanLot();
+        const auto *col = (colorId >= 0) ? BrickLink::core()->color(uint(colorId)) : nullptr;
+        const bool applied = lot && col && m_view->applyColorToLot(lot, col);
+        QString banner;
+        if (applied && col)
+            banner = tr("Color set: %1").arg(col->name());
+        else
+            banner = tr("No scanned part to recolor");
+        publishPhoneColorSync(applied, banner);
+        return;
+    }
+    if (action == u"plus1"_qs) {
+        m_view->stepSelectedLotQuantity(1);
+    } else if (action == u"undo"_qs) {
+        if (auto *a = ActionManager::inst()->qAction("edit_undo"))
+            a->trigger();
+    } else if (action == u"nextDrawer"_qs) {
+        const QString nextDr = View::suggestNextDrawer(m_view->activeDrawer());
+        if (!nextDr.isEmpty()) {
+            setActiveDrawer(nextDr);
+            if (m_phoneCamera)
+                m_phoneCamera->setActiveDrawer(nextDr);
+#if defined(BS_HAS_PHONE_RELAY)
+            if (m_phoneRelay)
+                m_phoneRelay->setActiveDrawer(nextDr);
+#endif
+            pushPhoneFeedback({
+                { u"status"_qs, u"drawer"_qs },
+                { u"activeDrawer"_qs, nextDr },
+            });
+        }
+    }
+}
+
+void QuickAddBar::syncPhoneRelayConnection()
+{
+#if defined(BS_HAS_PHONE_RELAY)
+    if (!isPhoneRelayMode()) {
+        if (m_phoneRelay)
+            m_phoneRelay->stop();
+        return;
+    }
+    if (!m_phoneRelay) {
+        m_phoneRelay = new Scanner::PhoneCameraRelayClient(this);
+        connect(m_phoneRelay, &Scanner::PhoneCameraRelayClient::statusChanged, this,
+                [this](Scanner::PhoneCameraRelayClient::Status, const QString &) {
+            emit phoneRelayStateChanged();
+        });
+        connect(m_phoneRelay, &Scanner::PhoneCameraRelayClient::phoneConnectedChanged, this,
+                [this](bool connected) {
+            m_phoneConnected = connected;
+            if (connected) {
+                setPhoneStatus(tr("Phone connected (Cloud Relay) — keep scanning"));
+                showScanMessage(tr("Phone connected (Relay)"));
+            }
+            emit phoneRelayStateChanged();
+        });
+        connect(m_phoneRelay, &Scanner::PhoneCameraRelayClient::imageReceived,
+                this, &QuickAddBar::scanPhoneImage);
+        connect(m_phoneRelay, &Scanner::PhoneCameraRelayClient::drawerCodeReceived,
+                this, &QuickAddBar::handlePhoneDrawerCode);
+        connect(m_phoneRelay, &Scanner::PhoneCameraRelayClient::actionRequested,
+                this, &QuickAddBar::handlePhoneAction);
+    }
+    if (m_view)
+        m_phoneRelay->setActiveDrawer(m_view->activeDrawer());
+    m_phoneRelay->start(phoneRelayUrl());
+#endif
 }
 
 bool QuickAddBar::startPhoneCameraServer()
@@ -1373,67 +1563,15 @@ bool QuickAddBar::startPhoneCameraServer()
         });
         connect(m_phoneCamera, &Scanner::PhoneCameraServer::imageReceived,
                 this, &QuickAddBar::scanPhoneImage);
-        connect(m_phoneCamera, &Scanner::PhoneCameraServer::drawerCodeReceived, this,
-                [this](const QString &code) {
-            // Apply phone drawer barcode immediately (no nested blocking modal)
-            const QString trimmed = code.trimmed();
-            if (!trimmed.isEmpty()) {
-                setActiveDrawer(trimmed);
-                showScanMessage(tr("Drawer set: %1").arg(trimmed));
-            }
-            if (m_view && m_phoneCamera) {
-                m_phoneCamera->setActiveDrawer(m_view->activeDrawer());
-                m_phoneCamera->setLastScanFeedback({
-                    { u"status"_qs, u"drawer"_qs },
-                    { u"activeDrawer"_qs, m_view->activeDrawer() },
-                });
-            }
-        });
+        connect(m_phoneCamera, &Scanner::PhoneCameraServer::drawerCodeReceived,
+                this, &QuickAddBar::handlePhoneDrawerCode);
         if (m_view) {
             connect(m_view, &View::colorLockChanged, this, [this](bool, const BrickLink::Color *) {
                 publishPhoneColorSync();
             });
         }
-        connect(m_phoneCamera, &Scanner::PhoneCameraServer::actionRequested, this,
-                [this](const QString &action, int colorId) {
-            if (!m_view)
-                return;
-            if (action == u"set_color"_qs) {
-                BrickLink::Lot *lot = nullptr;
-                if (hasAutoAddedLot())
-                    lot = m_lastAutoAddedLot;
-                else if (m_view->lastPhoneScanLot() && m_view->model()
-                         && m_view->model()->index(m_view->lastPhoneScanLot()).isValid())
-                    lot = m_view->lastPhoneScanLot();
-                const auto *col = (colorId >= 0) ? BrickLink::core()->color(uint(colorId)) : nullptr;
-                const bool applied = lot && col && m_view->applyColorToLot(lot, col);
-                QString banner;
-                if (applied && col)
-                    banner = tr("Color set: %1").arg(col->name());
-                else
-                    banner = tr("No scanned part to recolor");
-                publishPhoneColorSync(applied, banner);
-                return;
-            }
-            if (action == u"plus1"_qs) {
-                m_view->stepSelectedLotQuantity(1);
-            } else if (action == u"undo"_qs) {
-                if (auto *a = ActionManager::inst()->qAction("edit_undo"))
-                    a->trigger();
-            } else if (action == u"nextDrawer"_qs) {
-                const QString nextDr = View::suggestNextDrawer(m_view->activeDrawer());
-                if (!nextDr.isEmpty()) {
-                    setActiveDrawer(nextDr);
-                    if (m_phoneCamera) {
-                        m_phoneCamera->setActiveDrawer(nextDr);
-                        m_phoneCamera->setLastScanFeedback({
-                            { u"status"_qs, u"drawer"_qs },
-                            { u"activeDrawer"_qs, nextDr },
-                        });
-                    }
-                }
-            }
-        });
+        connect(m_phoneCamera, &Scanner::PhoneCameraServer::actionRequested,
+                this, &QuickAddBar::handlePhoneAction);
         connect(Scanner::core(), &Scanner::Core::detailedScanFinished, this,
                 [this](uint scanId, const Scanner::Core::DetailedScanResult &result) {
             if (!m_phoneScanIds.remove(scanId))
@@ -1444,12 +1582,10 @@ bool QuickAddBar::startPhoneCameraServer()
                 showScanMessage(tr("No match — try again"), true);
                 if (m_view && m_view->isCockpitMode())
                     View::playFeedbackTone(View::FeedbackTone::NotRecognized);
-                if (m_phoneCamera) {
-                    m_phoneCamera->setLastScanFeedback({
-                        { u"status"_qs, u"nomatch"_qs },
-                        { u"activeDrawer"_qs, m_view ? m_view->activeDrawer() : QString() },
-                    });
-                }
+                pushPhoneFeedback({
+                    { u"status"_qs, u"nomatch"_qs },
+                    { u"activeDrawer"_qs, m_view ? m_view->activeDrawer() : QString() },
+                });
                 return;
             }
             const auto &best = result.items.constFirst();
@@ -1486,6 +1622,8 @@ bool QuickAddBar::startPhoneCameraServer()
     const bool started = m_phoneCamera->start();
     if (m_view)
         m_phoneCamera->setActiveDrawer(m_view->activeDrawer());
+    if (isPhoneRelayMode())
+        syncPhoneRelayConnection();
     if (started) {
         if (m_phoneStatus.isEmpty()) {
             setPhoneStatus(m_phoneConnected
@@ -1537,6 +1675,10 @@ void QuickAddBar::stopPhoneCamera()
 {
     if (m_phoneCamera)
         m_phoneCamera->stop();
+#if defined(BS_HAS_PHONE_RELAY)
+    if (m_phoneRelay)
+        m_phoneRelay->stop();
+#endif
     m_phoneScanIds.clear();
     m_phoneScanImages.clear();
     m_phoneConnected = false;

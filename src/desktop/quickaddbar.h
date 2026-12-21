@@ -27,6 +27,9 @@ class View;
 class PhoneCameraDialog;
 namespace Scanner {
 class PhoneCameraServer;
+#if defined(BS_HAS_PHONE_RELAY)
+class PhoneCameraRelayClient;
+#endif
 }
 #endif
 
@@ -98,6 +101,16 @@ public:
     QString phoneStatusText() const { return m_phoneStatus; }
     Scanner::PhoneCameraServer *phoneCameraServer() const { return m_phoneCamera; }
     bool phoneStatusIsError() const { return m_phoneStatusError; }
+    QImage phoneSessionQrImage(int size = 180) const;
+    bool isPhoneRelayMode() const;
+    void setPhoneRelayMode(bool relay);
+    QString phoneRelayUrl() const;
+    void setPhoneRelayUrl(const QString &url);
+    bool isPhoneRelayActive() const;
+    QString phoneRelayStatusText() const;
+#if defined(BS_HAS_PHONE_RELAY)
+    Scanner::PhoneCameraRelayClient *phoneRelayClient() const { return m_phoneRelay; }
+#endif
 #endif
 
     QLineEdit *drawerEdit() const { return m_drawerEdit; }
@@ -128,6 +141,7 @@ signals:
     void scanCandidatesChanged();
     void partScanned(const BrickLink::Item *item, const BrickLink::Color *color);
     void phoneCameraStateChanged(bool running, bool connected, const QString &status, bool error);
+    void phoneRelayStateChanged();
     void phonePhotoReceived(const QImage &image);
 
 protected:
@@ -152,7 +166,11 @@ private:
     void showStatus(const QString &text, int durationMs = 3500);
 #if defined(BS_HAS_PHONE_CAMERA)
     void scanPhoneImage(const QImage &image);
+    void handlePhoneDrawerCode(const QString &code);
+    void handlePhoneAction(const QString &action, int colorId);
+    void pushPhoneFeedback(const QJsonObject &obj);
     void setPhoneStatus(const QString &text, bool error = false);
+    void syncPhoneRelayConnection();
 #endif
     const BrickLink::Item *resolveCurrentInput();
 
@@ -202,6 +220,9 @@ private:
 
 #if defined(BS_HAS_PHONE_CAMERA)
     Scanner::PhoneCameraServer *m_phoneCamera = nullptr;
+#if defined(BS_HAS_PHONE_RELAY)
+    Scanner::PhoneCameraRelayClient *m_phoneRelay = nullptr;
+#endif
     QPointer<PhoneCameraDialog> m_phoneCameraDialog;
     bool m_interactiveDrawerVerify = true;
     QSet<uint> m_phoneScanIds;

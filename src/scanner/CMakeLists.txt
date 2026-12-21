@@ -67,6 +67,16 @@ if (BS_DESKTOP AND BS_PHONE_CAMERA)
         endif()
     endif()
     target_compile_definitions(scanner_module PUBLIC BS_HAS_PHONE_CAMERA)
+    if (BS_PHONE_RELAY)
+        target_sources(scanner_module PRIVATE
+            phonecamerarelay.h
+            phonecamerarelay.cpp
+        )
+        target_link_libraries(scanner_module PRIVATE
+            Qt6::WebSockets
+        )
+        target_compile_definitions(scanner_module PUBLIC BS_HAS_PHONE_RELAY)
+    endif()
 endif()
 
 if (IOS AND (${Qt6_VERSION} VERSION_GREATER_EQUAL "6.8.0"))

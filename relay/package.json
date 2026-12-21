@@ -1,0 +1,10 @@
+{
+  "name": "brickstore-camera-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Workers + Durable Objects WebSocket Hibernation relay for BrickStore Phone Camera",
+  "scripts": {
+    "test": "node --test test/relay.test.js"
+  }
+}

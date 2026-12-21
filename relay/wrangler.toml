@@ -1,0 +1,16 @@
+# BrickStore Sorting Cockpit — Cloudflare Workers + Durable Objects Phone Camera Relay
+# Uses the WebSocket Hibernation API so idle rooms cost $0 duration.
+# No secrets or account IDs are committed here. Run `wrangler deploy` when ready.
+
+name = "brickstore-camera-relay"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[durable_objects]
+bindings = [
+  { name = "CAMERA_ROOMS", class_name = "CameraRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CameraRoom"]

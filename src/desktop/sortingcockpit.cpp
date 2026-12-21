@@ -1296,17 +1296,52 @@ void CockpitTopBar::showPhoneQrPopover()
     title->setAlignment(Qt::AlignCenter);
     lay->addWidget(title);
 
+    // Mode toggle: Cloud Relay | Local Wi-Fi
+    auto *modeRow = new QHBoxLayout();
+    modeRow->setSpacing(4);
+    auto *relayModeBtn = new QPushButton(tr("Cloud Relay"), pop);
+    relayModeBtn->setObjectName(u"CockpitPhoneQrRelayModeBtn"_qs);
+    relayModeBtn->setCheckable(true);
+    auto *localModeBtn = new QPushButton(tr("Local Wi-Fi"), pop);
+    localModeBtn->setObjectName(u"CockpitPhoneQrLocalModeBtn"_qs);
+    localModeBtn->setCheckable(true);
+    const QString modeBtnCss = isLight
+        ? u"QPushButton { padding: 4px 8px; font-size: 10.5px; } QPushButton:checked { background: #033D4F; color: #ffffff; border-color: #033D4F; }"_qs
+        : u"QPushButton { padding: 4px 8px; font-size: 10.5px; } QPushButton:checked { background: #033D4F; color: #EEAC28; border-color: #EEAC28; }"_qs;
+    relayModeBtn->setStyleSheet(modeBtnCss);
+    localModeBtn->setStyleSheet(modeBtnCss);
+    modeRow->addWidget(relayModeBtn, 1);
+    modeRow->addWidget(localModeBtn, 1);
+    lay->addLayout(modeRow);
+
+    auto *relayStatusLbl = new QLabel(pop);
+    relayStatusLbl->setObjectName(u"CockpitPhoneQrRelayStatus"_qs);
+    relayStatusLbl->setWordWrap(true);
+    relayStatusLbl->setAlignment(Qt::AlignCenter);
+    lay->addWidget(relayStatusLbl);
+
+    auto *relayUrlWrap = new QWidget(pop);
+    relayUrlWrap->setObjectName(u"CockpitPhoneQrRelayUrlWrap"_qs);
+    auto *relayUrlRow = new QHBoxLayout(relayUrlWrap);
+    relayUrlRow->setContentsMargins(0, 0, 0, 0);
+    relayUrlRow->setSpacing(4);
+    auto *relayUrlEdit = new QLineEdit(pop);
+    relayUrlEdit->setObjectName(u"CockpitPhoneQrRelayUrlEdit"_qs);
+    relayUrlEdit->setPlaceholderText(u"https://cam.paidtosort.com"_qs);
+#if defined(BS_HAS_PHONE_CAMERA)
+    if (m_quickAddBar)
+        relayUrlEdit->setText(m_quickAddBar->phoneRelayUrl());
+#endif
+    auto *relaySaveBtn = new QPushButton(tr("Save"), pop);
+    relaySaveBtn->setObjectName(u"CockpitPhoneQrRelaySaveBtn"_qs);
+    relayUrlRow->addWidget(relayUrlEdit, 1);
+    relayUrlRow->addWidget(relaySaveBtn, 0);
+    lay->addWidget(relayUrlWrap);
+
     auto *qrLbl = new QLabel(pop);
     qrLbl->setAlignment(Qt::AlignCenter);
     qrLbl->setFixedSize(196, 196);
     qrLbl->setStyleSheet(u"QLabel { background: #ffffff; border: 1px solid #d0d7de; border-radius: 8px; padding: 6px; }"_qs);
-#if defined(BS_HAS_PHONE_CAMERA)
-    if (m_quickAddBar && m_quickAddBar->phoneCameraServer()) {
-        const QImage qr = m_quickAddBar->phoneCameraServer()->qrImage(180);
-        if (!qr.isNull())
-            qrLbl->setPixmap(QPixmap::fromImage(qr));
-    }
-#endif
     lay->addWidget(qrLbl, 0, Qt::AlignHCenter);
 
     auto *tipLbl = new QLabel(
@@ -1323,20 +1358,18 @@ void CockpitTopBar::showPhoneQrPopover()
     wifiNote->setWordWrap(true);
     lay->addWidget(wifiNote);
 
-    const QString urlStr = m_quickAddBar ? m_quickAddBar->phoneSessionUrl() : QString();
     auto *urlRow = new QHBoxLayout();
     urlRow->setSpacing(6);
-    auto *urlEdit = new QLineEdit(urlStr.isEmpty() ? tr("Starting local camera server...") : urlStr, pop);
+    auto *urlEdit = new QLineEdit(pop);
     urlEdit->setObjectName(u"CockpitPhoneQrUrlEdit"_qs);
     urlEdit->setReadOnly(true);
-    urlEdit->setCursorPosition(0);
     auto *copyBtn = new QPushButton(tr("Copy"), pop);
     copyBtn->setObjectName(u"CockpitPhoneQrCopyBtn"_qs);
-    copyBtn->setEnabled(!urlStr.isEmpty());
-    connect(copyBtn, &QPushButton::clicked, pop, [copyBtn, urlStr]() {
-        if (!urlStr.isEmpty()) {
+    connect(copyBtn, &QPushButton::clicked, pop, [copyBtn, urlEdit]() {
+        const QString cur = urlEdit->text().trimmed();
+        if (cur.startsWith(u"http"_qs)) {
             if (auto *cb = QApplication::clipboard())
-                cb->setText(urlStr);
+                cb->setText(cur);
             copyBtn->setText(tr("Copied!"));
             QTimer::singleShot(1400, copyBtn, [copyBtn]() { copyBtn->setText(tr("Copy")); });
         }
@@ -1349,8 +1382,9 @@ void CockpitTopBar::showPhoneQrPopover()
     fwStatus->setObjectName(u"CockpitPhoneQrFirewallStatus"_qs);
     fwStatus->setWordWrap(true);
     fwStatus->setVisible(false);
+    QPushButton *fwBtn = nullptr;
 #if defined(Q_OS_WIN)
-    auto *fwBtn = new QPushButton(tr("Allow on Wi-Fi (Firewall)"), pop);
+    fwBtn = new QPushButton(tr("Allow on Wi-Fi (Firewall)"), pop);
     fwBtn->setObjectName(u"CockpitPhoneQrFirewallBtn"_qs);
     fwBtn->setCursor(Qt::PointingHandCursor);
     connect(fwBtn, &QPushButton::clicked, this, [this]() {
@@ -1364,6 +1398,64 @@ void CockpitTopBar::showPhoneQrPopover()
     lay->addWidget(fwBtn);
 #endif
     lay->addWidget(fwStatus);
+
+    auto refreshPopover = [this, relayModeBtn, localModeBtn, relayStatusLbl, relayUrlWrap,
+                           qrLbl, tipLbl, wifiNote, urlEdit, copyBtn, fwBtn]() {
+#if defined(BS_HAS_PHONE_CAMERA)
+        const bool relayMode = m_quickAddBar && m_quickAddBar->isPhoneRelayMode();
+        const bool relayActive = m_quickAddBar && m_quickAddBar->isPhoneRelayActive();
+        relayModeBtn->setChecked(relayMode);
+        localModeBtn->setChecked(!relayMode);
+        relayUrlWrap->setVisible(relayMode);
+        relayStatusLbl->setVisible(relayMode);
+        if (relayMode && m_quickAddBar) {
+            relayStatusLbl->setText(m_quickAddBar->phoneRelayStatusText());
+            relayStatusLbl->setStyleSheet(relayActive
+                ? u"QLabel { color: #22c55e; font-size: 10.5px; font-weight: 700; }"_qs
+                : u"QLabel { color: #eab308; font-size: 10.5px; font-weight: 600; }"_qs);
+        }
+        tipLbl->setVisible(!relayActive);
+        wifiNote->setVisible(!relayActive);
+        if (fwBtn)
+            fwBtn->setVisible(!relayActive);
+
+        const QString u = m_quickAddBar ? m_quickAddBar->phoneSessionUrl() : QString();
+        urlEdit->setText(u.isEmpty() ? tr("Starting camera server...") : u);
+        urlEdit->setCursorPosition(0);
+        copyBtn->setEnabled(!u.isEmpty());
+        if (m_quickAddBar) {
+            const QImage qr = m_quickAddBar->phoneSessionQrImage(180);
+            if (!qr.isNull())
+                qrLbl->setPixmap(QPixmap::fromImage(qr));
+        }
+#else
+        Q_UNUSED(relayModeBtn); Q_UNUSED(localModeBtn); Q_UNUSED(relayStatusLbl);
+        Q_UNUSED(relayUrlWrap); Q_UNUSED(qrLbl); Q_UNUSED(tipLbl); Q_UNUSED(wifiNote);
+        Q_UNUSED(urlEdit); Q_UNUSED(copyBtn); Q_UNUSED(fwBtn);
+#endif
+    };
+
+#if defined(BS_HAS_PHONE_CAMERA)
+    connect(relayModeBtn, &QPushButton::clicked, pop, [this, refreshPopover]() {
+        if (m_quickAddBar)
+            m_quickAddBar->setPhoneRelayMode(true);
+        refreshPopover();
+    });
+    connect(localModeBtn, &QPushButton::clicked, pop, [this, refreshPopover]() {
+        if (m_quickAddBar)
+            m_quickAddBar->setPhoneRelayMode(false);
+        refreshPopover();
+    });
+    connect(relaySaveBtn, &QPushButton::clicked, pop, [this, relayUrlEdit, refreshPopover]() {
+        if (m_quickAddBar)
+            m_quickAddBar->setPhoneRelayUrl(relayUrlEdit->text());
+        refreshPopover();
+    });
+    if (m_quickAddBar) {
+        connect(m_quickAddBar, &QuickAddBar::phoneRelayStateChanged, pop, refreshPopover);
+    }
+#endif
+    refreshPopover();
 
     auto *btnRow = new QHBoxLayout();
     auto *discBtn = new QPushButton(tr("Disconnect"), pop);

@@ -70,6 +70,11 @@
 #include "common/config.h"
 #include "scanner/barcodedecoder.h"
 #include "scanner/phonecamera.h"
+#if defined(BS_HAS_PHONE_RELAY)
+#  include <QWebSocket>
+#  include <QWebSocketServer>
+#  include "scanner/phonecamerarelay.h"
+#endif
 #include <QStackedWidget>
 #include <QScrollArea>
 #include <QAbstractButton>
@@ -7369,6 +7374,129 @@ private slots:
 
         tb->setFirewallLauncherForTest({});
         mw->setSortingCockpitMode(false);
+    }
+
+    void testReleaseV29CloudRelayClientAndFallback()
+    {
+#if !defined(BS_HAS_PHONE_RELAY)
+        QSKIP("BS_HAS_PHONE_RELAY not enabled");
+#else
+        // 1) URL builder checks (https -> wss / https pairing URL)
+        const QUrl wsUrl = Scanner::PhoneCameraRelayClient::buildDesktopWsUrl(
+            u"https://cam.paidtosort.com/"_qs, u"room_abc123"_qs, u"test_aaaaaaaaaaaa"_qs);
+        QCOMPARE(wsUrl.toString(), u"wss://cam.paidtosort.com/ws/desktop/room_abc123?token=test_aaaaaaaaaaaa"_qs);
+        const QUrl pairUrl = Scanner::PhoneCameraRelayClient::buildPairingUrl(
+            u"https://cam.paidtosort.com"_qs, u"room_abc123"_qs, u"test_aaaaaaaaaaaa"_qs);
+        QCOMPARE(pairUrl.toString(), u"https://cam.paidtosort.com/s/room_abc123?k=test_aaaaaaaaaaaa"_qs);
+
+        // 2) In-process loopback WebSocket server acting as the Cloudflare relay
+        QWebSocketServer server(u"TestRelay"_qs, QWebSocketServer::NonSecureMode);
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        QPointer<QWebSocket> serverPeer;
+        QStringList receivedByPhone;
+        connect(&server, &QWebSocketServer::newConnection, &server, [&server, &serverPeer, &receivedByPhone]() {
+            serverPeer = server.nextPendingConnection();
+            connect(serverPeer, &QWebSocket::textMessageReceived, serverPeer, [&receivedByPhone](const QString &m) {
+                if (m != u"ping"_qs)
+                    receivedByPhone.append(m);
+            });
+        });
+
+        const QString localRelayBase = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+        Scanner::PhoneCameraRelayClient client;
+        QImage gotImage;
+        QString gotDrawer;
+        QString gotAction;
+        connect(&client, &Scanner::PhoneCameraRelayClient::imageReceived, &client,
+                [&gotImage](const QImage &img) { gotImage = img; });
+        connect(&client, &Scanner::PhoneCameraRelayClient::drawerCodeReceived, &client,
+                [&gotDrawer](const QString &code) { gotDrawer = code; });
+        connect(&client, &Scanner::PhoneCameraRelayClient::actionRequested, &client,
+                [&gotAction](const QString &act, int) { gotAction = act; });
+
+        client.start(localRelayBase);
+        QTRY_VERIFY_WITH_TIMEOUT(client.isConnected() && !serverPeer.isNull(), 3000);
+        QVERIFY(client.pairingUrl().toString().contains(u"/s/"_qs + client.roomId() + u"?k="_qs + client.token()));
+        QVERIFY(!client.qrImage(180).isNull());
+
+        // Phone connected notification
+        serverPeer->sendTextMessage(uR"({"type":"phone_connected"})"_qs);
+        QTRY_VERIFY_WITH_TIMEOUT(client.isPhoneConnected(), 2000);
+
+        // Binary JPEG frame from simulated phone reaches imageReceived cleanly
+        QImage srcImg(32, 24, QImage::Format_RGB32);
+        srcImg.fill(Qt::red);
+        QByteArray jpegBytes;
+        QBuffer buf(&jpegBytes);
+        buf.open(QIODevice::WriteOnly);
+        QVERIFY(srcImg.save(&buf, "JPG"));
+        serverPeer->sendBinaryMessage(jpegBytes);
+        QTRY_VERIFY_WITH_TIMEOUT(!gotImage.isNull(), 2000);
+        QCOMPARE(gotImage.size(), QSize(32, 24));
+
+        // JSON commands from phone -> desktop
+        serverPeer->sendTextMessage(uR"({"type":"command","action":"barcode","code":"A0064"})"_qs);
+        serverPeer->sendTextMessage(uR"({"type":"command","action":"plus_one"})"_qs);
+        QTRY_COMPARE_WITH_TIMEOUT(gotDrawer, u"A0064"_qs, 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(gotAction, u"plus1"_qs, 2000);
+
+        // Desktop recognition JSON -> simulated phone
+        client.sendResultJson({
+            { u"partId"_qs, u"3001"_qs },
+            { u"partName"_qs, u"Brick 2 x 4"_qs },
+            { u"confidence"_qs, 0.97 },
+            { u"activeDrawer"_qs, u"A0064"_qs },
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(!receivedByPhone.isEmpty(), 2000);
+        const QJsonObject phoneMsg = QJsonDocument::fromJson(receivedByPhone.constLast().toUtf8()).object();
+        QCOMPARE(phoneMsg.value(u"partId"_qs).toString(), u"3001"_qs);
+        QCOMPARE(phoneMsg.value(u"activeDrawer"_qs).toString(), u"A0064"_qs);
+
+        client.stop();
+
+        // 3) QuickAddBar + Phone QR popover integration & fallback to Local Wi-Fi
+        auto *mw = MainWindow::inst();
+        auto *qab = mw->quickAddBar();
+        QVERIFY(mw && qab);
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+        QVERIFY(qab->startPhoneCameraServer());
+
+        qab->setPhoneRelayUrl(localRelayBase);
+        qab->setPhoneRelayMode(true);
+        QTRY_VERIFY_WITH_TIMEOUT(qab->isPhoneRelayActive(), 3000);
+        QVERIFY(qab->phoneSessionUrl().contains(u"?k="_qs));
+
+        // Open Phone QR popover, verify mode toggle & live URL, then fall back to Local Wi-Fi
+        auto *tb = mw->cockpitTopBar();
+        QVERIFY(tb);
+        tb->showPhoneQrPopover();
+        waitMs(60);
+        QVERIFY(tb->phoneQrPopover());
+        auto *urlEdit = tb->phoneQrPopover()->findChild<QLineEdit *>(u"CockpitPhoneQrUrlEdit"_qs);
+        QVERIFY(urlEdit);
+        QVERIFY(urlEdit->text().contains(u"?k="_qs));
+
+        // Switch to Local Wi-Fi -> falls back cleanly to local server URL
+        qab->setPhoneRelayMode(false);
+        waitMs(60);
+        QVERIFY(!qab->isPhoneRelayActive());
+        QVERIFY(!qab->phoneSessionUrl().contains(u"?k="_qs));
+        QVERIFY(!urlEdit->text().contains(u"?k="_qs));
+
+        // Unreachable relay URL -> falls back cleanly to Local Wi-Fi
+        qab->setPhoneRelayUrl(QString());
+        qab->setPhoneRelayMode(true);
+        waitMs(60);
+        QVERIFY(!qab->isPhoneRelayActive());
+        QVERIFY(qab->phoneRelayStatusText().contains(u"Local Wi-Fi"_qs));
+
+        tb->dismissPhoneQrPopover();
+        qab->setPhoneRelayMode(false);
+        qab->stopPhoneCamera();
+        mw->setSortingCockpitMode(false);
+        server.close();
+#endif
     }
 };
 

@@ -144,5 +144,9 @@ if (WIN32)
     target_link_libraries(tst_inlineadd PRIVATE user32 advapi32 wininet version)
 endif()
 
+if (BS_PHONE_RELAY)
+    target_link_libraries(tst_inlineadd PRIVATE Qt6::WebSockets)
+endif()
+
 add_test(NAME tst_inlineadd COMMAND tst_inlineadd)
 set_tests_properties(tst_inlineadd PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
