@@ -41,6 +41,7 @@ class CockpitTopBar;
 class CockpitColorPickerWidget;
 QT_FORWARD_DECLARE_CLASS(QShortcut)
 class CockpitHelpController;
+class CockpitBottomShelfWidget;
 class CockpitInspectorWidget;
 class CockpitTableActionStrip;
 class ScriptManager;
@@ -100,6 +101,7 @@ public:
         PartOutColorCleanup = 5,
         FlatCatalogNoDrawers = 6,
         WideVisualCatalog = 7,
+        BottomShelfStudio = 8,
     };
 
     DrawerRailWidget *drawerRail() const { return m_drawerRail; }
@@ -110,6 +112,8 @@ public:
     QDockWidget *cockpitWebcamDock() const { return m_dockWebcam; }
     QDockWidget *cockpitScannerDock() const { return m_dockScanner; }
     QDockWidget *cockpitShutterDock() const { return m_dockShutter; }
+    QDockWidget *cockpitBottomShelfDock() const { return m_dockBottomShelf; }
+    CockpitBottomShelfWidget *cockpitBottomShelfWidget() const { return m_bottomShelf; }
     CockpitHelpController *cockpitHelpController() const { return m_cockpitHelp; }
     CockpitColorPickerWidget *cockpitColorPickerWidget() const { return m_colorPickerWidget; }
     QMainWindow *cockpitMainWindow() const { return m_cockpitMainWindow; }
@@ -202,6 +206,8 @@ private:
     QDockWidget *m_dockDrawers = nullptr;
     QDockWidget *m_dockScanner = nullptr;
     QDockWidget *m_dockShutter = nullptr;
+    QDockWidget *m_dockBottomShelf = nullptr;
+    CockpitBottomShelfWidget *m_bottomShelf = nullptr;
     QDockWidget *m_dockViewer3D = nullptr;
     QDockWidget *m_dockVariants = nullptr;
     QDockWidget *m_dockAnalytics = nullptr;

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include <QApplication>
-#include <QDockWidget>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -11,11 +11,12 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
-#include <QScreen>
+#include <QScrollArea>
+#include <QStackedWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
 
-#include "cockpithelp.h"
+#include "desktop/cockpithelp.h"
 
 // ============================================================================
 // CockpitHelpHighlightOverlay
@@ -31,35 +32,58 @@ CockpitHelpHighlightOverlay::CockpitHelpHighlightOverlay(QWidget *parent)
     hide();
 }
 
-void CockpitHelpHighlightOverlay::highlightTarget(QWidget *target)
+void CockpitHelpHighlightOverlay::setTargetRect(const QRect &rectInParent, const QString &label)
 {
-    if (!target || !parentWidget() || !target->isVisible()) {
-        clearHighlight();
-        return;
-    }
-    setGeometry(parentWidget()->rect());
-    const QPoint topLeft = parentWidget()->mapFromGlobal(target->mapToGlobal(QPoint(0, 0)));
-    m_targetRect = QRect(topLeft, target->size()).adjusted(1, 1, -1, -1);
+    m_targetRect = rectInParent;
+    m_label = label;
+    if (parentWidget())
+        setGeometry(parentWidget()->rect());
     show();
     raise();
     update();
 }
 
-void CockpitHelpHighlightOverlay::clearHighlight()
+void CockpitHelpHighlightOverlay::clearTarget()
 {
     m_targetRect = QRect();
+    m_label.clear();
     hide();
 }
 
 void CockpitHelpHighlightOverlay::paintEvent(QPaintEvent *)
 {
-    if (!m_targetRect.isValid())
+    if (!m_targetRect.isValid() || m_targetRect.isEmpty())
         return;
+
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    p.setBrush(QColor(238, 172, 40, 26));
+
+    const QRectF r = QRectF(m_targetRect).adjusted(-2.0, -2.0, 2.0, 2.0);
+    p.setPen(QPen(QColor(238, 172, 40, 90), 6.0));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(r.adjusted(-1.0, -1.0, 1.0, 1.0), 9.0, 9.0);
+
     p.setPen(QPen(QColor(u"#EEAC28"_qs), 2.5));
-    p.drawRoundedRect(QRectF(m_targetRect), 7.0, 7.0);
+    p.setBrush(QColor(238, 172, 40, 24));
+    p.drawRoundedRect(r, 8.0, 8.0);
+
+    if (!m_label.isEmpty()) {
+        QFont f = font();
+        f.setPointSize(9);
+        f.setBold(true);
+        p.setFont(f);
+        const QFontMetrics fm(f);
+        const int pw = fm.horizontalAdvance(m_label) + 14;
+        const int ph = fm.height() + 6;
+        const int lx = std::clamp(int(r.left()), 6, std::max(6, width() - pw - 6));
+        const int ly = (r.top() - ph - 4 >= 6) ? int(r.top() - ph - 4) : int(r.bottom() + 4);
+        const QRect pill(lx, ly, pw, ph);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(u"#EEAC28"_qs));
+        p.drawRoundedRect(pill, 5.0, 5.0);
+        p.setPen(QColor(u"#111827"_qs));
+        p.drawText(pill, Qt::AlignCenter, m_label);
+    }
 }
 
 // ============================================================================
@@ -70,16 +94,42 @@ CockpitHelpCard::CockpitHelpCard(QWidget *parent)
     : QFrame(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
 {
     setObjectName(u"CockpitHelpCard"_qs);
-    setFrameShape(QFrame::StyledPanel);
-    setFixedWidth(340);
+    setAttribute(Qt::WA_ShowWithoutActivating, true);
+    setFixedWidth(410);
+    setMaximumHeight(540);
+    setStyleSheet(
+        u"QFrame#CockpitHelpCard { background: #161b22; color: #e6edf3; border: 1.5px solid #EEAC28; border-radius: 10px; }"
+        "QLabel#CockpitHelpCategoryBadge { background: #1f2937; color: #79c0ff; border: 1px solid #30363d; border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 700; }"
+        "QLabel#CockpitHelpTitle { color: #EEAC28; font-size: 14px; font-weight: 700; }"
+        "QLabel#CockpitHelpStep { color: #8b949e; font-size: 11px; font-weight: 700; }"
+        "QLabel#CockpitHelpSummary { color: #e6edf3; font-size: 12px; }"
+        "QLabel#CockpitHelpHowTo { color: #c9d1d9; font-size: 11px; background: #0d1117; border: 1px solid #21262d; border-radius: 6px; padding: 6px 8px; }"
+        "QLabel#CockpitHelpTip { color: #fde68a; font-size: 11px; background: #261e0e; border: 1px solid #594418; border-radius: 6px; padding: 6px 8px; }"
+        "QLineEdit#CockpitHelpSearch { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 4px 8px; font-size: 12px; }"
+        "QLineEdit#CockpitHelpSearch:focus { border-color: #EEAC28; }"
+        "QListWidget { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; font-size: 11px; }"
+        "QListWidget::item { padding: 4px 6px; }"
+        "QListWidget::item:selected, QListWidget::item:hover { background: #21262d; color: #EEAC28; }"
+        "QPushButton { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 600; }"
+        "QPushButton:hover { border-color: #EEAC28; color: #ffffff; }"
+        "QPushButton#CockpitHelpTourBtn, QPushButton#CockpitHelpTourNextBtn { background: #EEAC28; color: #111827; border-color: #EEAC28; font-weight: 700; }"
+        "QToolButton[helpPill=\"true\"] { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 5px; padding: 2px 7px; font-size: 10px; font-weight: 600; }"
+        "QToolButton[helpPill=\"true\"]:hover { border-color: #EEAC28; color: #ffffff; }"
+        "QToolButton[helpPill=\"true\"]:checked { background: #2b2416; color: #EEAC28; border-color: #EEAC28; }"_qs);
 
     auto *lay = new QVBoxLayout(this);
     lay->setContentsMargins(12, 10, 12, 10);
-    lay->setSpacing(7);
+    lay->setSpacing(6);
 
+    // Header row
     auto *hdr = new QHBoxLayout();
     hdr->setContentsMargins(0, 0, 0, 0);
     hdr->setSpacing(6);
+
+    m_categoryBadge = new QLabel(this);
+    m_categoryBadge->setObjectName(u"CockpitHelpCategoryBadge"_qs);
+    m_categoryBadge->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    hdr->addWidget(m_categoryBadge, 0);
 
     m_titleLabel = new QLabel(this);
     m_titleLabel->setObjectName(u"CockpitHelpTitle"_qs);
@@ -91,46 +141,114 @@ CockpitHelpCard::CockpitHelpCard(QWidget *parent)
     m_stepLabel->setVisible(false);
     hdr->addWidget(m_stepLabel, 0);
 
+    m_browseBtn = new QToolButton(this);
+    m_browseBtn->setObjectName(u"CockpitHelpBrowseBtn"_qs);
+    m_browseBtn->setProperty("helpPill", true);
+    m_browseBtn->setCheckable(true);
+    m_browseBtn->setText(tr("Browse All"));
+    m_browseBtn->setToolTip(tr("Browse all help topics grouped by category"));
+    m_browseBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_browseBtn, &QToolButton::toggled, this, &CockpitHelpCard::setBrowseMode);
+    hdr->addWidget(m_browseBtn, 0);
+
     m_closeBtn = new QToolButton(this);
     m_closeBtn->setObjectName(u"CockpitHelpCloseBtn"_qs);
     m_closeBtn->setText(u"×"_qs);
+    m_closeBtn->setFixedSize(22, 22);
     m_closeBtn->setCursor(Qt::PointingHandCursor);
-    m_closeBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    m_closeBtn->setToolTip(tr("Exit Help Mode (Esc)"));
+    m_closeBtn->setStyleSheet(
+        u"QToolButton { background: transparent; color: #8b949e; border: none; font-size: 14px; font-weight: 700; }"
+        "QToolButton:hover { color: #ffffff; }"_qs);
     connect(m_closeBtn, &QToolButton::clicked, this, &CockpitHelpCard::closeHelpRequested);
     hdr->addWidget(m_closeBtn, 0);
     lay->addLayout(hdr);
 
-    m_summaryLabel = new QLabel(this);
+    // Body stack: Page 0 = Detail view, Page 1 = Browse All Topics
+    m_bodyStack = new QStackedWidget(this);
+
+    auto *detailPage = new QWidget(this);
+    auto *detLay = new QVBoxLayout(detailPage);
+    detLay->setContentsMargins(0, 0, 0, 0);
+    detLay->setSpacing(6);
+
+    m_summaryLabel = new QLabel(detailPage);
     m_summaryLabel->setObjectName(u"CockpitHelpSummary"_qs);
     m_summaryLabel->setWordWrap(true);
-    lay->addWidget(m_summaryLabel);
+    detLay->addWidget(m_summaryLabel);
 
-    m_tipLabel = new QLabel(this);
+    m_howToLabel = new QLabel(detailPage);
+    m_howToLabel->setObjectName(u"CockpitHelpHowTo"_qs);
+    m_howToLabel->setWordWrap(true);
+    detLay->addWidget(m_howToLabel);
+
+    m_tipLabel = new QLabel(detailPage);
     m_tipLabel->setObjectName(u"CockpitHelpTip"_qs);
     m_tipLabel->setWordWrap(true);
-    lay->addWidget(m_tipLabel);
+    detLay->addWidget(m_tipLabel);
 
+    m_relatedHost = new QWidget(detailPage);
+    m_relatedHost->setObjectName(u"CockpitHelpRelatedHost"_qs);
+    m_relatedLayout = new QHBoxLayout(m_relatedHost);
+    m_relatedLayout->setContentsMargins(0, 0, 0, 0);
+    m_relatedLayout->setSpacing(4);
+    m_relatedHost->setVisible(false);
+    detLay->addWidget(m_relatedHost);
+    m_bodyStack->addWidget(detailPage);
+
+    auto *browsePage = new QWidget(this);
+    auto *brLay = new QVBoxLayout(browsePage);
+    brLay->setContentsMargins(0, 0, 0, 0);
+    brLay->setSpacing(5);
+
+    auto *catScroll = new QScrollArea(browsePage);
+    catScroll->setFrameShape(QFrame::NoFrame);
+    catScroll->setWidgetResizable(true);
+    catScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    catScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    catScroll->setFixedHeight(32);
+    m_catPillsHost = new QWidget(catScroll);
+    m_catPillsLayout = new QHBoxLayout(m_catPillsHost);
+    m_catPillsLayout->setContentsMargins(0, 0, 0, 0);
+    m_catPillsLayout->setSpacing(4);
+    catScroll->setWidget(m_catPillsHost);
+    brLay->addWidget(catScroll);
+
+    m_browseList = new QListWidget(browsePage);
+    m_browseList->setObjectName(u"CockpitHelpBrowseList"_qs);
+    m_browseList->setMinimumHeight(190);
+    m_browseList->setMaximumHeight(240);
+    connect(m_browseList, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        if (item) {
+            const QString id = item->data(Qt::UserRole).toString();
+            setBrowseMode(false);
+            emit searchResultPicked(id);
+        }
+    });
+    brLay->addWidget(m_browseList, 1);
+    m_bodyStack->addWidget(browsePage);
+    lay->addWidget(m_bodyStack);
+
+    // Search box ("Ask about this...")
     m_searchEdit = new QLineEdit(this);
-    m_searchEdit->setObjectName(u"CockpitHelpSearchEdit"_qs);
-    m_searchEdit->setPlaceholderText(tr("Ask about this… (e.g. color, drawer, variant, sound, layout)"));
+    m_searchEdit->setObjectName(u"CockpitHelpSearch"_qs);
+    m_searchEdit->setPlaceholderText(tr("Ask about this… (e.g. part out, shutter, fig, rare, color)"));
     m_searchEdit->setClearButtonEnabled(true);
     connect(m_searchEdit, &QLineEdit::textChanged, this, &CockpitHelpCard::searchQueryChanged);
     lay->addWidget(m_searchEdit);
 
     m_resultsList = new QListWidget(this);
-    m_resultsList->setObjectName(u"CockpitHelpSearchResults"_qs);
-    m_resultsList->setMaximumHeight(120);
+    m_resultsList->setObjectName(u"CockpitHelpResults"_qs);
+    m_resultsList->setMaximumHeight(110);
     m_resultsList->setVisible(false);
     connect(m_resultsList, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
-        if (!item)
-            return;
-        const QString id = item->data(Qt::UserRole).toString();
-        if (!id.isEmpty())
-            emit entrySelected(id);
+        if (item) {
+            setBrowseMode(false);
+            emit searchResultPicked(item->data(Qt::UserRole).toString());
+        }
     });
     lay->addWidget(m_resultsList);
 
+    // Bottom tour bar
     auto *foot = new QHBoxLayout();
     foot->setContentsMargins(0, 2, 0, 0);
     foot->setSpacing(6);
@@ -138,101 +256,215 @@ CockpitHelpCard::CockpitHelpCard(QWidget *parent)
     m_tourBtn = new QPushButton(tr("60-sec Guided Tour →"), this);
     m_tourBtn->setObjectName(u"CockpitHelpTourBtn"_qs);
     m_tourBtn->setCursor(Qt::PointingHandCursor);
-    m_tourBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     connect(m_tourBtn, &QPushButton::clicked, this, &CockpitHelpCard::startTourRequested);
-    foot->addWidget(m_tourBtn, 0);
+    foot->addWidget(m_tourBtn);
 
     m_tourNextBtn = new QPushButton(tr("Next →"), this);
     m_tourNextBtn->setObjectName(u"CockpitHelpTourNextBtn"_qs);
     m_tourNextBtn->setCursor(Qt::PointingHandCursor);
-    m_tourNextBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_tourNextBtn->setVisible(false);
     connect(m_tourNextBtn, &QPushButton::clicked, this, &CockpitHelpCard::nextTourStepRequested);
-    foot->addWidget(m_tourNextBtn, 0);
+    foot->addWidget(m_tourNextBtn);
 
     m_tourDoneBtn = new QPushButton(tr("Done"), this);
     m_tourDoneBtn->setObjectName(u"CockpitHelpTourDoneBtn"_qs);
     m_tourDoneBtn->setCursor(Qt::PointingHandCursor);
-    m_tourDoneBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_tourDoneBtn->setVisible(false);
     connect(m_tourDoneBtn, &QPushButton::clicked, this, &CockpitHelpCard::endTourRequested);
-    foot->addWidget(m_tourDoneBtn, 0);
+    foot->addWidget(m_tourDoneBtn);
 
     foot->addStretch(1);
     lay->addLayout(foot);
 
-    applyTheme();
+    showWelcome();
 }
 
-void CockpitHelpCard::applyTheme()
+void CockpitHelpCard::setEntries(const QVector<CockpitHelpEntry> &allEntries)
 {
-    const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
-    const QString bg     = dark ? u"#161b22"_qs : u"#ffffff"_qs;
-    const QString tipBg  = dark ? u"#1f2630"_qs : u"#f1f5f9"_qs;
-    const QString border = u"#EEAC28"_qs;
-    const QString mutedB = dark ? u"#30363d"_qs : u"#cbd5e1"_qs;
-    const QString text   = dark ? u"#e6edf3"_qs : u"#0f172a"_qs;
-    const QString muted  = dark ? u"#9ba6b2"_qs : u"#475569"_qs;
-    const QString teal   = u"#1a7f8a"_qs;
+    m_allEntries = allEntries;
 
-    setStyleSheet(QStringLiteral(R"(
-        QFrame#CockpitHelpCard { background: %1; color: %5; border: 2px solid %3; border-radius: 10px; }
-        QLabel#CockpitHelpTitle { color: %5; font-size: 13px; font-weight: 800; }
-        QLabel#CockpitHelpStep { color: %3; font-size: 11px; font-weight: 700; }
-        QLabel#CockpitHelpSummary { color: %5; font-size: 12px; }
-        QLabel#CockpitHelpTip { background: %2; color: %6; border-left: 3px solid %3; border-radius: 4px; padding: 6px 8px; font-size: 11px; }
-        QLineEdit#CockpitHelpSearchEdit { background: %2; color: %5; border: 1px solid %4; border-radius: 6px; padding: 5px 8px; font-size: 11px; }
-        QLineEdit#CockpitHelpSearchEdit:focus { border-color: %3; }
-        QListWidget#CockpitHelpSearchResults { background: %2; color: %5; border: 1px solid %4; border-radius: 6px; font-size: 11px; }
-        QListWidget#CockpitHelpSearchResults::item { padding: 4px 6px; }
-        QListWidget#CockpitHelpSearchResults::item:hover, QListWidget#CockpitHelpSearchResults::item:selected { background: %7; color: #ffffff; }
-        QPushButton#CockpitHelpTourBtn, QPushButton#CockpitHelpTourNextBtn { background: %7; color: #ffffff; border: none; border-radius: 6px; padding: 5px 10px; font-size: 11px; font-weight: 700; }
-        QPushButton#CockpitHelpTourDoneBtn, QToolButton#CockpitHelpCloseBtn { background: %2; color: %5; border: 1px solid %4; border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600; }
-    )").arg(bg, tipBg, border, mutedB, text, muted, teal));
+    // Build category pills
+    while (QLayoutItem *li = m_catPillsLayout->takeAt(0)) {
+        if (QWidget *w = li->widget())
+            w->deleteLater();
+        delete li;
+    }
+
+    QStringList cats { tr("All") };
+    for (const auto &e : m_allEntries) {
+        if (!e.category.isEmpty() && !cats.contains(e.category))
+            cats.append(e.category);
+    }
+
+    for (const QString &cat : cats) {
+        auto *b = new QToolButton(m_catPillsHost);
+        b->setProperty("helpPill", true);
+        b->setCheckable(true);
+        b->setText(cat);
+        b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setChecked(cat == tr("All"));
+        connect(b, &QToolButton::clicked, this, [this, cat]() {
+            setBrowseCategory(cat == tr("All") ? QString() : cat);
+        });
+        m_catPillsLayout->addWidget(b);
+    }
+    m_catPillsLayout->addStretch(1);
+    rebuildBrowseList();
 }
 
-void CockpitHelpCard::showEntry(const CockpitHelpEntry &entry, const QPoint &globalAnchor,
-                                int tourStep, int tourTotal)
+void CockpitHelpCard::setBrowseMode(bool on)
 {
-    applyTheme();
+    if (m_browseBtn) {
+        const QSignalBlocker b(m_browseBtn);
+        m_browseBtn->setChecked(on);
+    }
+    if (m_bodyStack)
+        m_bodyStack->setCurrentIndex(on ? 1 : 0);
+    if (on) {
+        m_categoryBadge->setText(tr("All Topics (%1)").arg(m_allEntries.size()));
+        m_titleLabel->setText(tr("Browse Sorting Cockpit Help"));
+        rebuildBrowseList();
+    }
+    adjustSize();
+}
+
+bool CockpitHelpCard::isBrowseMode() const
+{
+    return m_bodyStack && m_bodyStack->currentIndex() == 1;
+}
+
+void CockpitHelpCard::setBrowseCategory(const QString &category)
+{
+    m_activeCategory = category;
+    for (auto *b : m_catPillsHost->findChildren<QToolButton *>()) {
+        const bool match = (category.isEmpty() && b->text() == tr("All")) || (b->text() == category);
+        b->setChecked(match);
+    }
+    rebuildBrowseList();
+}
+
+void CockpitHelpCard::rebuildBrowseList()
+{
+    if (!m_browseList)
+        return;
+    m_browseList->clear();
+    for (const auto &e : m_allEntries) {
+        if (!m_activeCategory.isEmpty() && e.category != m_activeCategory)
+            continue;
+        auto *item = new QListWidgetItem(
+            tr("[%1] %2 — %3").arg(e.category, e.title, e.summary.left(68)), m_browseList);
+        item->setData(Qt::UserRole, e.id);
+    }
+}
+
+void CockpitHelpCard::rebuildRelatedChips(const QStringList &relatedIds)
+{
+    while (QLayoutItem *li = m_relatedLayout->takeAt(0)) {
+        if (QWidget *w = li->widget())
+            w->deleteLater();
+        delete li;
+    }
+    if (relatedIds.isEmpty()) {
+        m_relatedHost->setVisible(false);
+        return;
+    }
+    auto *lbl = new QLabel(tr("Related:"), m_relatedHost);
+    lbl->setStyleSheet(u"color: #8b949e; font-size: 10px; font-weight: 700;"_qs);
+    m_relatedLayout->addWidget(lbl);
+
+    int added = 0;
+    for (const QString &rid : relatedIds) {
+        for (const auto &e : m_allEntries) {
+            if (e.id == rid) {
+                auto *chip = new QToolButton(m_relatedHost);
+                chip->setObjectName(u"CockpitHelpRelated_%1"_qs.arg(rid));
+                chip->setProperty("helpPill", true);
+                chip->setText(e.title);
+                chip->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+                chip->setCursor(Qt::PointingHandCursor);
+                connect(chip, &QToolButton::clicked, this, [this, rid]() {
+                    emit relatedTopicPicked(rid);
+                });
+                m_relatedLayout->addWidget(chip);
+                ++added;
+                break;
+            }
+        }
+        if (added >= 3)
+            break;
+    }
+    m_relatedLayout->addStretch(1);
+    m_relatedHost->setVisible(added > 0);
+}
+
+void CockpitHelpCard::showEntry(const CockpitHelpEntry &entry, int tourStep, int tourTotal)
+{
+    m_currentEntryId = entry.id;
+    setBrowseMode(false);
+    m_categoryBadge->setText(entry.category.isEmpty() ? tr("Help") : entry.category);
+    m_categoryBadge->setVisible(true);
     m_titleLabel->setText(entry.title);
     m_summaryLabel->setText(entry.summary);
-    m_tipLabel->setText(tr("Pro Tip: %1").arg(entry.proTip));
-    m_tipLabel->setVisible(!entry.proTip.isEmpty());
+
+    if (!entry.howToSteps.isEmpty()) {
+        QStringList numbered;
+        for (int i = 0; i < entry.howToSteps.size(); ++i)
+            numbered.append(tr("%1. %2").arg(i + 1).arg(entry.howToSteps.at(i)));
+        m_howToLabel->setText(tr("<b>How to use it:</b><br>%1").arg(numbered.join(u"<br>"_qs)));
+        m_howToLabel->setVisible(true);
+    } else {
+        m_howToLabel->setVisible(false);
+    }
+
+    if (!entry.proTip.isEmpty()) {
+        m_tipLabel->setText(tr("<b>Shortcuts & Pro Tip:</b> %1").arg(entry.proTip));
+        m_tipLabel->setVisible(true);
+    } else {
+        m_tipLabel->setVisible(false);
+    }
+
+    rebuildRelatedChips(entry.relatedIds);
 
     const bool inTour = (tourStep >= 0 && tourTotal > 0);
     m_stepLabel->setVisible(inTour);
     if (inTour)
-        m_stepLabel->setText(tr("Step %1 of %2").arg(tourStep + 1).arg(tourTotal));
+        m_stepLabel->setText(tr("%1 / %2").arg(tourStep + 1).arg(tourTotal));
+
     m_tourBtn->setVisible(!inTour);
     m_tourNextBtn->setVisible(inTour && (tourStep + 1 < tourTotal));
     m_tourDoneBtn->setVisible(inTour);
-
     adjustSize();
-    QPoint pos = globalAnchor + QPoint(12, 12);
-    if (QScreen *scr = QApplication::screenAt(globalAnchor)) {
-        const QRect avail = scr->availableGeometry();
-        if (pos.x() + width() > avail.right() - 8)
-            pos.setX(std::max(avail.left() + 8, globalAnchor.x() - width() - 12));
-        if (pos.y() + height() > avail.bottom() - 8)
-            pos.setY(std::max(avail.top() + 8, avail.bottom() - height() - 8));
-    }
-    move(pos);
-    show();
-    raise();
 }
 
-void CockpitHelpCard::setSearchResults(const QVector<CockpitHelpEntry> &results)
+void CockpitHelpCard::showWelcome()
 {
-    m_resultsList->clear();
-    for (const auto &e : results) {
-        auto *it = new QListWidgetItem(e.title + u" — "_qs + e.summary.left(54));
-        it->setData(Qt::UserRole, e.id);
-        m_resultsList->addItem(it);
-    }
-    m_resultsList->setVisible(!results.isEmpty());
+    m_currentEntryId.clear();
+    setBrowseMode(false);
+    m_categoryBadge->setText(tr("Interactive Guide"));
+    m_categoryBadge->setVisible(true);
+    m_titleLabel->setText(tr("Click anything to learn what it does"));
+    m_summaryLabel->setText(tr("Hover or click any button, dock, slider, or panel in Sorting Cockpit to see step-by-step instructions and shortcuts."));
+    m_howToLabel->setText(tr("<b>How to use Help Mode:</b><br>"
+                             "1. Click any control on screen to inspect it.<br>"
+                             "2. Click <b>Browse All</b> above to read all %1 topics by category.<br>"
+                             "3. Type any question below to jump straight to that feature.")
+                              .arg(m_allEntries.size()));
+    m_howToLabel->setVisible(true);
+    m_tipLabel->setText(tr("<b>Shortcuts:</b> Press <b>F1</b> anytime to toggle Help Mode, or <b>Esc</b> to close it."));
+    m_tipLabel->setVisible(true);
+    m_relatedHost->setVisible(false);
+    m_stepLabel->setVisible(false);
+    m_tourBtn->setVisible(true);
+    m_tourNextBtn->setVisible(false);
+    m_tourDoneBtn->setVisible(false);
     adjustSize();
 }
+
+QString CockpitHelpCard::currentTitle() const { return m_titleLabel ? m_titleLabel->text() : QString(); }
+QString CockpitHelpCard::currentSummary() const { return m_summaryLabel ? m_summaryLabel->text() : QString(); }
+QString CockpitHelpCard::currentHowTo() const { return m_howToLabel ? m_howToLabel->text() : QString(); }
+QString CockpitHelpCard::currentTip() const { return m_tipLabel ? m_tipLabel->text() : QString(); }
 
 // ============================================================================
 // CockpitHelpController
@@ -250,218 +482,422 @@ CockpitHelpController::CockpitHelpController(QWidget *mainWindow, QObject *paren
         u"sounds"_qs,
         u"scanner"_qs,
     };
+
+    m_overlay = new CockpitHelpHighlightOverlay(mainWindow);
+    m_card = new CockpitHelpCard(mainWindow);
+    m_card->setEntries(m_entries);
+
+    connect(m_card, &CockpitHelpCard::closeHelpRequested, this, [this]() { setActive(false); });
+    connect(m_card, &CockpitHelpCard::startTourRequested, this, &CockpitHelpController::startGuidedTour);
+    connect(m_card, &CockpitHelpCard::nextTourStepRequested, this, &CockpitHelpController::advanceGuidedTour);
+    connect(m_card, &CockpitHelpCard::endTourRequested, this, &CockpitHelpController::endGuidedTour);
+    connect(m_card, &CockpitHelpCard::relatedTopicPicked, this, [this](const QString &id) { focusEntry(id, -1); });
+    connect(m_card, &CockpitHelpCard::searchResultPicked, this, [this](const QString &id) {
+        if (m_card && m_card->resultsList())
+            m_card->resultsList()->setVisible(false);
+        focusEntry(id, -1);
+    });
+    connect(m_card, &CockpitHelpCard::searchQueryChanged, this, [this](const QString &query) {
+        if (!m_card || !m_card->resultsList())
+            return;
+        auto *list = m_card->resultsList();
+        list->clear();
+        const QString q = query.trimmed();
+        if (q.isEmpty()) {
+            list->setVisible(false);
+            m_card->adjustSize();
+            return;
+        }
+        const auto matches = searchEntries(q);
+        for (const auto &e : matches) {
+            auto *item = new QListWidgetItem(tr("[%1] %2").arg(e.category, e.title), list);
+            item->setData(Qt::UserRole, e.id);
+        }
+        list->setVisible(!matches.isEmpty());
+        m_card->adjustSize();
+        if (!matches.isEmpty())
+            focusEntry(matches.constFirst().id, -1);
+    });
 }
 
 CockpitHelpController::~CockpitHelpController()
 {
-    setActive(false);
+    if (m_active && qApp)
+        qApp->removeEventFilter(this);
+}
+
+QStringList CockpitHelpController::categories() const
+{
+    QStringList out;
+    for (const auto &e : m_entries) {
+        if (!e.category.isEmpty() && !out.contains(e.category))
+            out.append(e.category);
+    }
+    return out;
 }
 
 void CockpitHelpController::populateEntries()
 {
-    m_entries = {
-        {
-            u"catalog"_qs,
-            tr("Visual Catalog"),
-            tr("Browse parts, minifigs, and sets as fast photo cards. Click + or double-click to add directly to your active drawer."),
-            tr("Drag any part onto a drawer in Drawers, or right-click any row in your list → Show in Catalog."),
-            { u"catalog"_qs, u"search"_qs, u"drag"_qs, u"part"_qs, u"photo"_qs, u"browse"_qs, u"shelf"_qs },
-            { u"CatalogSidebarWidget"_qs, u"CockpitDockCatalog"_qs, u"CockpitCatalogList"_qs, u"CockpitCatalogSearch"_qs }
-        },
-        {
-            u"catalog_options"_qs,
-            tr("Catalog View & Scan Options (⚙)"),
-            tr("Switch item types (Parts, Minifigs, Sets, All), change sort order, resize thumbnails from 40–128 px, toggle Photo-only or List view, and pick how Catalog reacts to camera scans."),
-            tr("Use Photo-only + large thumbnails when browsing shapes visually, and dock Catalog at the Bottom for a wide horizontal shelf."),
-            { u"options"_qs, u"gear"_qs, u"sort"_qs, u"size"_qs, u"grid"_qs, u"list"_qs, u"scan"_qs, u"photo"_qs },
-            { u"CatalogOptionsBtn"_qs, u"CatalogOptionsPopover"_qs, u"CatalogSortCombo"_qs, u"CatalogPhotoSizeSlider"_qs, u"CatalogScanModeCombo"_qs }
-        },
-        {
-            u"quick_color"_qs,
-            tr("Catalog Quick Color"),
-            tr("Preview Catalog photos in a specific BrickLink color and automatically use that color when dragging or clicking + to add parts."),
-            tr("Click 'Any' to return to each part's default color, or click the color chip to search all BrickLink colors."),
-            { u"color"_qs, u"swatch"_qs, u"quick"_qs, u"any"_qs, u"catalog"_qs },
-            { u"CatalogQuickColorBar"_qs, u"CatalogActiveColorBtn"_qs, u"CatalogColorAnyBtn"_qs }
-        },
-        {
-            u"color_sync"_qs,
-            tr("Color Sync (⇄)"),
-            tr("Keeps Catalog's Quick Color, Smart Colors sidebar, and Quick-Add synchronized automatically so picking a color once updates everywhere."),
-            tr("Turn ⇄ off when you want to browse Catalog in one color while editing a different color in your parts table."),
-            { u"sync"_qs, u"color"_qs, u"link"_qs },
-            { u"CatalogColorSyncBtn"_qs }
-        },
-        {
-            u"layouts"_qs,
-            tr("1-Click Workspace Layouts"),
-            tr("Instantly rearrange docks for your workflow—Desk Webcam & Catalog, Part-Out & Color Cleanup, Eyes-Off Phone Sorting, Flat Catalog, or Wide Bottom Shelf."),
-            tr("Arrange docks any way you like—including directly below the parts list—then choose Save Current Layout… to keep it."),
-            { u"layout"_qs, u"preset"_qs, u"workspace"_qs, u"dock"_qs, u"bottom"_qs, u"save"_qs },
-            { u"CockpitLayoutsBtn"_qs, u"CockpitLayoutsMenu"_qs }
-        },
-        {
-            u"panels"_qs,
-            tr("Panels Menu"),
-            tr("Show or hide any dockable panel (Catalog, Colors, Drawers, Scanner, Shutter, Variants, 3D Viewer, Comes In, Analytics) and toggle Drawer Mode or Remark Lock."),
-            tr("Drag any panel's title bar to the Top or Bottom of the parts list to switch it into a compact horizontal strip."),
-            { u"panel"_qs, u"dock"_qs, u"show"_qs, u"hide"_qs, u"drawer mode"_qs, u"remark"_qs },
-            { u"CockpitPanelsBtn"_qs, u"CockpitPanelsMenu"_qs }
-        },
-        {
-            u"sounds"_qs,
-            tr("Sorting Sounds & Themes"),
-            tr("Play subtle audio feedback for new parts, duplicates, drawer changes, and errors—ideal for eyes-off sorting."),
-            tr("Switch between 4 built-in sound themes, mute with one click, or open Customize Sounds… to assign your own WAV files."),
-            { u"sound"_qs, u"audio"_qs, u"mute"_qs, u"theme"_qs, u"wav"_qs, u"volume"_qs },
-            { u"CockpitSoundsMenuBtn"_qs, u"CockpitSoundsMenu"_qs }
-        },
-        {
-            u"phone_qr"_qs,
-            tr("Phone Camera QR"),
-            tr("Pair your phone browser over local Wi-Fi to snap parts and send matches straight into BrickStore."),
-            tr("Works great with Eyes-Off Phone Sorting layout and Auto-Add ON."),
-            { u"phone"_qs, u"qr"_qs, u"mobile"_qs, u"camera"_qs, u"wifi"_qs },
-            { u"CockpitPhoneQrBtn"_qs }
-        },
-        {
-            u"auto_add"_qs,
-            tr("Auto-Add on Scan"),
-            tr("When ON, the #1 Brickognize camera match is added automatically to your active drawer without extra clicks."),
-            tr("Turn Auto-Add OFF when sorting tricky look-alike parts so you can inspect candidates first."),
-            { u"auto"_qs, u"add"_qs, u"scan"_qs, u"automatic"_qs },
-            { u"CockpitTopAutoAddBtn"_qs, u"CockpitAutoAddBtn"_qs }
-        },
-        {
-            u"columns"_qs,
-            tr("Columns Layout"),
-            tr("Load saved table column layouts to show or hide fields like Price, Weight, Remarks, or Comments."),
-            tr("Keep your sorting layout minimal so part photos and remarks stay easy to read."),
-            { u"column"_qs, u"table"_qs, u"fields"_qs },
-            { u"CockpitColumnsBtn"_qs }
-        },
-        {
-            u"inspector"_qs,
-            tr("Inspector & Variants"),
-            tr("Compare your scanned photo against the active part, adjust quantity or condition, and swap to mold variants or Brickognize alternates."),
-            tr("Click the category chip below the part name to jump straight to that category and nearby part numbers in Catalog."),
-            { u"inspector"_qs, u"variant"_qs, u"candidate"_qs, u"alternate"_qs, u"photo"_qs, u"3d"_qs },
-            { u"CockpitInspectorBtn"_qs, u"CockpitDockVariants"_qs, u"CockpitDock3DViewer"_qs, u"CockpitVariantCategoryChip"_qs }
-        },
-        {
-            u"drawers"_qs,
-            tr("Drawers Rail"),
-            tr("Track which physical drawer or bin you are filling. Clicking a drawer filters your list; dragging a part onto a drawer assigns it right away."),
-            tr("Sorting flat without drawers? Toggle Drawer Mode OFF in Panels ▾ or pick the Flat Catalog layout."),
-            { u"drawer"_qs, u"bin"_qs, u"remark"_qs, u"filter"_qs, u"drag"_qs },
-            { u"CockpitDockDrawers"_qs, u"CockpitDrawerRail"_qs, u"CockpitStripDrawerPill"_qs }
-        },
-        {
-            u"colors"_qs,
-            tr("Smart Colors Sidebar"),
-            tr("Pick part colors using Known-color filtering, camera photo matches, Look-Alike Era Compare, recent chips, and shorthand typing (like lbg, dbg, rb)."),
-            tr("Dock Colors at the Bottom below the parts table for a sleek single-row horizontal color strip."),
-            { u"color"_qs, u"smart"_qs, u"wheel"_qs, u"shorthand"_qs, u"era"_qs, u"lock"_qs },
-            { u"CockpitDockColors"_qs, u"CockpitColorPickerWidget"_qs, u"CockpitColorHorizStrip"_qs }
-        },
-        {
-            u"scanner"_qs,
-            tr("Webcam & Phone Scanner"),
-            tr("Capture parts with a USB webcam, paired phone, multi-part mat, or disk photo and identify them via Brickognize."),
-            tr("Need more screen space? Open the mini Shutter panel and close the big Scanner dock—your camera stays live!"),
-            { u"scanner"_qs, u"webcam"_qs, u"camera"_qs, u"snap"_qs, u"multi"_qs, u"mat"_qs },
-            { u"CockpitDockScanner"_qs, u"CockpitScannerPanel"_qs }
-        },
-        {
-            u"shutter"_qs,
-            tr("Resizable Live Camera Shutter"),
-            tr("A compact, resizable live camera preview button that works docked or floating—even when the full Scanner dock is closed. Click the preview to snap a part."),
-            tr("Click the hotkey pill in the top-right corner (default F9) to set any custom keyboard shortcut for instant hands-free snapping."),
-            { u"shutter"_qs, u"hotkey"_qs, u"shortcut"_qs, u"f9"_qs, u"camera"_qs, u"snap"_qs, u"floating"_qs, u"button"_qs },
-            { u"CockpitDockShutter"_qs, u"CockpitShutterWidget"_qs, u"CockpitShutterHotkeyBtn"_qs }
-        },
-        {
-            u"comes_in"_qs,
-            tr("Comes In (Appears In Sets)"),
-            tr("See which sets include the selected part and color, and drag parts directly from set inventories into your list."),
-            tr("Great for verifying rare colors or identifying an unfamiliar part by the sets it came in."),
-            { u"comes in"_qs, u"sets"_qs, u"appears"_qs, u"inventory"_qs },
-            { u"CockpitDockComesIn"_qs, u"CockpitComesInWidget"_qs }
-        },
-        {
-            u"variants_badge"_qs,
-            tr("Parts Table & +N Variants Badge"),
-            tr("Your live sorting list. Rows with mold variants show a clickable +N badge on the picture cell—click it to open Variants and swap cleanly."),
-            tr("Hover any Description cell to reveal the ⊞ See similar button, which jumps Catalog to that part's category and nearby part numbers."),
-            { u"table"_qs, u"variant"_qs, u"badge"_qs, u"row"_qs, u"list"_qs, u"similar"_qs },
-            { u"TableView"_qs, u"View"_qs }
-        },
-        {
-            u"see_similar"_qs,
-            tr("See Similar (⊞) Button"),
-            tr("Hovering a row's Description cell reveals a compact ⊞ button that jumps Catalog straight to that part's category and nearby part numbers."),
-            tr("You can also right-click any row and choose 'Show in Catalog (Category & Nearby)'."),
-            { u"similar"_qs, u"nearby"_qs, u"category"_qs, u"jump"_qs },
-            { u"CatalogJumpBanner"_qs }
-        },
-        {
-            u"zoom_text"_qs,
-            tr("Zoom & Text Size Sliders"),
-            tr("Scale table row height and part thumbnails (75%–220%) independently from table font size (8pt–16pt)."),
-            tr("Crank Zoom up when visually matching small prints and turn Text down to fit more columns."),
-            { u"zoom"_qs, u"text"_qs, u"font"_qs, u"size"_qs, u"slider"_qs },
-            { u"CockpitZoomSlider"_qs, u"CockpitTextSizeSlider"_qs }
-        },
-        {
-            u"classic"_qs,
-            tr("Return to Classic BrickStore"),
-            tr("Switches back to the traditional BrickStore toolbar and dock layout at any time (Ctrl+Shift+K)."),
-            tr("Your Sorting Cockpit layout and settings are saved automatically when you switch back and forth."),
-            { u"classic"_qs, u"exit"_qs, u"mode"_qs, u"switch"_qs },
-            { u"CockpitClassicBtn"_qs }
-        },
+    const QString catScan   = tr("Scanning & Camera");
+    const QString catCat    = tr("Catalog & Set Part-Out");
+    const QString catShelf  = tr("Bottom Shelf");
+    const QString catColor  = tr("Colors & Variants");
+    const QString catDrawer = tr("Drawers & Inventory");
+    const QString catLayout = tr("Layouts & Sounds");
+
+    auto add = [this](const QString &id, const QString &cat, const QString &title,
+                      const QString &summary, const QStringList &steps, const QString &tip,
+                      const QStringList &related, const QStringList &kw, const QStringList &objs) {
+        m_entries.append(CockpitHelpEntry{ id, cat, title, summary, steps, tip, related, kw, objs });
     };
-}
 
-void CockpitHelpController::setActive(bool active)
-{
-    if (m_active == active)
-        return;
-    m_active = active;
-    m_tourStep = -1;
+    // --- Scanning & Camera ---
+    add(u"shutter"_qs, catScan, tr("Shutter (Live Preview Button)"),
+        tr("A resizable live camera preview that doubles as a giant 1-click Snap button — works even when the full Scanner dock is closed."),
+        { tr("Click anywhere on the live preview to snap and identify a part."),
+          tr("Click the top-left camera pill (🎥 ▾) to switch cameras, stop the preview, or open the full Scanner."),
+          tr("Click the top-right hotkey pill (default F9) to set any custom keyboard shortcut."),
+          tr("Drag any corner or dock edge to resize from a tiny 84×64 button up to a big viewfinder.") },
+        tr("When the camera is stopped, one click starts it and snaps automatically."),
+        { u"scanner"_qs, u"bottom_shelf_recent_scans"_qs, u"auto_add"_qs },
+        { u"shutter"_qs, u"snap"_qs, u"camera"_qs, u"webcam"_qs, u"switch camera"_qs, u"f9"_qs, u"hotkey"_qs, u"preview"_qs },
+        { u"CockpitShutterWidget"_qs, u"CockpitDockShutter"_qs, u"CockpitShutterCameraBtn"_qs, u"CockpitShutterHotkeyBtn"_qs });
 
-    if (m_active) {
-        if (m_mainWindow) {
-            if (!m_overlay)
-                m_overlay = new CockpitHelpHighlightOverlay(m_mainWindow);
-            if (!m_card) {
-                m_card = new CockpitHelpCard(m_mainWindow);
-                connect(m_card, &CockpitHelpCard::searchQueryChanged, this, [this](const QString &q) {
-                    if (m_card)
-                        m_card->setSearchResults(q.trimmed().isEmpty() ? QVector<CockpitHelpEntry>{} : searchEntries(q));
-                });
-                connect(m_card, &CockpitHelpCard::entrySelected, this, [this](const QString &id) {
-                    m_tourStep = -1;
-                    focusEntry(id, -1);
-                });
-                connect(m_card, &CockpitHelpCard::startTourRequested, this, &CockpitHelpController::startGuidedTour);
-                connect(m_card, &CockpitHelpCard::nextTourStepRequested, this, &CockpitHelpController::advanceGuidedTour);
-                connect(m_card, &CockpitHelpCard::endTourRequested, this, &CockpitHelpController::endGuidedTour);
-                connect(m_card, &CockpitHelpCard::closeHelpRequested, this, [this]() { setActive(false); });
-            }
-            m_mainWindow->setCursor(Qt::WhatsThisCursor);
-        }
-        qApp->installEventFilter(this);
-    } else {
-        qApp->removeEventFilter(this);
-        if (m_mainWindow)
-            m_mainWindow->unsetCursor();
-        if (m_overlay)
-            m_overlay->clearHighlight();
-        if (m_card)
-            m_card->hide();
-    }
-    emit activeChanged(m_active);
+    add(u"scanner"_qs, catScan, tr("Scanner Panel (Cam · Phone · Multi · Photo)"),
+        tr("Identifies physical LEGO parts using your USB webcam, phone camera over Wi-Fi, multi-part mat scan, or an imported photo."),
+        { tr("Pick a source tab: Cam (USB webcam), Phone (Wi-Fi QR), Multi (tray/mat), or Photo (file)."),
+          tr("Click Start to open your webcam, then click Snap Part for one piece or Snap Mat for many pieces."),
+          tr("Review top Brickognize matches and click any alternate if the #1 guess isn't exact.") },
+        tr("Use the compact Shutter dock when you only want a live viewfinder + F9 snap without taking sidebar space."),
+        { u"shutter"_qs, u"phone_qr"_qs, u"auto_add"_qs },
+        { u"scanner"_qs, u"webcam"_qs, u"camera"_qs, u"brickognize"_qs, u"snap"_qs, u"mat"_qs, u"multi"_qs, u"photo"_qs },
+        { u"CockpitDockScanner"_qs, u"CockpitScannerPanel"_qs, u"CockpitWebcamToggleBtn"_qs, u"CockpitWebcamSnapSingleBtn"_qs, u"CockpitWebcamSnapMatBtn"_qs });
+
+    add(u"phone_qr"_qs, catScan, tr("Phone Camera QR"),
+        tr("Pairs your iPhone or Android phone over local Wi-Fi as a wireless handheld part scanner and drawer barcode reader."),
+        { tr("Click Phone to show the pairing QR code."),
+          tr("Scan the QR with your phone's camera app to open the live mobile viewfinder."),
+          tr("Tap the shutter on your phone — identified parts land directly in your BrickStore list.") },
+        tr("Phone scans work hands-free with audio cues even when your computer monitor is across the room."),
+        { u"scanner"_qs, u"sounds"_qs, u"layouts"_qs },
+        { u"phone"_qs, u"qr"_qs, u"mobile"_qs, u"iphone"_qs, u"wireless"_qs, u"barcode"_qs },
+        { u"CockpitPhoneQrBtn"_qs });
+
+    add(u"auto_add"_qs, catScan, tr("Auto-Add Scans"),
+        tr("Controls whether each camera snap immediately adds the #1 Brickognize match to your list or waits for manual confirmation."),
+        { tr("Turn Auto-Add ON for high-speed sorting — every snap adds a row right away."),
+          tr("Turn Auto-Add OFF if you prefer to inspect matches before adding.") },
+        tr("Even with Auto-Add ON, you can click the +N Variants badge or Bottom Shelf → Recent Scans to swap or undo in 1 click."),
+        { u"shutter"_qs, u"variants_badge"_qs, u"bottom_shelf_recent_scans"_qs },
+        { u"auto-add"_qs, u"autoadd"_qs, u"automatic"_qs, u"scan"_qs, u"confirm"_qs },
+        { u"CockpitAutoAddBtn"_qs });
+
+    add(u"viewer_3d"_qs, catScan, tr("2D / 3D Part Viewer"),
+        tr("Shows a crisp high-resolution 2D photo or interactive 3D LDraw model of the selected part so you can check molds and undersides."),
+        { tr("Select any row in your list to inspect its photo or rotatable 3D model."),
+          tr("Drag inside the 3D view to spin the piece and verify stud markings or pin holes.") },
+        tr("Toggle 2D/3D right inside the viewer panel whenever you're comparing two nearly identical molds."),
+        { u"variants_badge"_qs, u"bottom_shelf_variants"_qs },
+        { u"3d"_qs, u"viewer"_qs, u"picture"_qs, u"model"_qs, u"ldraw"_qs, u"rotate"_qs },
+        { u"CockpitDockViewer3D"_qs });
+
+    // --- Catalog & Set Part-Out ---
+    add(u"catalog"_qs, catCat, tr("Visual Catalog Sidebar"),
+        tr("Fast visual part browser with photo cards, Quick Color tinting, Category/Nearby jumps, and Set & Minifig Explorer."),
+        { tr("Type a part number or keyword in Search — results update instantly."),
+          tr("Click + on any card to add 1 piece, or drag a card straight onto your table or a Drawer chip."),
+          tr("Dock Catalog at the Bottom to turn it into a wide single-row horizontal photo shelf.") },
+        tr("Right-click any row in your parts list and choose 'Show in Catalog' to jump straight to similar pieces."),
+        { u"catalog_options"_qs, u"set_explorer"_qs, u"catalog_color_sync"_qs },
+        { u"catalog"_qs, u"search"_qs, u"browse"_qs, u"drag"_qs, u"drop"_qs, u"sidebar"_qs, u"photos"_qs },
+        { u"CockpitDockCatalog"_qs, u"CockpitCatalogSidebar"_qs, u"CockpitCatalogList"_qs, u"CatalogSearchEdit"_qs });
+
+    add(u"catalog_options"_qs, catCat, tr("Catalog Options (⚙ Popover)"),
+        tr("Compact popover holding Item Type pills (Parts/Minifigs/Sets/All), Sort order, Photo Size slider (40–128 px), Photo-Only mode, Grid/List, and On-Scan behavior."),
+        { tr("Click ⚙ next to the Catalog search bar to open all view settings."),
+          tr("Slide Photo Size up to 128 px for large visual thumbnails or down to 40 px to pack more cards."),
+          tr("Switch On Scan to Auto-Jump so every camera snap jumps Catalog to nearby parts.") },
+        tr("Toggle Photo-Only mode for pure visual scanning when you recognize shapes faster than names."),
+        { u"catalog"_qs, u"catalog_color_sync"_qs },
+        { u"options"_qs, u"gear"_qs, u"photo size"_qs, u"slider"_qs, u"grid"_qs, u"list"_qs, u"sort"_qs, u"on scan"_qs },
+        { u"CatalogOptionsBtn"_qs, u"CatalogOptionsPopover"_qs, u"CatalogPhotoSizeSlider"_qs });
+
+    add(u"catalog_color_sync"_qs, catCat, tr("Catalog Quick Color & Sync (⇄)"),
+        tr("Tints Catalog photos in your chosen color and adds parts in that exact color — optionally synced 2-way with Smart Colors and + Add."),
+        { tr("Click any swatch pill (Black, LBG, DBG, White, Red, Blue…) or Color ▾ to preview parts in that color."),
+          tr("Keep ⇄ Sync ON so picking a color in Catalog also updates Smart Colors and + Add."),
+          tr("Click Any to reset thumbnails back to each part's default color.") },
+        tr("Use Quick Color when sorting a color-sorted bin so every added piece lands with the right color automatically."),
+        { u"catalog"_qs, u"smart_colors"_qs, u"auto_color"_qs },
+        { u"quick color"_qs, u"sync"_qs, u"swatch"_qs, u"tint"_qs, u"color bar"_qs },
+        { u"CatalogQuickColorBar"_qs, u"CatalogColorSyncBtn"_qs, u"CatalogActiveColorBtn"_qs });
+
+    add(u"set_explorer"_qs, catCat, tr("Set & Minifig Explorer / Part-Out"),
+        tr("Inspect every piece inside any Set or Minifig in its exact color, spot ★ Rare and Extra pieces, pick individual parts, or Part Out the whole set in 1 click."),
+        { tr("Select any Set or Minifig in your list (or click one in Catalog) and click 'Inside <ItemId>'."),
+          tr("Filter by All, Parts, Minifigs, Rare (1–3 sets), or Extras, and sort by Rarity, Qty ↓, Color, or Part #."),
+          tr("Click + to add ×1, Shift+click (or click the ×N badge) to add full set quantity, or use Select → Add Selected."),
+          tr("Click Part Out Set with inline Extras / Part Out Figs / Replace Set toggles — no blocking popups!") },
+        tr("Also available horizontally in Bottom Shelf → Set/Fig so you can browse a set's pieces right under your parts list."),
+        { u"bottom_shelf_setfig"_qs, u"bottom_shelf_fig_rebuilder"_qs, u"catalog"_qs },
+        { u"set"_qs, u"minifig"_qs, u"part out"_qs, u"inside"_qs, u"rare"_qs, u"extra"_qs, u"inventory"_qs, u"consists"_qs },
+        { u"CatalogSetExplorerBar"_qs, u"CatalogJumpInsideBtn"_qs, u"CatalogSetPartOutBtn"_qs, u"CatalogSetSelectBtn"_qs });
+
+    add(u"see_similar"_qs, catCat, tr("See Similar / Nearby # & Category Jump"),
+        tr("Jumps Catalog straight to parts in the same category and with nearby part numbers (e.g. 3020 → 3021, 3022, 3023)."),
+        { tr("Click the ⊞ button on any row (or right-click → Show in Catalog)."),
+          tr("Toggle between All Related, Nearby #, and Category in the jump banner."),
+          tr("Click × on the banner to return to the full Catalog.") },
+        tr("Great for finding a similar slope, bracket, or tile when a scan lands one mold off."),
+        { u"catalog"_qs, u"variants_badge"_qs },
+        { u"similar"_qs, u"nearby"_qs, u"category"_qs, u"jump"_qs, u"show in catalog"_qs },
+        { u"CatalogJumpBanner"_qs, u"CatalogJumpNearbyBtn"_qs, u"CatalogJumpCatBtn"_qs });
+
+    // --- Bottom Shelf ---
+    add(u"bottom_shelf"_qs, catShelf, tr("Bottom Shelf Suite"),
+        tr("A unified horizontal workspace docked under your parts list with 1-click tabs for Set/Fig, Fig Rebuilder, Variants, Recent Scans, Drawers, and Colors."),
+        { tr("Open via Panels ▾ → Bottom Shelf or apply Layouts ▾ → Bottom Shelf Studio."),
+          tr("Click any pill tab along the top of the shelf to switch tools without juggling extra windows."),
+          tr("Scroll horizontally with your mouse wheel or scrollbar.") },
+        tr("Bottom Shelf slots cleanly between your left and right sidebars so your side panels keep full height."),
+        { u"bottom_shelf_setfig"_qs, u"bottom_shelf_fig_rebuilder"_qs, u"layouts"_qs },
+        { u"bottom shelf"_qs, u"shelf"_qs, u"horizontal"_qs, u"tabs"_qs, u"studio"_qs },
+        { u"CockpitDockBottomShelf"_qs, u"CockpitBottomShelfWidget"_qs });
+
+    add(u"bottom_shelf_setfig"_qs, catShelf, tr("Bottom Shelf: Set / Fig Tab"),
+        tr("Horizontal scrolling photo cards of every piece inside the selected Set or Minifig in exact colors, with ×Qty, Extra, and ★ Rare badges."),
+        { tr("Select any Set or Minifig row in your list to load its pieces automatically."),
+          tr("Click + to add ×1, click ×N (or Shift+click) for full set quantity, or drag a card onto a drawer."),
+          tr("Use Part Out Set with inline Extras / Part Out Figs / Replace Set toggles for instant part-out.") },
+        tr("Filter by Rare to immediately spot high-value exclusive prints and minifig accessories."),
+        { u"set_explorer"_qs, u"bottom_shelf_fig_rebuilder"_qs },
+        { u"set/fig"_qs, u"set"_qs, u"minifig"_qs, u"part out"_qs, u"rare"_qs, u"extra"_qs },
+        { u"BottomShelfTab_SetFig"_qs, u"BottomShelfSetCatalog"_qs });
+
+    add(u"bottom_shelf_fig_rebuilder"_qs, catShelf, tr("Bottom Shelf: Fig Rebuilder Tab"),
+        tr("Shows every Minifig that uses your selected or scanned part, complete with mini-thumbnails of its sibling pieces (head, torso, legs, gear)."),
+        { tr("Select or scan any minifig part (torso, head, legs, hair, helmet, weapon)."),
+          tr("Inspect each matching Minifig card and its sibling pieces — your current part is outlined in gold."),
+          tr("Click + Add Fig to add the complete minifig, or click Parts to explore its pieces in Set/Fig.") },
+        tr("Invaluable when sorting mixed minifig bins — spot which legs and hair belong with a rare torso in seconds!"),
+        { u"bottom_shelf_setfig"_qs, u"comes_in"_qs },
+        { u"fig rebuilder"_qs, u"minifig"_qs, u"rebuilder"_qs, u"sibling"_qs, u"torso"_qs, u"head"_qs, u"legs"_qs, u"assemble"_qs },
+        { u"BottomShelfTab_FigRebuilder"_qs, u"BottomShelfFigRebuilderStrip"_qs });
+
+    add(u"bottom_shelf_variants"_qs, catShelf, tr("Bottom Shelf: Variants Tab"),
+        tr("Fans out all mold and print alternates for your selected part as horizontal photo cards — click any card to swap the selected row immediately."),
+        { tr("Select any row in your parts list."),
+          tr("Click any variant card in the strip to swap the row's part ID without opening a popup.") },
+        tr("Great when sorting decorated tiles, printed slopes, or subtle mold revisions (a/b/c)."),
+        { u"variants_badge"_qs, u"viewer_3d"_qs },
+        { u"variants"_qs, u"alternates"_qs, u"mold"_qs, u"print"_qs, u"swap"_qs },
+        { u"BottomShelfTab_Variants"_qs, u"BottomShelfVariantsStrip"_qs });
+
+    add(u"bottom_shelf_recent_scans"_qs, catShelf, tr("Bottom Shelf: Recent Scans Filmstrip"),
+        tr("Horizontal filmstrip of your last 15 camera snaps showing match photos, part IDs, confidence %, and 1-click Row / Undo / Del buttons."),
+        { tr("Scan parts rapidly with Shutter or Phone Camera."),
+          tr("Glance at the filmstrip to audit recent matches without pausing."),
+          tr("Click Row to jump to that lot, Undo to revert, or Del to remove a mis-scan.") },
+        tr("Pairs with Auto-Add ON so you can scan fast and catch any low-confidence match right away."),
+        { u"shutter"_qs, u"auto_add"_qs },
+        { u"recent scans"_qs, u"filmstrip"_qs, u"audit"_qs, u"history"_qs, u"undo"_qs, u"confidence"_qs },
+        { u"BottomShelfTab_RecentScans"_qs, u"BottomShelfRecentScansStrip"_qs });
+
+    add(u"bottom_shelf_drawers"_qs, catShelf, tr("Bottom Shelf: Drawers Ribbon"),
+        tr("Horizontal clickable chips for every drawer in your active file, showing a sample thumbnail and lot count."),
+        { tr("Click any drawer chip to make it your Active Drawer."),
+          tr("Drag any part card from Catalog or Set Explorer and drop it directly onto a drawer chip.") },
+        tr("Saves left-sidebar space when you want Catalog on the left and Drawers along the bottom."),
+        { u"drawers"_qs, u"drawer_mode"_qs },
+        { u"drawer ribbon"_qs, u"bins"_qs, u"drop"_qs, u"remarks"_qs },
+        { u"BottomShelfTab_Drawers"_qs, u"BottomShelfDrawersStrip"_qs });
+
+    add(u"bottom_shelf_colors"_qs, catShelf, tr("Bottom Shelf: Colors Strip"),
+        tr("Compact horizontal strip of known colors for the selected part — click any chip to apply that color immediately."),
+        { tr("Select any row in your parts list."),
+          tr("Click a color chip to recolor the selected lot in 1 click.") },
+        tr("For Era Compare (old vs bluish gray) or the Color Wheel, open the full Smart Colors dock."),
+        { u"smart_colors"_qs, u"catalog_color_sync"_qs },
+        { u"colors strip"_qs, u"swatch"_qs, u"recolor"_qs },
+        { u"BottomShelfTab_Colors"_qs, u"BottomShelfColorsStrip"_qs });
+
+    // --- Colors & Variants ---
+    add(u"smart_colors"_qs, catColor, tr("Smart Colors Panel"),
+        tr("Full color picker with Known vs All filter, Wheel / Groups / List views, shorthand search (lbg, dbg, rbrn), Look-Alike Era Compare, and Batch Color Lock."),
+        { tr("Use Known mode to see only colors this part actually exists in, or toggle All for every BrickLink color."),
+          tr("Type shorthand like 'lbg', 'dbg', 'rb', or 'trans-blue' in the color search box and press Enter."),
+          tr("When a gray/brown/blue/red part is selected, Look-Alike Era Compare shows old vs new shades side-by-side.") },
+        tr("Click ⚙ in Smart Colors to customize Look-Alike Color Sets or toggle Photo Match and Era Compare."),
+        { u"catalog_color_sync"_qs, u"auto_color"_qs, u"bottom_shelf_colors"_qs },
+        { u"colors"_qs, u"smart colors"_qs, u"wheel"_qs, u"known"_qs, u"era"_qs, u"look-alike"_qs, u"shorthand"_qs, u"lbg"_qs, u"lock"_qs },
+        { u"CockpitDockColors"_qs, u"CockpitColorPickerWidget"_qs, u"CockpitColorKnownAllBtn"_qs, u"CockpitEraCompareSection"_qs });
+
+    add(u"variants_badge"_qs, catColor, tr("+N Variants Badge & Variants Panel"),
+        tr("Shows how many mold or print alternates exist for a part (+2, +6, etc.) and lets you swap the row in 1 click."),
+        { tr("Click any gold +N pill in the Item column to open the floating Variant Popout right next to the row."),
+          tr("Or keep the Variants dock (or Bottom Shelf → Variants) open to see alternates live as you move down the list.") },
+        tr("Use the mouse wheel over the Variant Popout to step through alternates rapidly."),
+        { u"bottom_shelf_variants"_qs, u"see_similar"_qs, u"viewer_3d"_qs },
+        { u"variants"_qs, u"badge"_qs, u"alternates"_qs, u"mold"_qs, u"popout"_qs, u"swap"_qs },
+        { u"CockpitDockVariants"_qs, u"CockpitVariantsPanel"_qs });
+
+    add(u"comes_in"_qs, catColor, tr("Comes In Panel"),
+        tr("Lists every Set and Minifig that contains the selected part (filtered by its color) so you can verify rarity or drag a matching set/fig straight into your list."),
+        { tr("Select any part row to see which Sets and Minifigs it appears in."),
+          tr("Drag any Set or Minifig from Comes In onto your table to add it, or double-click to inspect.") },
+        tr("Use Comes In alongside Set Explorer to identify mystery printed parts and verify rare minifig accessories."),
+        { u"bottom_shelf_fig_rebuilder"_qs, u"set_explorer"_qs },
+        { u"comes in"_qs, u"appears in"_qs, u"sets"_qs, u"rarity"_qs, u"mystery"_qs },
+        { u"CockpitDockComesIn"_qs });
+
+    add(u"auto_color"_qs, catColor, tr("Auto-Apply Color"),
+        tr("Automatically applies the camera's #1 photo-matched color (or the part's only known color) when a scanned part is added."),
+        { tr("Keep Auto Color ON when scanning under consistent lighting to skip manual color picking."),
+          tr("Turn it OFF if you prefer every new scan to use your current Quick Color or default color.") },
+        tr("Printed parts that only exist in 1 color automatically get that color even without a camera photo."),
+        { u"smart_colors"_qs, u"catalog_color_sync"_qs },
+        { u"auto color"_qs, u"photo match"_qs, u"automatic color"_qs },
+        { u"CockpitAutoColorBtn"_qs });
+
+    // --- Drawers & Inventory ---
+    add(u"quick_add"_qs, catDrawer, tr("+ Add Search Bar (▾ Recent & × Clear)"),
+        tr("Fast inline part entry bar with instant search, ▾ Recent items dropdown, × clear button, color picker, quantity, and condition."),
+        { tr("Type a part number (e.g. 3001) or keyword and press Enter to add straight to your list."),
+          tr("Click ▾ on the right of the search box to toggle your Recent items list WITHOUT clearing the text."),
+          tr("Click × to clear the box and start a fresh search immediately.") },
+        tr("When the search box is empty and a row is selected, Del deletes the row and Ctrl+Z undoes cleanly."),
+        { u"drawer_mode"_qs, u"catalog"_qs, u"condition"_qs },
+        { u"quick add"_qs, u"add"_qs, u"search"_qs, u"recent"_qs, u"dropdown"_qs, u"clear"_qs, u"arrow"_qs },
+        { u"QuickAddBar"_qs, u"quickAddSearch"_qs, u"QuickAddRecentDropdownBtn"_qs });
+
+    add(u"drawers"_qs, catDrawer, tr("Drawer Rail & Active Drawer"),
+        tr("Groups your inventory by storage bin/drawer (stored in each lot's Remarks field) so you can sort cabinet-by-cabinet."),
+        { tr("Click any drawer in the Drawer Rail to filter or tag newly added parts with that drawer."),
+          tr("Click Next Drawer to step automatically from e.g. a0064e-1a → a0064e-1b."),
+          tr("Drag any part card from Catalog or Set Explorer directly onto a drawer to add it to that bin.") },
+        tr("Dock Drawers at the Top or Bottom (or use Bottom Shelf → Drawers) to view bins as a horizontal chip strip."),
+        { u"drawer_mode"_qs, u"remark_lock"_qs, u"bottom_shelf_drawers"_qs },
+        { u"drawers"_qs, u"rail"_qs, u"remarks"_qs, u"bin"_qs, u"cabinet"_qs, u"next drawer"_qs },
+        { u"CockpitDockDrawers"_qs, u"CockpitDrawerRail"_qs });
+
+    add(u"drawer_mode"_qs, catDrawer, tr("Drawer Mode Toggle"),
+        tr("Turns drawer/bin tagging ON for warehouse sorting or OFF for flat cataloging (sets, orders, wanted lists without drawer codes)."),
+        { tr("Leave Drawer Mode ON when sorting into physical bins so every added part gets the Active Drawer code."),
+          tr("Turn Drawer Mode OFF to hide the Drawer Rail and leave Remarks blank.") },
+        tr("The 'Flat Catalog (No Drawers)' preset in Layouts ▾ configures this automatically in 1 click."),
+        { u"drawers"_qs, u"remark_lock"_qs, u"layouts"_qs },
+        { u"drawer mode"_qs, u"flat"_qs, u"remarks"_qs, u"toggle"_qs },
+        { u"CockpitDrawerModeBtn"_qs });
+
+    add(u"remark_lock"_qs, catDrawer, tr("Remark Lock"),
+        tr("Locks the Active Drawer / Remarks value so scanning a barcode or clicking another row won't accidentally change where new parts go."),
+        { tr("Set your Active Drawer, then click Lock to freeze it while you sort a whole bin."),
+          tr("Click Lock again to unlock when moving to the next drawer.") },
+        tr("Pair Remark Lock with Batch Color Lock in Smart Colors when cataloging a single-color bin."),
+        { u"drawers"_qs, u"drawer_mode"_qs, u"smart_colors"_qs },
+        { u"remark lock"_qs, u"lock"_qs, u"freeze"_qs, u"drawer"_qs },
+        { u"CockpitRemarkLockBtn"_qs });
+
+    add(u"condition"_qs, catDrawer, tr("Used / New Sticky Condition"),
+        tr("Sets the default condition (Used or New) for every part added via Scanner, Catalog, Set Explorer, or + Add."),
+        { tr("Click Used or New in the table action strip before starting a batch."),
+          tr("All newly added rows inherit that condition until you switch it.") },
+        tr("Auto-Price automatically fetches the matching Used or New Price Guide value."),
+        { u"auto_price"_qs, u"quick_add"_qs },
+        { u"used"_qs, u"new"_qs, u"condition"_qs, u"sticky"_qs },
+        { u"CockpitCondUsedBtn"_qs, u"CockpitCondNewBtn"_qs });
+
+    add(u"auto_price"_qs, catDrawer, tr("Auto-Price (Price Guide)"),
+        tr("Automatically fills in BrickLink Price Guide prices for every part you scan or add, using your chosen condition (Used/New)."),
+        { tr("Toggle Auto-Price ON in the action strip so new rows price themselves in the background."),
+          tr("Manual price edits are always preserved and never overwritten.") },
+        tr("Keep Auto-Price ON during sorting so your .bsx file is upload-ready the moment you finish a cabinet."),
+        { u"condition"_qs, u"analytics"_qs },
+        { u"auto price"_qs, u"price"_qs, u"price guide"_qs, u"pricing"_qs },
+        { u"CockpitAutoPriceBtn"_qs });
+
+    add(u"zoom_text"_qs, catDrawer, tr("Row Zoom & Text Size Sliders"),
+        tr("Independently scales row thumbnail height (Zoom) and table font size (Text) for comfortable viewing on any monitor or tablet."),
+        { tr("Drag the Zoom slider to make part thumbnails larger for easy visual verification."),
+          tr("Drag the Text slider to scale Item ID, Quantity, Color, and Price text across every column.") },
+        tr("Settings are remembered automatically across sessions."),
+        { u"columns"_qs, u"layouts"_qs },
+        { u"zoom"_qs, u"text"_qs, u"font"_qs, u"slider"_qs, u"row height"_qs, u"size"_qs },
+        { u"CockpitZoomSlider"_qs, u"CockpitTextSlider"_qs });
+
+    add(u"columns"_qs, catDrawer, tr("Column Layouts"),
+        tr("Switches which table columns are shown (e.g. Sorting Cockpit slim columns vs full BrickStore inventory columns)."),
+        { tr("Click Columns in the action strip to pick a saved column preset."),
+          tr("Drag column headers to reorder or resize as needed.") },
+        tr("Sorting Cockpit keeps the table narrow and readable so your docks have plenty of room."),
+        { u"zoom_text"_qs, u"layouts"_qs },
+        { u"columns"_qs, u"table"_qs, u"headers"_qs, u"fields"_qs },
+        { u"CockpitColumnsBtn"_qs });
+
+    add(u"analytics"_qs, catDrawer, tr("Live .bsx Analytics Panel"),
+        tr("Shows live counts of lots, total pieces, drawers, and sorting progress for your active document."),
+        { tr("Open via Panels ▾ → Analytics to track session totals as you sort."),
+          tr("Watch drawer counts update in real time with every scan or add.") },
+        tr("Hide Analytics when you want maximum screen space for Catalog and Scanner."),
+        { u"panels"_qs, u"drawers"_qs },
+        { u"analytics"_qs, u"stats"_qs, u"totals"_qs, u"lots"_qs, u"pieces"_qs, u"bsx"_qs },
+        { u"CockpitDockAnalytics"_qs });
+
+    // --- Layouts & Sounds ---
+    add(u"layouts"_qs, catLayout, tr("1-Click Layouts ▾ & Custom Saved Layouts"),
+        tr("Instantly arranges all Cockpit docks for your exact workflow, and lets you save and restore your own named layouts."),
+        { tr("Click Layouts ▾ in the top bar and pick a built-in plan: Eyes-Off Phone, Desk Webcam & Catalog, Part-Out & Color Cleanup, Flat Catalog, Wide Visual Catalog, or Bottom Shelf Studio."),
+          tr("Arrange docks however you like, then click Save Current Layout… to store it by name."),
+          tr("Remove old custom layouts anytime from the Delete Saved Layout submenu.") },
+        tr("Docks automatically switch between vertical sidebars and horizontal bottom strips when you drag them to Top/Bottom!"),
+        { u"panels"_qs, u"bottom_shelf"_qs, u"classic_mode"_qs },
+        { u"layouts"_qs, u"presets"_qs, u"save layout"_qs, u"arrange"_qs, u"workspace"_qs, u"bottom shelf studio"_qs },
+        { u"CockpitLayoutsBtn"_qs });
+
+    add(u"panels"_qs, catLayout, tr("Panels ▾ Menu"),
+        tr("Shows or hides any individual Sorting Cockpit dock (Drawers, Scanner, Shutter, 3D Viewer, Variants, Analytics, Catalog, Comes In, Colors, Bottom Shelf)."),
+        { tr("Click Panels ▾ in the top bar and check or uncheck any dock."),
+          tr("Drag any dock's title bar to dock Left, Right, Top, Bottom, tab-stack, or float it on a second monitor.") },
+        tr("Every dock position and open/closed state is saved automatically when you exit."),
+        { u"layouts"_qs, u"bottom_shelf"_qs, u"shutter"_qs },
+        { u"panels"_qs, u"docks"_qs, u"show"_qs, u"hide"_qs, u"windows"_qs },
+        { u"CockpitPanelsBtn"_qs });
+
+    add(u"sounds"_qs, catLayout, tr("Sounds ▾ (4 Themes + Custom WAVs)"),
+        tr("Plays crisp audio feedback for scans, adds, drawer switches, variant warnings, and errors — great for eyes-off sorting."),
+        { tr("Click 🔊 Sound ▾ in the top bar to Mute/Unmute, switch between 4 built-in sound themes, or open Customize Sounds…"),
+          tr("In Customize Sounds, pick from 40 bundled CC0 WAVs, adjust master volume, or import your own .wav file per action.") },
+        tr("The Variant/Low-Confidence double-tone alerts you immediately when a camera scan needs a quick look."),
+        { u"phone_qr"_qs, u"auto_add"_qs },
+        { u"sound"_qs, u"audio"_qs, u"mute"_qs, u"wav"_qs, u"theme"_qs, u"beep"_qs, u"volume"_qs },
+        { u"CockpitSoundsMenuBtn"_qs });
+
+    add(u"help_mode"_qs, catLayout, tr("? Click-to-Explain Help Mode"),
+        tr("Interactive in-app guide: click any button or panel to learn it, search any question, browse all topics by category, or run the 60-sec Guided Tour."),
+        { tr("Click ? in the top bar (or press F1) to enter Help Mode."),
+          tr("Click any control on screen, or click Browse All inside the card to explore every feature."),
+          tr("Press Esc or click ? again to exit Help Mode.") },
+        tr("You can type plain-English questions like 'part out', 'switch camera', or 'rare' in the search box."),
+        { u"layouts"_qs, u"set_explorer"_qs, u"bottom_shelf"_qs },
+        { u"help"_qs, u"guide"_qs, u"tour"_qs, u"f1"_qs, u"learn"_qs, u"manual"_qs },
+        { u"CockpitHelpBtn"_qs });
+
+    add(u"inspector_toggle"_qs, catLayout, tr("Inspector Toggle"),
+        tr("Quickly shows or hides the right-side Inspector docks (Scanner, 3D Viewer, Variants, Catalog) to expand your parts table."),
+        { tr("Click Inspector in the top bar to toggle your right-hand panels on or off.") },
+        tr("Use this whenever you need extra horizontal room to review wide columns."),
+        { u"panels"_qs, u"layouts"_qs },
+        { u"inspector"_qs, u"sidebar"_qs, u"toggle"_qs },
+        { u"CockpitInspectorBtn"_qs });
+
+    add(u"classic_mode"_qs, catLayout, tr("← Classic BrickStore Mode"),
+        tr("Switches seamlessly back to classic BrickStore menus, toolbars, and dialogs without losing your open document or unsaved work."),
+        { tr("Click ← Classic in the top bar anytime you need a classic BrickStore tool."),
+          tr("Click Sorting Cockpit in the toolbar to return to your exact saved Cockpit layout.") },
+        tr("Your document, undo stack, and Sorting Cockpit layout all stay intact when switching modes."),
+        { u"layouts"_qs, u"panels"_qs },
+        { u"classic"_qs, u"exit"_qs, u"switch"_qs, u"normal"_qs },
+        { u"CockpitExitBtn"_qs });
 }
 
 const CockpitHelpEntry *CockpitHelpController::lookupEntryById(const QString &id) const
@@ -476,41 +912,65 @@ const CockpitHelpEntry *CockpitHelpController::lookupEntryById(const QString &id
 const CockpitHelpEntry *CockpitHelpController::lookupEntryForWidget(QWidget *widget) const
 {
     for (QWidget *cur = widget; cur; cur = cur->parentWidget()) {
-        const QString obj = cur->objectName();
-        if (!obj.isEmpty()) {
-            for (const auto &e : m_entries) {
-                if (e.objectNames.contains(obj))
+        const QString on = cur->objectName();
+        if (on.isEmpty())
+            continue;
+        for (const auto &e : m_entries) {
+            for (const QString &target : e.objectNames) {
+                if (on == target || on.startsWith(target + u"_"_qs))
                     return &e;
             }
-            if (obj.startsWith(u"CatalogSwatch_"_qs))
-                return lookupEntryById(u"quick_color"_qs);
-            if (obj.startsWith(u"CockpitHorizSwatch_"_qs) || obj.startsWith(u"CockpitQuickSwatch_"_qs)
-                || obj.startsWith(u"CockpitColor"_qs))
-                return lookupEntryById(u"colors"_qs);
         }
     }
-    return lookupEntryById(u"variants_badge"_qs);
+    return nullptr;
 }
 
 QVector<CockpitHelpEntry> CockpitHelpController::searchEntries(const QString &query) const
 {
     const QString q = query.trimmed().toLower();
     if (q.isEmpty())
-        return {};
-    const QStringList tokens = q.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-    QVector<CockpitHelpEntry> out;
+        return m_entries;
+
+    const QStringList tokens = q.split(u' ', Qt::SkipEmptyParts);
+    struct Scored { int score; CockpitHelpEntry entry; };
+    QVector<Scored> scored;
+
     for (const auto &e : m_entries) {
-        const QString hay = (e.title + u' ' + e.summary + u' ' + e.proTip + u' ' + e.keywords.join(u' ')).toLower();
+        const QString titleL = e.title.toLower();
+        const QString catL = e.category.toLower();
+        const QString sumL = e.summary.toLower();
+        const QString stepsL = e.howToSteps.join(u' ').toLower();
+        const QString tipL = e.proTip.toLower();
+        const QString kwL = e.keywords.join(u' ').toLower();
+
+        int s = 0;
         bool allMatch = true;
-        for (const QString &tok : tokens) {
-            if (!hay.contains(tok)) {
+        for (const QString &t : tokens) {
+            int ts = 0;
+            if (titleL.contains(t)) ts += 10;
+            if (kwL.contains(t))    ts += 8;
+            if (catL.contains(t))   ts += 5;
+            if (sumL.contains(t))   ts += 4;
+            if (stepsL.contains(t)) ts += 3;
+            if (tipL.contains(t))   ts += 2;
+            if (ts == 0) {
                 allMatch = false;
                 break;
             }
+            s += ts;
         }
-        if (allMatch)
-            out.append(e);
+        if (allMatch && s > 0)
+            scored.append({ s, e });
     }
+
+    std::stable_sort(scored.begin(), scored.end(), [](const Scored &a, const Scored &b) {
+        return a.score > b.score;
+    });
+
+    QVector<CockpitHelpEntry> out;
+    out.reserve(scored.size());
+    for (const auto &sc : scored)
+        out.append(sc.entry);
     return out;
 }
 
@@ -518,51 +978,109 @@ QWidget *CockpitHelpController::findWidgetForEntry(const CockpitHelpEntry &entry
 {
     if (!m_mainWindow)
         return nullptr;
-    for (const QString &obj : entry.objectNames) {
-        if (auto *w = m_mainWindow->findChild<QWidget *>(obj)) {
-            if (auto *dock = qobject_cast<QDockWidget *>(w)) {
-                if (!dock->isVisible())
-                    dock->setVisible(true);
-                dock->raise();
-            }
+    for (const QString &objName : entry.objectNames) {
+        if (auto *w = m_mainWindow->findChild<QWidget *>(objName)) {
             if (w->isVisible())
                 return w;
         }
     }
-    return m_mainWindow;
+    for (const QString &objName : entry.objectNames) {
+        if (auto *w = m_mainWindow->findChild<QWidget *>(objName))
+            return w;
+    }
+    return nullptr;
+}
+
+bool CockpitHelpController::isHelpUiWidget(QWidget *w) const
+{
+    if (!w)
+        return false;
+    for (QWidget *cur = w; cur; cur = cur->parentWidget()) {
+        if (cur == m_card || cur == m_overlay)
+            return true;
+    }
+    return false;
+}
+
+bool CockpitHelpController::isInsideMainWindow(QWidget *w) const
+{
+    if (!w || !m_mainWindow)
+        return false;
+    return (w == m_mainWindow) || m_mainWindow->isAncestorOf(w);
+}
+
+void CockpitHelpController::setActive(bool active)
+{
+    if (m_active == active)
+        return;
+    m_active = active;
+    m_tourStep = -1;
+
+    if (m_active) {
+        if (qApp)
+            qApp->installEventFilter(this);
+        if (m_card && m_mainWindow) {
+            m_card->showWelcome();
+            const QPoint g = m_mainWindow->mapToGlobal(
+                QPoint(std::max(16, m_mainWindow->width() - m_card->width() - 24), 56));
+            m_card->move(g);
+            m_card->show();
+            m_card->raise();
+        }
+    } else {
+        if (qApp)
+            qApp->removeEventFilter(this);
+        if (m_overlay)
+            m_overlay->clearTarget();
+        if (m_card)
+            m_card->hide();
+    }
+    emit activeChanged(m_active);
 }
 
 void CockpitHelpController::focusEntry(const QString &entryId, int tourStep)
 {
     const auto *entry = lookupEntryById(entryId);
-    if (!entry || !m_mainWindow)
+    if (!entry || !m_card)
         return;
-    if (!m_active)
-        setActive(true);
-    QWidget *target = findWidgetForEntry(*entry);
-    if (m_overlay && target)
-        m_overlay->highlightTarget(target);
-    const QPoint anchor = target
-        ? target->mapToGlobal(QPoint(target->width() / 2, std::min(target->height(), 40)))
-        : m_mainWindow->mapToGlobal(m_mainWindow->rect().center());
-    if (m_card)
-        m_card->showEntry(*entry, anchor, tourStep, int(m_tourEntryIds.size()));
+
+    m_card->showEntry(*entry, tourStep, (tourStep >= 0) ? int(m_tourEntryIds.size()) : 0);
+
+    if (QWidget *target = findWidgetForEntry(*entry); target && target->isVisible() && m_mainWindow && m_overlay) {
+        const QPoint topLeft = target->mapTo(m_mainWindow, QPoint(0, 0));
+        const QRect rectInMw(topLeft, target->size());
+        m_overlay->setTargetRect(rectInMw, entry->title);
+
+        const QPoint targetGlobal = target->mapToGlobal(QPoint(0, 0));
+        const QPoint mwGlobal = m_mainWindow->mapToGlobal(QPoint(0, 0));
+        int cx = targetGlobal.x() + target->width() + 12;
+        if (cx + m_card->width() > mwGlobal.x() + m_mainWindow->width() - 12)
+            cx = targetGlobal.x() - m_card->width() - 12;
+        if (cx < mwGlobal.x() + 12)
+            cx = mwGlobal.x() + std::max(12, (m_mainWindow->width() - m_card->width()) / 2);
+        int cy = std::clamp(targetGlobal.y(), mwGlobal.y() + 48,
+                            std::max(mwGlobal.y() + 48, mwGlobal.y() + m_mainWindow->height() - m_card->height() - 16));
+        m_card->move(cx, cy);
+    } else if (m_overlay) {
+        m_overlay->clearTarget();
+    }
+    m_card->show();
+    m_card->raise();
 }
 
 void CockpitHelpController::startGuidedTour()
 {
-    if (m_tourEntryIds.isEmpty())
-        return;
+    if (!m_active)
+        setActive(true);
     m_tourStep = 0;
-    focusEntry(m_tourEntryIds.at(0), m_tourStep);
+    if (!m_tourEntryIds.isEmpty())
+        focusEntry(m_tourEntryIds.at(0), 0);
 }
 
 void CockpitHelpController::advanceGuidedTour()
 {
-    if (m_tourStep < 0) {
-        startGuidedTour();
+    if (m_tourStep < 0)
         return;
-    }
     ++m_tourStep;
     if (m_tourStep >= m_tourEntryIds.size()) {
         endGuidedTour();
@@ -577,28 +1095,6 @@ void CockpitHelpController::endGuidedTour()
     setActive(false);
 }
 
-bool CockpitHelpController::isHelpUiWidget(QWidget *w) const
-{
-    for (QWidget *cur = w; cur; cur = cur->parentWidget()) {
-        if (cur == m_card || cur == m_overlay)
-            return true;
-        if (cur->objectName() == u"CockpitHelpBtn"_qs)
-            return true;
-    }
-    return false;
-}
-
-bool CockpitHelpController::isInsideMainWindow(QWidget *w) const
-{
-    if (!w || !m_mainWindow)
-        return false;
-    for (QWidget *cur = w; cur; cur = cur->parentWidget()) {
-        if (cur == m_mainWindow)
-            return true;
-    }
-    return false;
-}
-
 bool CockpitHelpController::eventFilter(QObject *watched, QEvent *event)
 {
     if (!m_active)
@@ -610,36 +1106,23 @@ bool CockpitHelpController::eventFilter(QObject *watched, QEvent *event)
             setActive(false);
             return true;
         }
-        return false;
-    }
-
-    auto *w = qobject_cast<QWidget *>(watched);
-    if (!w || isHelpUiWidget(w) || !isInsideMainWindow(w))
-        return false;
-
-    if (event->type() == QEvent::MouseMove || event->type() == QEvent::HoverMove) {
-        if (m_overlay)
-            m_overlay->highlightTarget(w);
-        return false;
     }
 
     if (event->type() == QEvent::MouseButtonPress) {
-        auto *me = static_cast<QMouseEvent *>(event);
-        if (me->button() == Qt::LeftButton) {
-            m_tourStep = -1;
-            const auto *entry = lookupEntryForWidget(w);
-            if (m_overlay)
-                m_overlay->highlightTarget(w);
-            if (m_card && entry)
-                m_card->showEntry(*entry, me->globalPosition().toPoint(), -1, 0);
-            return true; // swallow click so normal button action does NOT fire
-        }
-    }
-
-    if (event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::MouseButtonDblClick) {
-        auto *me = static_cast<QMouseEvent *>(event);
-        if (me->button() == Qt::LeftButton)
+        auto *w = qobject_cast<QWidget *>(watched);
+        if (!w || isHelpUiWidget(w))
+            return false;
+        if (!isInsideMainWindow(w))
+            return false;
+        if (w->objectName() == u"CockpitHelpBtn"_qs) {
+            setActive(false);
             return true;
+        }
+        if (const auto *entry = lookupEntryForWidget(w)) {
+            m_tourStep = -1;
+            focusEntry(entry->id, -1);
+            return true;
+        }
     }
 
     return false;

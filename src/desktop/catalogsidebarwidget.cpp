@@ -7,6 +7,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QButtonGroup>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDrag>
 #include <QEvent>
@@ -221,14 +222,43 @@ CatalogSidebarModel::CatalogSidebarModel(QObject *parent)
 void CatalogSidebarModel::setMatches(QVector<const BrickLink::Item *> matches)
 {
     beginResetModel();
+    m_inventoryMode = false;
+    m_inventoryEntries.clear();
+    m_checkedRows.clear();
     m_allMatches = std::move(matches);
     m_visibleCount = std::min<int>(int(m_allMatches.size()), kPageSize);
     endResetModel();
     emit visibleCountChanged();
+    emit checkedCountChanged(0);
+}
+
+void CatalogSidebarModel::setInventoryEntries(QVector<SetPartEntry> entries)
+{
+    beginResetModel();
+    m_inventoryMode = true;
+    m_allMatches.clear();
+    m_checkedRows.clear();
+    m_inventoryEntries = std::move(entries);
+    m_visibleCount = std::min<int>(int(m_inventoryEntries.size()), kPageSize);
+    endResetModel();
+    emit visibleCountChanged();
+    emit checkedCountChanged(0);
+}
+
+const CatalogSidebarModel::SetPartEntry *CatalogSidebarModel::entryAt(int row) const
+{
+    if (!m_inventoryMode || row < 0 || row >= m_visibleCount || row >= m_inventoryEntries.size())
+        return nullptr;
+    return &m_inventoryEntries.at(row);
 }
 
 const BrickLink::Item *CatalogSidebarModel::itemAt(int row) const
 {
+    if (m_inventoryMode) {
+        if (const auto *e = entryAt(row))
+            return e->item;
+        return nullptr;
+    }
     if (row < 0 || row >= m_visibleCount || row >= m_allMatches.size())
         return nullptr;
     return m_allMatches.at(row);
@@ -238,6 +268,13 @@ int CatalogSidebarModel::rowForItem(const BrickLink::Item *item) const
 {
     if (!item)
         return -1;
+    if (m_inventoryMode) {
+        for (int i = 0; i < m_inventoryEntries.size(); ++i) {
+            if (m_inventoryEntries.at(i).item == item)
+                return i;
+        }
+        return -1;
+    }
     for (int i = 0; i < m_allMatches.size(); ++i) {
         if (m_allMatches.at(i) == item)
             return i;
@@ -247,13 +284,64 @@ int CatalogSidebarModel::rowForItem(const BrickLink::Item *item) const
 
 void CatalogSidebarModel::ensureRowVisible(int row)
 {
-    if (row < 0 || row >= m_allMatches.size() || row < m_visibleCount)
+    const int total = totalMatchCount();
+    if (row < 0 || row >= total || row < m_visibleCount)
         return;
-    const int nextCount = std::min<int>(int(m_allMatches.size()), std::max(row + 1, m_visibleCount + kPageSize));
+    const int nextCount = std::min<int>(total, std::max(row + 1, m_visibleCount + kPageSize));
     beginInsertRows(QModelIndex(), m_visibleCount, nextCount - 1);
     m_visibleCount = nextCount;
     endInsertRows();
     emit visibleCountChanged();
+}
+
+void CatalogSidebarModel::setChecked(int row, bool checked)
+{
+    if (row < 0 || row >= totalMatchCount())
+        return;
+    const bool had = m_checkedRows.contains(row);
+    if (had == checked)
+        return;
+    if (checked)
+        m_checkedRows.insert(row);
+    else
+        m_checkedRows.remove(row);
+    const QModelIndex idx = index(row, 0);
+    emit dataChanged(idx, idx, { EntryCheckedRole });
+    emit checkedCountChanged(int(m_checkedRows.size()));
+}
+
+void CatalogSidebarModel::toggleChecked(int row)
+{
+    setChecked(row, !isChecked(row));
+}
+
+bool CatalogSidebarModel::isChecked(int row) const
+{
+    return m_checkedRows.contains(row);
+}
+
+void CatalogSidebarModel::clearChecked()
+{
+    if (m_checkedRows.isEmpty())
+        return;
+    m_checkedRows.clear();
+    if (m_visibleCount > 0)
+        emit dataChanged(index(0, 0), index(m_visibleCount - 1, 0), { EntryCheckedRole });
+    emit checkedCountChanged(0);
+}
+
+QVector<CatalogSidebarModel::SetPartEntry> CatalogSidebarModel::checkedEntries() const
+{
+    QVector<SetPartEntry> out;
+    if (!m_inventoryMode)
+        return out;
+    QVector<int> rows(m_checkedRows.cbegin(), m_checkedRows.cend());
+    std::sort(rows.begin(), rows.end());
+    for (int r : rows) {
+        if (r >= 0 && r < m_inventoryEntries.size())
+            out.append(m_inventoryEntries.at(r));
+    }
+    return out;
 }
 
 int CatalogSidebarModel::rowCount(const QModelIndex &parent) const
@@ -289,7 +377,29 @@ QVariant CatalogSidebarModel::data(const QModelIndex &index, int role) const
     case ItemNameRole:
         return item->name();
     case SetCountRole:
+        if (const auto *e = entryAt(index.row()))
+            return e->setCount;
         return CatalogSidebarWidget::setCountForItem(item);
+    case EntryColorRole:
+        if (const auto *e = entryAt(index.row()))
+            return QVariant::fromValue(reinterpret_cast<quintptr>(e->color));
+        return QVariant::fromValue(quintptr(0));
+    case EntryQuantityRole:
+        if (const auto *e = entryAt(index.row()))
+            return e->quantity;
+        return 1;
+    case EntryIsExtraRole:
+        if (const auto *e = entryAt(index.row()))
+            return e->isExtra;
+        return false;
+    case EntryIsRareRole:
+        if (const auto *e = entryAt(index.row()))
+            return e->isRare;
+        return false;
+    case EntryCheckedRole:
+        return m_checkedRows.contains(index.row());
+    case InventoryModeRole:
+        return m_inventoryMode;
     default:
         return { };
     }
@@ -306,14 +416,14 @@ bool CatalogSidebarModel::canFetchMore(const QModelIndex &parent) const
 {
     if (parent.isValid())
         return false;
-    return m_visibleCount < m_allMatches.size();
+    return m_visibleCount < totalMatchCount();
 }
 
 void CatalogSidebarModel::fetchMore(const QModelIndex &parent)
 {
     if (parent.isValid())
         return;
-    const int remaining = int(m_allMatches.size()) - m_visibleCount;
+    const int remaining = totalMatchCount() - m_visibleCount;
     if (remaining <= 0)
         return;
     const int toAdd = std::min(remaining, kPageSize);
@@ -347,6 +457,13 @@ int CatalogSidebarDelegate::cardHeight() const
     return std::max(44, std::min(96, m_photoSize + 10));
 }
 
+QRect CatalogSidebarDelegate::qtyBadgeRect(const QRect &itemRect) const
+{
+    const QRect card = m_gridMode ? itemRect.adjusted(3, 3, -3, -3)
+                                  : itemRect.adjusted(4, 2, -4, -2);
+    return QRect(card.left() + 5, card.top() + 5, 34, 16);
+}
+
 QRect CatalogSidebarDelegate::plusButtonRect(const QRect &itemRect) const
 {
     if (m_gridMode) {
@@ -376,15 +493,23 @@ void CatalogSidebarDelegate::paint(QPainter *p, const QStyleOptionViewItem &opti
     p->setRenderHint(QPainter::Antialiasing, true);
     p->setRenderHint(QPainter::SmoothPixmapTransform, true);
 
-    const bool selected = (option.state & QStyle::State_Selected);
+    const bool invMode = index.data(CatalogSidebarModel::InventoryModeRole).toBool();
+    const auto *entryColor = reinterpret_cast<const BrickLink::Color *>(
+        index.data(CatalogSidebarModel::EntryColorRole).value<quintptr>());
+    const int entryQty = invMode ? std::max(1, index.data(CatalogSidebarModel::EntryQuantityRole).toInt()) : 1;
+    const bool entryExtra = invMode && index.data(CatalogSidebarModel::EntryIsExtraRole).toBool();
+    const bool entryRare = invMode && index.data(CatalogSidebarModel::EntryIsRareRole).toBool();
+    const bool entryChecked = invMode && index.data(CatalogSidebarModel::EntryCheckedRole).toBool();
+
+    const bool selected = (option.state & QStyle::State_Selected) || entryChecked;
     const bool highlighted = (m_highlightedItem == item);
     const bool hovered = (m_hoveredIndex == index) || (option.state & QStyle::State_MouseOver);
     const bool plusHovered = (m_hoveredIndex == index) && m_hoverOnPlus;
 
     const QColor cardBg = m_darkMode
-        ? (highlighted ? QColor(u"#2d2514"_qs) : (selected ? QColor(u"#18303b"_qs) : (hovered ? QColor(u"#262d36"_qs) : QColor(u"#1c2128"_qs))))
-        : (highlighted ? QColor(u"#fef3c7"_qs) : (selected ? QColor(u"#e0f2fe"_qs) : (hovered ? QColor(u"#f1f5f9"_qs) : QColor(u"#ffffff"_qs))));
-    const QColor border = (selected || highlighted)
+        ? ((highlighted || entryChecked) ? QColor(u"#2d2514"_qs) : (selected ? QColor(u"#18303b"_qs) : (hovered ? QColor(u"#262d36"_qs) : QColor(u"#1c2128"_qs))))
+        : ((highlighted || entryChecked) ? QColor(u"#fef3c7"_qs) : (selected ? QColor(u"#e0f2fe"_qs) : (hovered ? QColor(u"#f1f5f9"_qs) : QColor(u"#ffffff"_qs))));
+    const QColor border = (selected || highlighted || entryChecked)
         ? QColor(u"#EEAC28"_qs)
         : (hovered ? QColor(u"#1a7f8a"_qs) : (m_darkMode ? QColor(u"#30363d"_qs) : QColor(u"#cbd5e1"_qs)));
     const QColor textPrimary = m_darkMode ? QColor(u"#e6edf3"_qs) : QColor(u"#0f172a"_qs);
@@ -401,7 +526,7 @@ void CatalogSidebarDelegate::paint(QPainter *p, const QStyleOptionViewItem &opti
     // Fetch thumbnail tinted by selected Quick Color if set, else item default color
     QImage thumb;
     if (BrickLink::core() && BrickLink::core()->pictureCache()) {
-        const BrickLink::Color *c = m_colorOverride ? m_colorOverride : item->defaultColor();
+        const BrickLink::Color *c = (invMode && entryColor) ? entryColor : (m_colorOverride ? m_colorOverride : item->defaultColor());
         if (auto pic = BrickLink::core()->pictureCache()->picture(item, c, true);
             pic && pic->isValid() && !pic->image().isNull()) {
             thumb = pic->image();
@@ -570,6 +695,46 @@ void CatalogSidebarDelegate::paint(QPainter *p, const QStyleOptionViewItem &opti
         p->drawText(plusR.adjusted(0, -1, 0, 0), Qt::AlignCenter, u"+"_qs);
     }
 
+    // v2.9 Set & Minifig Explorer corner badges: ×Qty, Extra, ★ Rare, and Select checkbox
+    if (invMode) {
+        QFont bf = option.font;
+        bf.setPointSize(7);
+        bf.setBold(true);
+        p->setFont(bf);
+        const QFontMetrics bfm(bf);
+        int bx = card.left() + 5;
+        const int by = card.top() + 5;
+
+        auto drawPill = [&](const QString &txt, const QColor &bg, const QColor &fg) {
+            const int pw = bfm.horizontalAdvance(txt) + 8;
+            const int ph = 16;
+            const QRect pr(bx, by, pw, ph);
+            p->setPen(Qt::NoPen);
+            p->setBrush(bg);
+            p->drawRoundedRect(pr, 4.0, 4.0);
+            p->setPen(fg);
+            p->drawText(pr, Qt::AlignCenter, txt);
+            bx += pw + 3;
+        };
+
+        drawPill(u"×%1"_qs.arg(entryQty), QColor(15, 23, 42, 220), QColor(u"#f8fafc"_qs));
+        if (entryExtra)
+            drawPill(tr("Extra"), QColor(u"#0f766e"_qs), QColor(u"#ffffff"_qs));
+        if (entryRare && bx + 36 < plusButtonRect(option.rect).left())
+            drawPill(tr("★ Rare"), QColor(u"#EEAC28"_qs), QColor(u"#111827"_qs));
+
+        if (m_selectMode) {
+            const QRect cb(card.right() - 20, card.bottom() - 20, 15, 15);
+            p->setBrush(entryChecked ? QColor(u"#EEAC28"_qs) : (m_darkMode ? QColor(u"#0d1117"_qs) : QColor(u"#ffffff"_qs)));
+            p->setPen(QPen(entryChecked ? QColor(u"#EEAC28"_qs) : QColor(u"#6e7681"_qs), 1.4));
+            p->drawRoundedRect(cb, 3.0, 3.0);
+            if (entryChecked) {
+                p->setPen(QColor(u"#111827"_qs));
+                p->drawText(cb, Qt::AlignCenter, u"✓"_qs);
+            }
+        }
+    }
+
     p->restore();
 }
 
@@ -597,8 +762,22 @@ CatalogSidebarListView::CatalogSidebarListView(CatalogSidebarModel *model,
     setGridMode(true);
 }
 
-const BrickLink::Color *CatalogSidebarListView::effectiveColor(const BrickLink::Item *item) const
+void CatalogSidebarListView::setSelectMode(bool on)
 {
+    if (m_selectMode == on)
+        return;
+    m_selectMode = on;
+    if (m_delegate)
+        m_delegate->setSelectMode(on);
+    viewport()->update();
+}
+
+const BrickLink::Color *CatalogSidebarListView::effectiveColor(const BrickLink::Item *item, const QModelIndex &idx) const
+{
+    if (idx.isValid() && m_model && m_model->isInventoryMode()) {
+        if (const auto *e = m_model->entryAt(idx.row()); e && e->color)
+            return e->color;
+    }
     if (m_colorOverride)
         return m_colorOverride;
     return item ? item->defaultColor() : nullptr;
@@ -692,12 +871,19 @@ void CatalogSidebarListView::resizeEvent(QResizeEvent *e)
 void CatalogSidebarListView::mousePressEvent(QMouseEvent *e)
 {
     m_pressOnPlus = false;
+    m_pressOnQty = false;
     m_dragPending = false;
     m_pressIndex = indexAt(e->pos());
     if (e->button() == Qt::LeftButton && m_pressIndex.isValid()) {
         const QRect vr = visualRect(m_pressIndex);
         if (m_delegate->plusButtonRect(vr).contains(e->pos())) {
             m_pressOnPlus = true;
+            setCurrentIndex(m_pressIndex);
+            e->accept();
+            return;
+        }
+        if (m_model && m_model->isInventoryMode() && m_delegate->qtyBadgeRect(vr).contains(e->pos())) {
+            m_pressOnQty = true;
             setCurrentIndex(m_pressIndex);
             e->accept();
             return;
@@ -714,7 +900,7 @@ void CatalogSidebarListView::mouseMoveEvent(QMouseEvent *e)
         if ((e->pos() - m_pressPos).manhattanLength() >= QApplication::startDragDistance()) {
             m_dragPending = false;
             if (const auto *item = m_model->itemAt(m_pressIndex.row())) {
-                CockpitItemDrag::startDrag(this, item, effectiveColor(item));
+                CockpitItemDrag::startDrag(this, item, effectiveColor(item, m_pressIndex));
                 return;
             }
         }
@@ -740,13 +926,47 @@ void CatalogSidebarListView::mouseReleaseEvent(QMouseEvent *e)
         m_pressOnPlus = false;
         const QModelIndex idx = indexAt(e->pos());
         if (idx == m_pressIndex && m_delegate->plusButtonRect(visualRect(idx)).contains(e->pos())) {
-            if (const auto *item = m_model->itemAt(idx.row()))
-                emit quickAddRequested(item, effectiveColor(item));
+            if (const auto *item = m_model->itemAt(idx.row())) {
+                const auto *col = effectiveColor(item, idx);
+                int qty = 1;
+                if (m_model->isInventoryMode() && (e->modifiers() & Qt::ShiftModifier)) {
+                    if (const auto *ent = m_model->entryAt(idx.row()))
+                        qty = std::max(1, ent->quantity);
+                }
+                emit quickAddWithQtyRequested(item, col, qty);
+                if (qty == 1)
+                    emit quickAddRequested(item, col);
+            }
+            e->accept();
+            return;
+        }
+    }
+    if (m_pressOnQty && e->button() == Qt::LeftButton && m_pressIndex.isValid()) {
+        m_pressOnQty = false;
+        const QModelIndex idx = indexAt(e->pos());
+        if (idx == m_pressIndex && m_model && m_model->isInventoryMode()) {
+            if (const auto *ent = m_model->entryAt(idx.row()); ent && ent->item) {
+                const int qty = std::max(1, ent->quantity);
+                emit quickAddWithQtyRequested(ent->item, effectiveColor(ent->item, idx), qty);
+            }
             e->accept();
             return;
         }
     }
     m_pressOnPlus = false;
+    m_pressOnQty = false;
+    if (e->button() == Qt::LeftButton && m_pressIndex.isValid()) {
+        const QModelIndex idx = indexAt(e->pos());
+        if (idx == m_pressIndex) {
+            if (m_selectMode && m_model && m_model->isInventoryMode()) {
+                m_model->toggleChecked(idx.row());
+                e->accept();
+                return;
+            }
+            if (const auto *item = m_model->itemAt(idx.row()))
+                emit itemClicked(item);
+        }
+    }
     QListView::mouseReleaseEvent(e);
 }
 
@@ -755,7 +975,15 @@ void CatalogSidebarListView::mouseDoubleClickEvent(QMouseEvent *e)
     const QModelIndex idx = indexAt(e->pos());
     if (e->button() == Qt::LeftButton && idx.isValid()) {
         if (const auto *item = m_model->itemAt(idx.row())) {
-            emit quickAddRequested(item, effectiveColor(item));
+            const auto *col = effectiveColor(item, idx);
+            int qty = 1;
+            if (m_model && m_model->isInventoryMode() && (e->modifiers() & Qt::ShiftModifier)) {
+                if (const auto *ent = m_model->entryAt(idx.row()))
+                    qty = std::max(1, ent->quantity);
+            }
+            emit quickAddWithQtyRequested(item, col, qty);
+            if (qty == 1)
+                emit quickAddRequested(item, col);
             e->accept();
             return;
         }
@@ -1168,6 +1396,18 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     jumpScopeRow->addWidget(m_jumpAllBtn);
     jumpScopeRow->addWidget(m_jumpNearbyBtn);
     jumpScopeRow->addWidget(m_jumpCatBtn);
+    m_jumpInsideBtn = new QToolButton(m_jumpBanner);
+    m_jumpInsideBtn->setObjectName(u"CatalogJumpInsideBtn"_qs);
+    m_jumpInsideBtn->setProperty("catalogPill", true);
+    m_jumpInsideBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_jumpInsideBtn->setCursor(Qt::PointingHandCursor);
+    m_jumpInsideBtn->setVisible(false);
+    connect(m_jumpInsideBtn, &QToolButton::clicked, this, [this]() {
+        const auto *target = m_contextInventoryItem ? m_contextInventoryItem : m_jumpSourceItem;
+        if (target && !target->consistsOf().empty())
+            openSetExplorer(target);
+    });
+    jumpScopeRow->addWidget(m_jumpInsideBtn);
     jumpScopeRow->addStretch(1);
     jumpV->addLayout(jumpScopeRow);
     connect(m_jumpScopeGroup, &QButtonGroup::idClicked, this, [this](int id) {
@@ -1175,6 +1415,131 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     });
     m_jumpBanner->setVisible(false);
     ctrlLay->addWidget(m_jumpBanner);
+
+    // v2.9 Set & Minifig Explorer / Interactive Part-Out bar
+    m_setExplorerBar = new QFrame(m_controlsPanel);
+    m_setExplorerBar->setObjectName(u"CatalogSetExplorerBar"_qs);
+    auto *seV = new QVBoxLayout(m_setExplorerBar);
+    seV->setContentsMargins(6, 4, 6, 4);
+    seV->setSpacing(4);
+
+    auto *seRow1 = new QHBoxLayout();
+    seRow1->setContentsMargins(0, 0, 0, 0);
+    seRow1->setSpacing(4);
+    m_setTitleLabel = new QLabel(m_setExplorerBar);
+    m_setTitleLabel->setObjectName(u"CatalogSetTitleLabel"_qs);
+    m_setTitleLabel->setWordWrap(false);
+    seRow1->addWidget(m_setTitleLabel, 1);
+
+    m_setSelectBtn = new QToolButton(m_setExplorerBar);
+    m_setSelectBtn->setObjectName(u"CatalogSetSelectBtn"_qs);
+    m_setSelectBtn->setProperty("catalogPill", true);
+    m_setSelectBtn->setCheckable(true);
+    m_setSelectBtn->setText(tr("Select"));
+    m_setSelectBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_setSelectBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_setSelectBtn, &QToolButton::toggled, this, &CatalogSidebarWidget::setSelectMode);
+    seRow1->addWidget(m_setSelectBtn, 0);
+
+    m_setAddSelectedBtn = new QToolButton(m_setExplorerBar);
+    m_setAddSelectedBtn->setObjectName(u"CatalogSetAddSelectedBtn"_qs);
+    m_setAddSelectedBtn->setProperty("catalogPill", true);
+    m_setAddSelectedBtn->setText(tr("Add Selected"));
+    m_setAddSelectedBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_setAddSelectedBtn->setCursor(Qt::PointingHandCursor);
+    m_setAddSelectedBtn->setVisible(false);
+    connect(m_setAddSelectedBtn, &QToolButton::clicked, this, &CatalogSidebarWidget::triggerAddSelected);
+    seRow1->addWidget(m_setAddSelectedBtn, 0);
+
+    m_setPartOutBtn = new QToolButton(m_setExplorerBar);
+    m_setPartOutBtn->setObjectName(u"CatalogSetPartOutBtn"_qs);
+    m_setPartOutBtn->setText(tr("Part Out Set"));
+    m_setPartOutBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_setPartOutBtn->setCursor(Qt::PointingHandCursor);
+    m_setPartOutBtn->setStyleSheet(
+        u"QToolButton { background: #EEAC28; color: #111827; border: 1px solid #d97706; border-radius: 6px; padding: 3px 8px; font-weight: 700; font-size: 11px; }"
+        "QToolButton:hover { background: #f5bf49; }"_qs);
+    connect(m_setPartOutBtn, &QToolButton::clicked, this, &CatalogSidebarWidget::triggerPartOutSet);
+    seRow1->addWidget(m_setPartOutBtn, 0);
+
+    m_setExitBtn = new QToolButton(m_setExplorerBar);
+    m_setExitBtn->setObjectName(u"CatalogSetExitBtn"_qs);
+    m_setExitBtn->setText(u"×"_qs);
+    m_setExitBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_setExitBtn->setCursor(Qt::PointingHandCursor);
+    m_setExitBtn->setToolTip(tr("Exit Set Explorer and return to Catalog"));
+    connect(m_setExitBtn, &QToolButton::clicked, this, &CatalogSidebarWidget::exitSetExplorer);
+    seRow1->addWidget(m_setExitBtn, 0);
+    seV->addLayout(seRow1);
+
+    auto *seRow2 = new QHBoxLayout();
+    seRow2->setContentsMargins(0, 0, 0, 0);
+    seRow2->setSpacing(3);
+    m_setFilterGroup = new QButtonGroup(this);
+    m_setFilterGroup->setExclusive(true);
+    auto makeSetPill = [this](const QString &lbl, SetFilter f, const QString &obj) {
+        auto *b = new QToolButton(m_setExplorerBar);
+        b->setObjectName(obj);
+        b->setProperty("catalogPill", true);
+        b->setCheckable(true);
+        b->setText(lbl);
+        b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        b->setCursor(Qt::PointingHandCursor);
+        m_setFilterGroup->addButton(b, int(f));
+        return b;
+    };
+    auto *fAll   = makeSetPill(tr("All"),      SetFilterAll,      u"CatalogSetFilter_All"_qs);
+    auto *fParts = makeSetPill(tr("Parts"),    SetFilterParts,    u"CatalogSetFilter_Parts"_qs);
+    auto *fFigs  = makeSetPill(tr("Minifigs"), SetFilterMinifigs, u"CatalogSetFilter_Minifigs"_qs);
+    auto *fRare  = makeSetPill(tr("Rare"),     SetFilterRare,     u"CatalogSetFilter_Rare"_qs);
+    auto *fExtra = makeSetPill(tr("Extras"),   SetFilterExtras,   u"CatalogSetFilter_Extras"_qs);
+    fAll->setChecked(true);
+    seRow2->addWidget(fAll);
+    seRow2->addWidget(fParts);
+    seRow2->addWidget(fFigs);
+    seRow2->addWidget(fRare);
+    seRow2->addWidget(fExtra);
+    connect(m_setFilterGroup, &QButtonGroup::idClicked, this, [this](int id) {
+        setSetFilter(static_cast<SetFilter>(id));
+    });
+
+    m_setSortCombo = new QComboBox(m_setExplorerBar);
+    m_setSortCombo->setObjectName(u"CatalogSetSortCombo"_qs);
+    m_setSortCombo->addItem(tr("Rarity"),  int(SetSortRarity));
+    m_setSortCombo->addItem(tr("Qty ↓"),   int(SetSortQtyDesc));
+    m_setSortCombo->addItem(tr("Color"),   int(SetSortColor));
+    m_setSortCombo->addItem(tr("Part #"),  int(SetSortPartNo));
+    m_setSortCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    connect(m_setSortCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        setSetSort(static_cast<SetSort>(m_setSortCombo->itemData(idx).toInt()));
+    });
+    seRow2->addWidget(m_setSortCombo);
+    seRow2->addStretch(1);
+    seV->addLayout(seRow2);
+
+    auto *seRow3 = new QHBoxLayout();
+    seRow3->setContentsMargins(0, 0, 0, 0);
+    seRow3->setSpacing(8);
+    m_partOutExtrasChk = new QCheckBox(tr("Extras"), m_setExplorerBar);
+    m_partOutExtrasChk->setObjectName(u"CatalogPartOutExtrasChk"_qs);
+    m_partOutExtrasChk->setChecked(true);
+    m_partOutExtrasChk->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_partOutFigsChk = new QCheckBox(tr("Part Out Figs"), m_setExplorerBar);
+    m_partOutFigsChk->setObjectName(u"CatalogPartOutFigsChk"_qs);
+    m_partOutFigsChk->setChecked(false);
+    m_partOutFigsChk->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_partOutReplaceChk = new QCheckBox(tr("Replace Set"), m_setExplorerBar);
+    m_partOutReplaceChk->setObjectName(u"CatalogPartOutReplaceChk"_qs);
+    m_partOutReplaceChk->setChecked(false);
+    m_partOutReplaceChk->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    seRow3->addWidget(m_partOutExtrasChk);
+    seRow3->addWidget(m_partOutFigsChk);
+    seRow3->addWidget(m_partOutReplaceChk);
+    seRow3->addStretch(1);
+    seV->addLayout(seRow3);
+
+    m_setExplorerBar->setVisible(false);
+    ctrlLay->addWidget(m_setExplorerBar);
 
     m_mainLayout->addWidget(m_controlsPanel, 0);
 
@@ -1190,6 +1555,18 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
             this, &CatalogSidebarWidget::updateCountLabel);
     connect(m_listView, &CatalogSidebarListView::quickAddRequested,
             this, &CatalogSidebarWidget::itemQuickAddRequested);
+    connect(m_listView, &CatalogSidebarListView::quickAddWithQtyRequested,
+            this, &CatalogSidebarWidget::itemQuickAddWithQtyRequested);
+    connect(m_listView, &CatalogSidebarListView::itemClicked, this, [this](const BrickLink::Item *item) {
+        if (item && !item->consistsOf().empty())
+            setContextItem(item);
+    });
+    connect(m_model, &CatalogSidebarModel::checkedCountChanged, this, [this](int count) {
+        if (m_setAddSelectedBtn) {
+            m_setAddSelectedBtn->setVisible(m_exploredItem != nullptr && count > 0);
+            m_setAddSelectedBtn->setText(tr("Add Selected (%1)").arg(count));
+        }
+    });
 
     connect(m_listView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int val) {
         auto *sb = m_listView->verticalScrollBar();
@@ -1737,10 +2114,18 @@ void CatalogSidebarWidget::updateJumpBannerUi()
 {
     if (!m_jumpBanner)
         return;
-    const bool active = isJumpFilterActive();
-    m_jumpBanner->setVisible(active);
-    if (!active)
+    const bool jumpActive = isJumpFilterActive();
+    const bool hasInvOffer = (m_exploredItem == nullptr)
+        && ((m_contextInventoryItem && !m_contextInventoryItem->consistsOf().empty())
+            || (m_jumpSourceItem && !m_jumpSourceItem->consistsOf().empty()));
+    const bool showBanner = (m_exploredItem == nullptr) && (jumpActive || hasInvOffer);
+    m_jumpBanner->setVisible(showBanner);
+    if (!showBanner)
         return;
+
+    const auto *invItem = (m_contextInventoryItem && !m_contextInventoryItem->consistsOf().empty())
+        ? m_contextInventoryItem
+        : ((m_jumpSourceItem && !m_jumpSourceItem->consistsOf().empty()) ? m_jumpSourceItem : nullptr);
 
     const auto *cat = (m_categoryFilter && BrickLink::core()) ? BrickLink::core()->category(m_categoryFilter) : nullptr;
     const QString catName = cat ? cat->name() : QString();
@@ -1748,8 +2133,13 @@ void CatalogSidebarWidget::updateJumpBannerUi()
         m_jumpLabel->setText(catName.isEmpty()
             ? tr("Nearby %1").arg(QString::fromLatin1(m_jumpSourceItem->id()))
             : tr("Nearby %1 · %2").arg(QString::fromLatin1(m_jumpSourceItem->id()), catName));
-    } else {
+    } else if (!catName.isEmpty()) {
         m_jumpLabel->setText(tr("Category: %1").arg(catName));
+    } else if (invItem) {
+        m_jumpLabel->setText(tr("%1 — %2 (%3 parts)")
+                                 .arg(QString::fromLatin1(invItem->id()),
+                                      invItem->name())
+                                 .arg(invItem->consistsOf().size()));
     }
     const bool hasSource = (m_jumpSourceItem != nullptr);
     if (m_jumpAllBtn)
@@ -1758,6 +2148,11 @@ void CatalogSidebarWidget::updateJumpBannerUi()
         m_jumpNearbyBtn->setVisible(hasSource);
     if (m_jumpCatBtn)
         m_jumpCatBtn->setVisible(m_categoryFilter != 0);
+    if (m_jumpInsideBtn) {
+        m_jumpInsideBtn->setVisible(invItem != nullptr);
+        if (invItem)
+            m_jumpInsideBtn->setText(tr("Inside %1").arg(QString::fromLatin1(invItem->id())));
+    }
 }
 
 int CatalogSidebarWidget::resultCount() const
@@ -1822,6 +2217,10 @@ void CatalogSidebarWidget::refreshResults()
 {
     if (!m_model || !BrickLink::core())
         return;
+    if (m_exploredItem) {
+        refreshSetExplorerEntries();
+        return;
+    }
 
     const QString query = m_searchEdit ? m_searchEdit->text().trimmed() : QString();
     const auto &allItems = BrickLink::core()->items();
@@ -1961,3 +2360,281 @@ void CatalogSidebarWidget::refreshResults()
 }
 
 #include "moc_catalogsidebarwidget.cpp"
+
+
+// ============================================================================
+// Set & Minifig Explorer / Interactive Part-Out (v2.9)
+// ============================================================================
+
+QVector<CatalogSidebarModel::SetPartEntry> CatalogSidebarWidget::collectInventory(
+    const BrickLink::Item *setOrFig, bool includeExtras, bool expandMinifigs)
+{
+    QVector<CatalogSidebarModel::SetPartEntry> out;
+    if (!setOrFig)
+        return out;
+
+    const auto inv = setOrFig->consistsOf();
+    for (const auto &co : inv) {
+        const BrickLink::Item *sub = co.item();
+        if (!sub)
+            continue;
+        if (co.isExtra() && !includeExtras)
+            continue;
+        if (expandMinifigs && sub->itemTypeId() == 'M' && !sub->consistsOf().empty()) {
+            const int figQty = std::max(1, co.quantity());
+            for (const auto &fco : sub->consistsOf()) {
+                const BrickLink::Item *fsub = fco.item();
+                if (!fsub)
+                    continue;
+                if (fco.isExtra() && !includeExtras)
+                    continue;
+                CatalogSidebarModel::SetPartEntry e;
+                e.item = fsub;
+                e.color = fco.color() ? fco.color() : fsub->defaultColor();
+                e.quantity = std::max(1, fco.quantity()) * figQty;
+                e.isExtra = co.isExtra() || fco.isExtra();
+                e.setCount = setCountForItem(fsub);
+                e.isRare = (e.setCount >= 1 && e.setCount <= 3);
+                out.append(e);
+            }
+            continue;
+        }
+        CatalogSidebarModel::SetPartEntry e;
+        e.item = sub;
+        e.color = co.color() ? co.color() : sub->defaultColor();
+        e.quantity = std::max(1, co.quantity());
+        e.isExtra = co.isExtra();
+        e.setCount = setCountForItem(sub);
+        e.isRare = (e.setCount >= 1 && e.setCount <= 3);
+        out.append(e);
+    }
+    return out;
+}
+
+void CatalogSidebarWidget::setContextItem(const BrickLink::Item *item)
+{
+    if (item && !item->consistsOf().empty())
+        m_contextInventoryItem = item;
+    else
+        m_contextInventoryItem = nullptr;
+    updateJumpBannerUi();
+}
+
+void CatalogSidebarWidget::openSetExplorer(const BrickLink::Item *setOrFig)
+{
+    if (!setOrFig || setOrFig->consistsOf().empty())
+        return;
+    m_exploredItem = setOrFig;
+    m_contextInventoryItem = setOrFig;
+    m_setFilter = SetFilterAll;
+    if (m_setFilterGroup) {
+        if (auto *b = m_setFilterGroup->button(int(SetFilterAll)))
+            b->setChecked(true);
+    }
+    setSelectMode(false);
+    updateJumpBannerUi();
+    updateSetExplorerUi();
+    refreshSetExplorerEntries();
+    emit exploredItemChanged(m_exploredItem);
+}
+
+void CatalogSidebarWidget::exitSetExplorer()
+{
+    if (!m_exploredItem)
+        return;
+    m_exploredItem = nullptr;
+    setSelectMode(false);
+    updateSetExplorerUi();
+    updateJumpBannerUi();
+    refreshResults();
+    emit exploredItemChanged(nullptr);
+}
+
+void CatalogSidebarWidget::setSetFilter(SetFilter filter)
+{
+    if (m_setFilter == filter)
+        return;
+    m_setFilter = filter;
+    if (m_setFilterGroup) {
+        if (auto *b = m_setFilterGroup->button(int(filter)))
+            b->setChecked(true);
+    }
+    refreshSetExplorerEntries();
+}
+
+void CatalogSidebarWidget::setSetSort(SetSort sort)
+{
+    if (m_setSort == sort)
+        return;
+    m_setSort = sort;
+    if (m_setSortCombo) {
+        const int idx = m_setSortCombo->findData(int(sort));
+        if (idx >= 0) {
+            const QSignalBlocker b(m_setSortCombo);
+            m_setSortCombo->setCurrentIndex(idx);
+        }
+    }
+    refreshSetExplorerEntries();
+}
+
+void CatalogSidebarWidget::setSelectMode(bool on)
+{
+    m_selectMode = on;
+    if (m_setSelectBtn) {
+        const QSignalBlocker b(m_setSelectBtn);
+        m_setSelectBtn->setChecked(on);
+    }
+    if (!on && m_model)
+        m_model->clearChecked();
+    if (m_listView)
+        m_listView->setSelectMode(on);
+    if (m_setAddSelectedBtn)
+        m_setAddSelectedBtn->setVisible(m_exploredItem != nullptr && m_model && m_model->checkedCount() > 0);
+}
+
+void CatalogSidebarWidget::setPartOutIncludeExtras(bool on)
+{
+    if (m_partOutExtrasChk)
+        m_partOutExtrasChk->setChecked(on);
+}
+
+bool CatalogSidebarWidget::partOutIncludeExtras() const
+{
+    return m_partOutExtrasChk ? m_partOutExtrasChk->isChecked() : true;
+}
+
+void CatalogSidebarWidget::setPartOutExpandFigs(bool on)
+{
+    if (m_partOutFigsChk)
+        m_partOutFigsChk->setChecked(on);
+}
+
+bool CatalogSidebarWidget::partOutExpandFigs() const
+{
+    return m_partOutFigsChk ? m_partOutFigsChk->isChecked() : false;
+}
+
+void CatalogSidebarWidget::setPartOutReplaceSet(bool on)
+{
+    if (m_partOutReplaceChk)
+        m_partOutReplaceChk->setChecked(on);
+}
+
+bool CatalogSidebarWidget::partOutReplaceSet() const
+{
+    return m_partOutReplaceChk ? m_partOutReplaceChk->isChecked() : false;
+}
+
+void CatalogSidebarWidget::triggerPartOutSet()
+{
+    if (!m_exploredItem)
+        return;
+    const auto entries = collectInventory(m_exploredItem, partOutIncludeExtras(), partOutExpandFigs());
+    if (entries.isEmpty())
+        return;
+    emit addInventoryEntriesRequested(entries, partOutReplaceSet(), m_exploredItem);
+}
+
+void CatalogSidebarWidget::triggerAddSelected()
+{
+    if (!m_exploredItem || !m_model)
+        return;
+    const auto entries = m_model->checkedEntries();
+    if (entries.isEmpty())
+        return;
+    emit addInventoryEntriesRequested(entries, false, m_exploredItem);
+    m_model->clearChecked();
+}
+
+void CatalogSidebarWidget::updateSetExplorerUi()
+{
+    if (!m_setExplorerBar)
+        return;
+    const bool active = (m_exploredItem != nullptr);
+    m_setExplorerBar->setVisible(active);
+    if (!active)
+        return;
+    const bool isFig = (m_exploredItem->itemTypeId() == 'M');
+    if (m_setTitleLabel) {
+        m_setTitleLabel->setText(tr("Inside %1 — %2")
+                                     .arg(QString::fromLatin1(m_exploredItem->id()), m_exploredItem->name()));
+    }
+    if (m_setPartOutBtn)
+        m_setPartOutBtn->setText(isFig ? tr("Part Out Fig") : tr("Part Out Set"));
+    if (m_partOutFigsChk)
+        m_partOutFigsChk->setVisible(!isFig);
+    if (m_partOutReplaceChk)
+        m_partOutReplaceChk->setText(isFig ? tr("Replace Fig") : tr("Replace Set"));
+}
+
+void CatalogSidebarWidget::refreshSetExplorerEntries()
+{
+    if (!m_exploredItem || !m_model)
+        return;
+    const QString query = m_searchEdit ? m_searchEdit->text().trimmed().toLower() : QString();
+    auto all = collectInventory(m_exploredItem, true, false);
+    QVector<CatalogSidebarModel::SetPartEntry> filtered;
+    filtered.reserve(all.size());
+    for (const auto &e : std::as_const(all)) {
+        if (!e.item)
+            continue;
+        switch (m_setFilter) {
+        case SetFilterAll:
+            break;
+        case SetFilterParts:
+            if (e.item->itemTypeId() != 'P')
+                continue;
+            break;
+        case SetFilterMinifigs:
+            if (e.item->itemTypeId() != 'M')
+                continue;
+            break;
+        case SetFilterRare:
+            if (!e.isRare)
+                continue;
+            break;
+        case SetFilterExtras:
+            if (!e.isExtra)
+                continue;
+            break;
+        }
+        if (!query.isEmpty()) {
+            const QString id = QString::fromLatin1(e.item->id()).toLower();
+            const QString nm = e.item->name().toLower();
+            const QString cn = e.color ? e.color->name().toLower() : QString();
+            if (!id.contains(query) && !nm.contains(query) && !cn.contains(query))
+                continue;
+        }
+        filtered.append(e);
+    }
+
+    std::stable_sort(filtered.begin(), filtered.end(), [this](const CatalogSidebarModel::SetPartEntry &a,
+                                                              const CatalogSidebarModel::SetPartEntry &b) {
+        switch (m_setSort) {
+        case SetSortRarity: {
+            const int sa = a.setCount > 0 ? a.setCount : 999999;
+            const int sb = b.setCount > 0 ? b.setCount : 999999;
+            if (sa != sb)
+                return sa < sb;
+            return a.item->id() < b.item->id();
+        }
+        case SetSortQtyDesc:
+            if (a.quantity != b.quantity)
+                return a.quantity > b.quantity;
+            return a.item->id() < b.item->id();
+        case SetSortColor: {
+            const QString ca = a.color ? a.color->name() : QString();
+            const QString cb = b.color ? b.color->name() : QString();
+            if (ca != cb)
+                return ca < cb;
+            return a.item->id() < b.item->id();
+        }
+        case SetSortPartNo:
+            return a.item->id() < b.item->id();
+        }
+        return false;
+    });
+
+    m_model->setInventoryEntries(std::move(filtered));
+    updateCountLabel();
+}

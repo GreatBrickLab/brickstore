@@ -756,7 +756,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     hLayout->setContentsMargins(6, 3, 6, 3);
     hLayout->setSpacing(4);
 
-    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.8"), m_headerBar);
+    m_brandBadge = new QLabel(tr("SORTING COCKPIT v2.9"), m_headerBar);
     m_brandBadge->setObjectName(u"CockpitBrandBadge"_qs);
 
     m_docTitleEdit = new QLineEdit(tr("Untitled"), m_headerBar);
@@ -1674,6 +1674,17 @@ CockpitInspectorWidget::CockpitInspectorWidget(QWidget *parent)
     m_shutterWidget = new CockpitShutterWidget(this);
     connect(m_shutterWidget, &CockpitShutterWidget::snapRequested,
             this, &CockpitInspectorWidget::triggerShutterSnap);
+    connect(m_shutterWidget, &CockpitShutterWidget::cameraSelected,
+            this, [this](const QByteArray &id) { selectWebcamById(id, true); });
+    connect(m_shutterWidget, &CockpitShutterWidget::stopCameraRequested,
+            this, [this]() {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+                stopWebcam();
+#endif
+            });
+    connect(m_shutterWidget, &CockpitShutterWidget::showFullScannerRequested,
+            this, &CockpitInspectorWidget::showFullScannerRequested);
+    syncShutterCameraList();
 
     m_webcamPanel = new QWidget(this);
     m_webcamPanel->setObjectName(u"CockpitWebcamPanel"_qs);
@@ -1905,6 +1916,9 @@ QWidget *CockpitInspectorWidget::buildScanPage()
         cl->setSpacing(8);
 
         m_webcamCombo = new QComboBox(camCard);
+        connect(m_webcamCombo, &QComboBox::currentIndexChanged, this, [this](int) {
+            syncShutterCameraList();
+        });
         m_webcamStatusLabel = new QLabel(camCard);
         m_webcamStatusLabel->setObjectName(u"CockpitMutedSmall"_qs);
         m_webcamStatusLabel->setWordWrap(true);
@@ -3630,6 +3644,7 @@ void CockpitInspectorWidget::refreshWebcamDevices()
         m_webcamCombo->addItem(dev.description(), dev.id());
     if (m_webcamStatusLabel)
         m_webcamStatusLabel->setText(tr("%1 camera(s) available — click Start Camera.").arg(devices.size()));
+    syncShutterCameraList();
 }
 
 void CockpitInspectorWidget::startWebcam()
@@ -3992,6 +4007,24 @@ CockpitShutterWidget::CockpitShutterWidget(QWidget *parent)
     popBtns->addStretch(1);
     popLay->addLayout(popBtns);
 
+    // v2.9 Top-left compact camera selector pill (never triggers snap)
+    m_cameraBtn = new QToolButton(this);
+    m_cameraBtn->setObjectName(u"CockpitShutterCameraBtn"_qs);
+    m_cameraBtn->setText(u"🎥 ▾"_qs);
+    m_cameraBtn->setCursor(Qt::PointingHandCursor);
+    m_cameraBtn->setToolTip(tr("Switch camera, stop preview, or open full Scanner"));
+    m_cameraBtn->setPopupMode(QToolButton::InstantPopup);
+    m_cameraBtn->setStyleSheet(
+        u"QToolButton { background: rgba(13, 17, 23, 195); color: #e6edf3; border: 1px solid rgba(148, 163, 184, 150); "
+        "border-radius: 5px; padding: 2px 5px; font-size: 10px; font-weight: 700; } "
+        "QToolButton:hover { border-color: #EEAC28; color: #EEAC28; } "
+        "QToolButton::menu-indicator { image: none; width: 0px; }"_qs);
+    m_cameraMenu = new QMenu(this);
+    m_cameraMenu->setObjectName(u"CockpitShutterCameraMenu"_qs);
+    m_cameraBtn->setMenu(m_cameraMenu);
+    rebuildCameraMenu();
+
+    updateCameraBadge();
     updateHotkeyBadge();
 }
 
@@ -4054,9 +4087,60 @@ void CockpitShutterWidget::openHotkeyPopover()
         m_hotkeyEdit->setFocus();
 }
 
+void CockpitShutterWidget::setAvailableCameras(const QVector<QPair<QByteArray, QString>> &cameras,
+                                               const QByteArray &activeId)
+{
+    m_cameras = cameras;
+    m_activeCameraId = activeId;
+    rebuildCameraMenu();
+    updateCameraBadge();
+}
+
+void CockpitShutterWidget::updateCameraBadge()
+{
+    if (!m_cameraBtn)
+        return;
+    m_cameraBtn->setText(width() < 120 ? u"🎥"_qs : u"🎥 ▾"_qs);
+    m_cameraBtn->adjustSize();
+    m_cameraBtn->move(6, 6);
+    m_cameraBtn->raise();
+}
+
+void CockpitShutterWidget::rebuildCameraMenu()
+{
+    if (!m_cameraMenu)
+        return;
+    m_cameraMenu->clear();
+    if (m_cameras.isEmpty()) {
+        auto *noneAct = m_cameraMenu->addAction(tr("No cameras detected"));
+        noneAct->setEnabled(false);
+    } else {
+        for (const auto &cam : std::as_const(m_cameras)) {
+            auto *act = m_cameraMenu->addAction(cam.second);
+            act->setCheckable(true);
+            act->setChecked(!m_activeCameraId.isEmpty() && cam.first == m_activeCameraId);
+            act->setData(cam.first);
+            connect(act, &QAction::triggered, this, [this, id = cam.first]() {
+                m_activeCameraId = id;
+                rebuildCameraMenu();
+                emit cameraSelected(id);
+            });
+        }
+    }
+    m_cameraMenu->addSeparator();
+    auto *stopAct = m_cameraMenu->addAction(tr("Stop Camera"));
+    stopAct->setObjectName(u"CockpitShutterStopCamAction"_qs);
+    connect(stopAct, &QAction::triggered, this, &CockpitShutterWidget::stopCameraRequested);
+
+    auto *fullAct = m_cameraMenu->addAction(tr("Show Full Scanner"));
+    fullAct->setObjectName(u"CockpitShutterShowScannerAction"_qs);
+    connect(fullAct, &QAction::triggered, this, &CockpitShutterWidget::showFullScannerRequested);
+}
+
 void CockpitShutterWidget::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
+    updateCameraBadge();
     updateHotkeyBadge();
 }
 
@@ -4198,4 +4282,49 @@ void CockpitInspectorWidget::setVariantsHorizontalMode(bool horizontal)
 {
     if (m_variantsPageLayout)
         m_variantsPageLayout->setDirection(horizontal ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+}
+
+
+void CockpitInspectorWidget::syncShutterCameraList()
+{
+    if (!m_shutterWidget)
+        return;
+    QVector<QPair<QByteArray, QString>> cams;
+    QByteArray activeId;
+    if (m_webcamCombo) {
+        for (int i = 0; i < m_webcamCombo->count(); ++i) {
+            const QByteArray id = m_webcamCombo->itemData(i).toByteArray();
+            if (!id.isEmpty())
+                cams.append({ id, m_webcamCombo->itemText(i) });
+        }
+        activeId = m_webcamCombo->currentData().toByteArray();
+    }
+    m_shutterWidget->setAvailableCameras(cams, activeId);
+}
+
+void CockpitInspectorWidget::selectWebcamById(const QByteArray &deviceId, bool startIfIdle)
+{
+    if (deviceId.isEmpty())
+        return;
+    bool foundInCombo = false;
+    if (m_webcamCombo) {
+        const int idx = m_webcamCombo->findData(deviceId);
+        if (idx >= 0) {
+            const QSignalBlocker b(m_webcamCombo);
+            m_webcamCombo->setCurrentIndex(idx);
+            foundInCombo = true;
+        }
+    }
+    if (foundInCombo)
+        syncShutterCameraList();
+#if defined(BS_HAS_QT_MULTIMEDIA)
+    if (m_camera) {
+        stopWebcam();
+        startWebcam();
+    } else if (startIfIdle) {
+        startWebcam();
+    }
+#else
+    Q_UNUSED(startIfIdle)
+#endif
 }

@@ -121,6 +121,8 @@ qt_add_library(desktop_module STATIC
     smartvalidator.h
     catalogsidebarwidget.cpp
     catalogsidebarwidget.h
+    cockpitbottomshelf.cpp
+    cockpitbottomshelf.h
     cockpithelp.cpp
     cockpithelp.h
     sortingcockpit.cpp

@@ -15,6 +15,7 @@
 #include "bricklink/color.h"
 
 QT_FORWARD_DECLARE_CLASS(QBoxLayout)
+QT_FORWARD_DECLARE_CLASS(QCheckBox)
 QT_FORWARD_DECLARE_CLASS(QButtonGroup)
 QT_FORWARD_DECLARE_CLASS(QComboBox)
 QT_FORWARD_DECLARE_CLASS(QHBoxLayout)
@@ -49,20 +50,45 @@ class CatalogSidebarModel : public QAbstractListModel
 {
     Q_OBJECT
 public:
+    struct SetPartEntry {
+        const BrickLink::Item *item = nullptr;
+        const BrickLink::Color *color = nullptr;
+        int quantity = 1;
+        bool isExtra = false;
+        int setCount = 0;
+        bool isRare = false;
+    };
+
     enum Roles {
         ItemPtrRole = Qt::UserRole + 1,
         ItemIdRole,
         ItemNameRole,
         SetCountRole,
+        EntryColorRole,
+        EntryQuantityRole,
+        EntryIsExtraRole,
+        EntryIsRareRole,
+        EntryCheckedRole,
+        InventoryModeRole,
     };
 
     explicit CatalogSidebarModel(QObject *parent = nullptr);
 
     void setMatches(QVector<const BrickLink::Item *> matches);
-    int totalMatchCount() const { return int(m_allMatches.size()); }
+    void setInventoryEntries(QVector<SetPartEntry> entries);
+    bool isInventoryMode() const { return m_inventoryMode; }
+    const SetPartEntry *entryAt(int row) const;
+    int totalMatchCount() const { return m_inventoryMode ? int(m_inventoryEntries.size()) : int(m_allMatches.size()); }
     const BrickLink::Item *itemAt(int row) const;
     int rowForItem(const BrickLink::Item *item) const;
     void ensureRowVisible(int row);
+
+    void setChecked(int row, bool checked);
+    void toggleChecked(int row);
+    bool isChecked(int row) const;
+    void clearChecked();
+    int checkedCount() const { return int(m_checkedRows.size()); }
+    QVector<SetPartEntry> checkedEntries() const;
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
@@ -72,10 +98,14 @@ public:
 
 signals:
     void visibleCountChanged();
+    void checkedCountChanged(int count);
 
 private:
     static constexpr int kPageSize = 200;
     QVector<const BrickLink::Item *> m_allMatches;
+    QVector<SetPartEntry> m_inventoryEntries;
+    bool m_inventoryMode = false;
+    QSet<int> m_checkedRows;
     int m_visibleCount = 0;
 };
 
@@ -98,8 +128,12 @@ public:
     void setHighlightedItem(const BrickLink::Item *item) { m_highlightedItem = item; }
     void setHoveredIndex(const QModelIndex &idx, bool onPlus);
 
+    void setSelectMode(bool on) { m_selectMode = on; }
+    bool isSelectMode() const { return m_selectMode; }
+
     int cardHeight() const;
     QRect plusButtonRect(const QRect &itemRect) const;
+    QRect qtyBadgeRect(const QRect &itemRect) const;
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option,
                const QModelIndex &index) const override;
@@ -116,6 +150,7 @@ private:
     const BrickLink::Item *m_highlightedItem = nullptr;
     QPersistentModelIndex m_hoveredIndex;
     bool m_hoverOnPlus = false;
+    bool m_selectMode = false;
 };
 
 class CatalogSidebarListView : public QListView
@@ -135,8 +170,13 @@ public:
     int columnCount() const { return m_columnCount; }
     void updateGridMetrics();
 
+    void setSelectMode(bool on);
+    bool isSelectMode() const { return m_selectMode; }
+
 signals:
     void quickAddRequested(const BrickLink::Item *item, const BrickLink::Color *color);
+    void quickAddWithQtyRequested(const BrickLink::Item *item, const BrickLink::Color *color, int quantity);
+    void itemClicked(const BrickLink::Item *item);
 
 protected:
     void resizeEvent(QResizeEvent *e) override;
@@ -147,7 +187,7 @@ protected:
     void leaveEvent(QEvent *e) override;
 
 private:
-    const BrickLink::Color *effectiveColor(const BrickLink::Item *item) const;
+    const BrickLink::Color *effectiveColor(const BrickLink::Item *item, const QModelIndex &idx = QModelIndex()) const;
 
     CatalogSidebarModel *m_model = nullptr;
     CatalogSidebarDelegate *m_delegate = nullptr;
@@ -158,7 +198,9 @@ private:
     QPoint m_pressPos;
     QModelIndex m_pressIndex;
     bool m_pressOnPlus = false;
+    bool m_pressOnQty = false;
     bool m_dragPending = false;
+    bool m_selectMode = false;
 };
 
 class CatalogSidebarWidget : public QFrame
@@ -181,6 +223,21 @@ public:
         JumpAllRelated = 0,
         JumpNearbyOnly = 1,
         JumpCategoryOnly = 2,
+    };
+
+    enum SetFilter {
+        SetFilterAll = 0,
+        SetFilterParts = 1,
+        SetFilterMinifigs = 2,
+        SetFilterRare = 3,
+        SetFilterExtras = 4,
+    };
+
+    enum SetSort {
+        SetSortRarity = 0,
+        SetSortQtyDesc = 1,
+        SetSortColor = 2,
+        SetSortPartNo = 3,
     };
 
     explicit CatalogSidebarWidget(QWidget *parent = nullptr);
@@ -228,6 +285,34 @@ public:
     bool isJumpFilterActive() const { return m_jumpSourceItem != nullptr || m_categoryFilter != 0; }
     const BrickLink::Item *jumpSourceItem() const { return m_jumpSourceItem; }
 
+    // Set & Minifig Explorer / Interactive Part-Out (v2.9)
+    static QVector<CatalogSidebarModel::SetPartEntry> collectInventory(const BrickLink::Item *setOrFig,
+                                                                       bool includeExtras = true,
+                                                                       bool expandMinifigs = false);
+    void setContextItem(const BrickLink::Item *item);
+    const BrickLink::Item *contextInventoryItem() const { return m_contextInventoryItem; }
+    void openSetExplorer(const BrickLink::Item *setOrFig);
+    void exitSetExplorer();
+    bool isSetExplorerActive() const { return m_exploredItem != nullptr; }
+    const BrickLink::Item *exploredItem() const { return m_exploredItem; }
+    void setSetFilter(SetFilter filter);
+    SetFilter setFilter() const { return m_setFilter; }
+    void setSetSort(SetSort sort);
+    SetSort setSort() const { return m_setSort; }
+    void setSelectMode(bool on);
+    bool isSelectMode() const { return m_selectMode; }
+    void triggerPartOutSet();
+    void triggerAddSelected();
+    void setPartOutIncludeExtras(bool on);
+    bool partOutIncludeExtras() const;
+    void setPartOutExpandFigs(bool on);
+    bool partOutExpandFigs() const;
+    void setPartOutReplaceSet(bool on);
+    bool partOutReplaceSet() const;
+    QWidget *setExplorerBar() const { return m_setExplorerBar; }
+    QToolButton *insideSetOfferButton() const { return m_jumpInsideBtn; }
+    CatalogSidebarModel *model() const { return m_model; }
+
     // Results & programmatic API
     int resultCount() const;
     int totalMatchCount() const;
@@ -255,6 +340,11 @@ public:
 
 signals:
     void itemQuickAddRequested(const BrickLink::Item *item, const BrickLink::Color *color);
+    void itemQuickAddWithQtyRequested(const BrickLink::Item *item, const BrickLink::Color *color, int quantity);
+    void addInventoryEntriesRequested(const QVector<CatalogSidebarModel::SetPartEntry> &entries,
+                                      bool replaceSelectedSet,
+                                      const BrickLink::Item *sourceSet);
+    void exploredItemChanged(const BrickLink::Item *item);
     void selectedColorChanged(const BrickLink::Color *color);
     void openClassicCatalogRequested();
 
@@ -275,6 +365,8 @@ private:
     void rebuildPinnedScanUi();
     void updateScanSectionVisibility();
     void updateJumpBannerUi();
+    void updateSetExplorerUi();
+    void refreshSetExplorerEntries();
     void openMoreColorsMenu();
     QString typePluralLabel() const;
 
@@ -321,6 +413,20 @@ private:
     QToolButton *m_jumpAllBtn = nullptr;
     QToolButton *m_jumpNearbyBtn = nullptr;
     QToolButton *m_jumpCatBtn = nullptr;
+    QToolButton *m_jumpInsideBtn = nullptr;
+
+    // Set & Minifig Explorer bar (v2.9)
+    QFrame *m_setExplorerBar = nullptr;
+    QLabel *m_setTitleLabel = nullptr;
+    QToolButton *m_setSelectBtn = nullptr;
+    QToolButton *m_setAddSelectedBtn = nullptr;
+    QToolButton *m_setPartOutBtn = nullptr;
+    QToolButton *m_setExitBtn = nullptr;
+    QButtonGroup *m_setFilterGroup = nullptr;
+    QComboBox *m_setSortCombo = nullptr;
+    QCheckBox *m_partOutExtrasChk = nullptr;
+    QCheckBox *m_partOutFigsChk = nullptr;
+    QCheckBox *m_partOutReplaceChk = nullptr;
 
     QBoxLayout *m_mainLayout = nullptr;
     QWidget *m_controlsPanel = nullptr;
@@ -345,6 +451,11 @@ private:
     bool m_colorSyncEnabled = true;
     const BrickLink::Color *m_selectedColor = nullptr;
     const BrickLink::Item *m_jumpSourceItem = nullptr;
+    const BrickLink::Item *m_contextInventoryItem = nullptr;
+    const BrickLink::Item *m_exploredItem = nullptr;
+    SetFilter m_setFilter = SetFilterAll;
+    SetSort m_setSort = SetSortRarity;
+    bool m_selectMode = false;
     QVector<ScannedEntry> m_recentScans;
     bool m_applyingTheme = false;
 };

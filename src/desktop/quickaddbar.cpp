@@ -103,8 +103,18 @@ QuickAddBar::QuickAddBar(QWidget *parent)
     m_searchEdit = new QLineEdit(this);
     m_searchEdit->setObjectName(u"quickAddSearch"_qs);
     m_searchEdit->setClearButtonEnabled(true);
-    m_searchEdit->setMinimumWidth(160);
+    m_searchEdit->setMinimumWidth(150);
     m_searchEdit->installEventFilter(this);
+
+    m_recentDropdownBtn = new QToolButton(this);
+    m_recentDropdownBtn->setObjectName(u"QuickAddRecentDropdownBtn"_qs);
+    m_recentDropdownBtn->setText(u"▾"_qs);
+    m_recentDropdownBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_recentDropdownBtn->setFixedSize(22, 26);
+    m_recentDropdownBtn->setCursor(Qt::PointingHandCursor);
+    m_recentDropdownBtn->setFocusPolicy(Qt::NoFocus);
+    m_recentDropdownBtn->setToolTip(tr("Show recent items (without clearing)"));
+    connect(m_recentDropdownBtn, &QToolButton::clicked, this, &QuickAddBar::toggleRecentDropdown);
 
     m_completerModel = new QStandardItemModel(this);
     m_completer = new QCompleter(m_completerModel, this);
@@ -207,7 +217,12 @@ QuickAddBar::QuickAddBar(QWidget *parent)
     layout->addWidget(m_drawerEdit, 0);
     layout->addWidget(m_newDrawerButton, 0);
     layout->addWidget(m_drawerDivider, 0);
-    layout->addWidget(m_searchEdit, 4);
+    auto *searchWrap = new QHBoxLayout();
+    searchWrap->setContentsMargins(0, 0, 0, 0);
+    searchWrap->setSpacing(2);
+    searchWrap->addWidget(m_searchEdit, 1);
+    searchWrap->addWidget(m_recentDropdownBtn, 0);
+    layout->addLayout(searchWrap, 4);
     layout->addWidget(m_colorCombo, 1);
     layout->addWidget(m_qtySpin, 0);
     layout->addWidget(m_condCombo, 0);
@@ -536,7 +551,8 @@ bool QuickAddBar::eventFilter(QObject *watched, QEvent *event)
             auto *w = qobject_cast<QWidget *>(watched);
             const bool inPopup = w && ((w == popup) || popup->isAncestorOf(w));
             const bool inEdit = w && ((w == m_searchEdit) || m_searchEdit->isAncestorOf(w));
-            if (w && !inPopup && !inEdit)
+            const bool inDrop = w && m_recentDropdownBtn && ((w == m_recentDropdownBtn) || m_recentDropdownBtn->isAncestorOf(w));
+            if (w && !inPopup && !inEdit && !inDrop)
                 dismissSuggestions();
             break;
         }
@@ -1665,10 +1681,23 @@ void QuickAddBar::rememberQuickAddHistory(const BrickLink::Item *item, const Bri
     Config::inst()->setValue(u"MainWindow/SortingCockpit/QuickAddHistory"_qs, hist);
 }
 
-void QuickAddBar::showQuickAddHistory()
+void QuickAddBar::toggleRecentDropdown()
 {
-    if (!m_searchEdit || !m_searchEdit->text().trimmed().isEmpty() || !BrickLink::core())
+    if (!m_completer || !m_completer->popup())
         return;
+    if (m_completer->popup()->isVisible() && m_showingQuickAddHistory) {
+        dismissSuggestions();
+        return;
+    }
+    showQuickAddHistory(true);
+}
+
+void QuickAddBar::showQuickAddHistory(bool force)
+{
+    if (!m_searchEdit || (!force && !m_searchEdit->text().trimmed().isEmpty()) || !BrickLink::core())
+        return;
+    if (force && m_searchTimer)
+        m_searchTimer->stop();
     const QStringList hist = Config::inst()->value(u"MainWindow/SortingCockpit/QuickAddHistory"_qs).toStringList();
     m_completerModel->clear();
     m_showingQuickAddHistory = false;
@@ -1690,8 +1719,12 @@ void QuickAddBar::showQuickAddHistory()
         m_completerModel->appendRow(rowItem);
         m_showingQuickAddHistory = true;
     }
-    if (m_showingQuickAddHistory && m_searchEdit->hasFocus())
+    if (m_showingQuickAddHistory && (force || m_searchEdit->hasFocus())) {
+        if (force && !m_searchEdit->hasFocus())
+            m_searchEdit->setFocus(Qt::MouseFocusReason);
+        m_completer->setCompletionPrefix(QString());
         m_completer->complete();
+    }
 }
 
 

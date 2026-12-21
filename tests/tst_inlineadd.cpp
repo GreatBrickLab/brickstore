@@ -53,6 +53,7 @@
 #include "desktop/quickaddbar.h"
 #include "desktop/catalogsidebarwidget.h"
 #include "desktop/cockpithelp.h"
+#include "desktop/cockpitbottomshelf.h"
 #include "desktop/sortingcockpit.h"
 #include "desktop/view.h"
 #include "desktop/view_p.h"
@@ -2118,7 +2119,7 @@ private slots:
         waitMs(120);
 
         const auto docks = mw->cockpitDocks();
-        QCOMPARE(docks.size(), 10);
+        QCOMPARE(docks.size(), 11);
         for (QDockWidget *d : docks) {
             QVERIFY(d != nullptr);
             const auto feats = d->features();
@@ -2155,7 +2156,7 @@ private slots:
         mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::Full);
         waitMs(80);
         for (QDockWidget *d : docks) {
-            if (d->objectName() == u"CockpitDockWebcam"_qs || d->objectName() == u"CockpitDockComesIn"_qs || d->objectName() == u"CockpitDockShutter"_qs)
+            if (d->objectName() == u"CockpitDockWebcam"_qs || d->objectName() == u"CockpitDockComesIn"_qs || d->objectName() == u"CockpitDockShutter"_qs || d->objectName() == u"CockpitDockBottomShelf"_qs)
                 QVERIFY(!d->isVisible());
             else
                 QVERIFY(d->isVisible());
@@ -6581,6 +6582,227 @@ private slots:
         Config::inst()->setValue(u"MainWindow/SortingCockpit/DrawerMode"_qs, true);
         mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
         mw->setSortingCockpitMode(false);
+    }
+
+    void testV29SetExplorerBottomShelfQuickAddDropdownShutterCamAndRichHelp()
+    {
+        auto *mw = MainWindow::inst();
+        QVERIFY(mw);
+        mw->setSortingCockpitMode(true);
+        waitMs(150);
+
+        auto *view = mw->activeView();
+        auto *model = view ? view->model() : nullptr;
+        QVERIFY(view && model);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+
+        // 1. Version badge is v2.9
+        auto *badge = mw->cockpitTopBar()->findChild<QLabel *>(u"CockpitBrandBadge"_qs);
+        if (badge)
+            QVERIFY(badge->text().contains(u"v2.9"_qs));
+
+        // 2. Find a real Set and a real Minifig with consistsOf() inventory
+        const BrickLink::Item *testSet = nullptr;
+        const BrickLink::Item *testFig = nullptr;
+        for (const auto &it : BrickLink::core()->items()) {
+            if (!testSet && it.itemTypeId() == 'S' && it.consistsOf().size() >= 8 && it.consistsOf().size() <= 120) {
+                bool hasExtra = false;
+                for (const auto &co : it.consistsOf()) {
+                    if (co.isExtra()) { hasExtra = true; break; }
+                }
+                if (hasExtra)
+                    testSet = &it;
+            }
+            if (!testFig && it.itemTypeId() == 'M' && it.consistsOf().size() >= 3 && it.consistsOf().size() <= 10)
+                testFig = &it;
+            if (testSet && testFig)
+                break;
+        }
+        if (!testSet) {
+            for (const auto &it : BrickLink::core()->items()) {
+                if (it.itemTypeId() == 'S' && !it.consistsOf().empty()) { testSet = &it; break; }
+            }
+        }
+        QVERIFY(testSet && testFig);
+
+        // 3. Set & Minifig Explorer inside CatalogSidebarWidget
+        auto *cat = mw->cockpitInspector()->catalogSidebar();
+        QVERIFY(cat);
+        cat->setContextItem(testSet);
+        QVERIFY(cat->insideSetOfferButton());
+        QVERIFY(cat->insideSetOfferButton()->text().contains(QString::fromLatin1(testSet->id())));
+
+        cat->openSetExplorer(testSet);
+        QVERIFY(cat->isSetExplorerActive());
+        QCOMPARE(cat->exploredItem(), testSet);
+        const int allCount = cat->totalMatchCount();
+        QVERIFY(allCount > 0);
+        QVERIFY(cat->model()->isInventoryMode());
+        const auto *firstEntry = cat->model()->entryAt(0);
+        QVERIFY(firstEntry && firstEntry->item && firstEntry->color);
+
+        // Filter pills: Parts, Minifigs, Rare, Extras, back to All
+        cat->setSetFilter(CatalogSidebarWidget::SetFilterParts);
+        QCOMPARE(cat->setFilter(), CatalogSidebarWidget::SetFilterParts);
+        cat->setSetFilter(CatalogSidebarWidget::SetFilterExtras);
+        QCOMPARE(cat->setFilter(), CatalogSidebarWidget::SetFilterExtras);
+        cat->setSetFilter(CatalogSidebarWidget::SetFilterRare);
+        QCOMPARE(cat->setFilter(), CatalogSidebarWidget::SetFilterRare);
+        cat->setSetFilter(CatalogSidebarWidget::SetFilterAll);
+        QCOMPARE(cat->totalMatchCount(), allCount);
+
+        // Sorting
+        cat->setSetSort(CatalogSidebarWidget::SetSortQtyDesc);
+        if (cat->totalMatchCount() >= 2)
+            QVERIFY(cat->model()->entryAt(0)->quantity >= cat->model()->entryAt(1)->quantity);
+        cat->setSetSort(CatalogSidebarWidget::SetSortRarity);
+
+        // Select mode + Add Selected
+        cat->setSelectMode(true);
+        cat->model()->setChecked(0, true);
+        QCOMPARE(cat->model()->checkedCount(), 1);
+        const int beforeSel = model->rowCount();
+        cat->triggerAddSelected();
+        waitMs(40);
+        QCOMPARE(model->rowCount(), beforeSel + 1);
+        QCOMPARE(cat->model()->checkedCount(), 0);
+        cat->setSelectMode(false);
+
+        // Minifig Explorer + inline Part Out Fig with Replace Fig checked
+        auto *figLot = new BrickLink::Lot(testFig, testFig->defaultColor());
+        model->addLots({ figLot }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(40);
+        const int rowsWithFig = model->rowCount();
+        cat->openSetExplorer(testFig);
+        QCOMPARE(cat->exploredItem(), testFig);
+        const int figParts = cat->totalMatchCount();
+        QVERIFY(figParts >= 3);
+        cat->setPartOutIncludeExtras(true);
+        cat->setPartOutReplaceSet(true);
+        cat->triggerPartOutSet();
+        waitMs(60);
+        QCOMPARE(model->rowCount(), rowsWithFig + figParts - 1);
+        cat->exitSetExplorer();
+        QVERIFY(!cat->isSetExplorerActive());
+
+        // 4. Bottom Shelf Suite + Bottom Shelf Studio Layout Preset
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::BottomShelfStudio);
+        waitMs(120);
+        auto *shelfDock = mw->cockpitBottomShelfDock();
+        auto *shelf = mw->cockpitBottomShelfWidget();
+        QVERIFY(shelfDock && shelf);
+        QVERIFY(shelfDock->isVisible());
+        QCOMPARE(mw->cockpitMainWindow()->dockWidgetArea(shelfDock), Qt::BottomDockWidgetArea);
+
+        // Set/Fig tab
+        shelf->setMode(CockpitBottomShelfWidget::ModeSetFig);
+        shelf->setContextItem(testFig, testFig->defaultColor());
+        QCOMPARE(shelf->mode(), CockpitBottomShelfWidget::ModeSetFig);
+        QVERIFY(shelf->setExplorerCatalog()->isSetExplorerActive());
+
+        // Fig Rebuilder tab: pick a part from testFig -> must find testFig in Fig Rebuilder!
+        const BrickLink::Item *figSubPart = nullptr;
+        const BrickLink::Color *figSubCol = nullptr;
+        for (const auto &co : testFig->consistsOf()) {
+            if (co.item() && co.item()->itemTypeId() == 'P') {
+                figSubPart = co.item();
+                figSubCol = co.color();
+                break;
+            }
+        }
+        QVERIFY(figSubPart);
+        shelf->setContextItem(figSubPart, figSubCol);
+        shelf->setMode(CockpitBottomShelfWidget::ModeFigRebuilder);
+        QVERIFY(shelf->figRebuilderCardCount() >= 1);
+
+        // Variants, Recent Scans, Drawers, Colors tabs
+        shelf->setMode(CockpitBottomShelfWidget::ModeVariants);
+        QCOMPARE(shelf->mode(), CockpitBottomShelfWidget::ModeVariants);
+
+        shelf->recordRecentScan({ figSubPart, figSubCol, QImage(), 0.92, nullptr });
+        shelf->setMode(CockpitBottomShelfWidget::ModeRecentScans);
+        QCOMPARE(shelf->recentScanCount(), 1);
+
+        view->setActiveDrawer(u"a0064e-1a"_qs);
+        shelf->attachView(view);
+        shelf->setMode(CockpitBottomShelfWidget::ModeDrawers);
+        QVERIFY(shelf->drawerChipCount() >= 1);
+
+        shelf->setMode(CockpitBottomShelfWidget::ModeColors);
+        QVERIFY(shelf->colorChipCount() >= 1);
+
+        // 5. QuickAddBar ▾ Recent dropdown button preserves text while toggling Recent list
+        mw->setCockpitQuickAddExpanded(true);
+        waitMs(60);
+        auto *qab = mw->quickAddBar();
+        QVERIFY(qab && qab->recentDropdownButton());
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/QuickAddHistory"_qs,
+                                 QStringList{ QStringLiteral("M:%1:0").arg(QString::fromLatin1(testFig->id())) });
+        qab->searchEdit()->setText(u"3001"_qs);
+        qab->toggleRecentDropdown();
+        waitMs(60);
+        QCOMPARE(qab->searchEdit()->text(), u"3001"_qs);
+        QVERIFY((qab->searchEdit()->completer() && qab->searchEdit()->completer()->popup()->isVisible()));
+        qab->toggleRecentDropdown();
+        waitMs(40);
+        QVERIFY(!(qab->searchEdit()->completer() && qab->searchEdit()->completer()->popup()->isVisible()));
+        qab->searchEdit()->clear();
+        QVERIFY(qab->searchEdit()->text().isEmpty());
+
+        // 6. Shutter camera switcher pill (🎥 ▾) switches camera WITHOUT triggering snap
+        auto *shutter = mw->cockpitInspector()->shutterPanel();
+        QVERIFY(shutter && shutter->cameraButton() && shutter->cameraMenu());
+        int snapCount = 0;
+        auto snapConn = connect(shutter, &CockpitShutterWidget::snapRequested, this, [&snapCount]() { ++snapCount; });
+        QVector<QPair<QByteArray, QString>> fakeCams {
+            { QByteArray("cam-1"), u"Integrated Camera"_qs },
+            { QByteArray("cam-2"), u"USB Overhead Cam"_qs },
+        };
+        shutter->setAvailableCameras(fakeCams, QByteArray("cam-1"));
+        QCOMPARE(shutter->activeCameraId(), QByteArray("cam-1"));
+        QVERIFY(shutter->cameraMenu()->actions().size() >= 4); // 2 cams + sep + Stop + Show Full Scanner
+        // Trigger cam-2 action directly
+        for (QAction *a : shutter->cameraMenu()->actions()) {
+            if (a->data().toByteArray() == QByteArray("cam-2")) {
+                a->trigger();
+                break;
+            }
+        }
+        QCOMPARE(shutter->activeCameraId(), QByteArray("cam-2"));
+        QCOMPARE(snapCount, 0);
+        disconnect(snapConn);
+
+        // 7. Rich ? Click-to-Explain Help (35+ entries, 6 categories, Browse All, Related jump)
+        auto *help = mw->cockpitHelpController();
+        QVERIFY(help && help->card());
+        QVERIFY(help->entries().size() >= 35);
+        QCOMPARE(help->categories().size(), 6);
+        for (const auto &e : help->entries()) {
+            QVERIFY(!e.summary.isEmpty());
+            QVERIFY(!e.howToSteps.isEmpty());
+            QVERIFY(!e.proTip.isEmpty());
+        }
+        help->setActive(true);
+        help->focusEntry(u"set_explorer"_qs);
+        QCOMPARE(help->card()->currentEntryId(), u"set_explorer"_qs);
+        QVERIFY(!help->card()->currentHowTo().isEmpty());
+        help->card()->setBrowseMode(true);
+        QVERIFY(help->card()->isBrowseMode());
+        QCOMPARE(help->card()->browseList()->count(), help->entries().size());
+        help->card()->setBrowseCategory(tr("Bottom Shelf"));
+        QVERIFY(help->card()->browseList()->count() >= 5);
+        help->focusEntry(u"bottom_shelf_fig_rebuilder"_qs);
+        QCOMPARE(help->card()->currentEntryId(), u"bottom_shelf_fig_rebuilder"_qs);
+        help->setActive(false);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        waitMs(60);
+
+        mw->setSortingCockpitMode(false);
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
     }
 
     void cleanupTestCase()

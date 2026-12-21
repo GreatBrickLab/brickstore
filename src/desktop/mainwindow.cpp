@@ -64,6 +64,7 @@
 #include <QInputDialog>
 #include <QShortcut>
 #include "cockpithelp.h"
+#include "cockpitbottomshelf.h"
 #include "sortingcockpit.h"
 #include "rendersettingsdialog.h"
 #include "taskwidgets.h"
@@ -858,6 +859,12 @@ void MainWindow::createCentralWidget()
     m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockComesIn);
     m_dockComesIn->setVisible(false);
 
+    // v2.9 Unified Bottom Shelf Suite (Set/Fig, Fig Rebuilder, Variants, Recent Scans, Drawers, Colors)
+    m_bottomShelf = new CockpitBottomShelfWidget(m_cockpitMainWindow);
+    m_dockBottomShelf = makeCockpitDock(tr("Bottom Shelf"), u"CockpitDockBottomShelf"_qs, m_bottomShelf);
+    m_cockpitMainWindow->addDockWidget(Qt::BottomDockWidgetArea, m_dockBottomShelf);
+    m_dockBottomShelf->setVisible(false);
+
     // Build Panels menu on the Slim Top Bar
     m_cockpitPanelsMenu = new QMenu(m_cockpitTopBar);
     m_cockpitPanelsMenu->setObjectName(u"CockpitPanelsMenu"_qs);
@@ -1062,6 +1069,141 @@ void MainWindow::createCentralWidget()
             }
         });
     }
+    auto addEntriesToActiveView = [this](const QVector<CatalogSidebarModel::SetPartEntry> &entries,
+                                         bool replaceSelectedSet,
+                                         const BrickLink::Item *sourceSet) {
+        if (!m_activeView || !m_activeView->model() || entries.isEmpty())
+            return;
+        auto *model = m_activeView->model();
+        const bool drawerOn = Config::inst()->value(u"MainWindow/SortingCockpit/DrawerMode"_qs, true).toBool();
+        const QString remarks = drawerOn ? m_activeView->activeDrawer() : QString();
+        const auto cond = m_tableActionStrip ? m_tableActionStrip->stickyCondition() : BrickLink::Condition::Used;
+
+        model->beginMacro(sourceSet
+                              ? tr("Part out %1").arg(QString::fromLatin1(sourceSet->id()))
+                              : tr("Add selected parts"));
+        BrickLink::Lot *lotToRemove = nullptr;
+        if (replaceSelectedSet && sourceSet) {
+            const auto sel = m_activeView->selectedLots();
+            for (auto *sl : sel) {
+                if (sl && sl->item() == sourceSet) {
+                    lotToRemove = sl;
+                    break;
+                }
+            }
+            if (!lotToRemove) {
+                for (auto *l : model->lots()) {
+                    if (l && l->item() == sourceSet) {
+                        lotToRemove = l;
+                        break;
+                    }
+                }
+            }
+        }
+        BrickLink::LotList toAdd;
+        toAdd.reserve(entries.size());
+        for (const auto &e : entries) {
+            if (!e.item)
+                continue;
+            const auto *col = e.color ? e.color : e.item->defaultColor();
+            auto *lot = new BrickLink::Lot(e.item, col);
+            lot->setQuantity(std::max(1, e.quantity));
+            lot->setCondition(cond);
+            if (!remarks.isEmpty())
+                lot->setRemarks(remarks);
+            toAdd.append(lot);
+        }
+        if (!toAdd.isEmpty())
+            model->addLots(std::move(toAdd), DocumentModel::AddLotMode::AddAsNew);
+        if (lotToRemove)
+            model->removeLot(lotToRemove);
+        model->endMacro(tr("Added %1 lot(s)").arg(entries.size()));
+    };
+
+    auto quickAddWithQty = [this](const BrickLink::Item *item, const BrickLink::Color *color, int quantity) {
+        if (!item || !m_activeView || !m_activeView->model())
+            return;
+        const bool drawerOn = Config::inst()->value(u"MainWindow/SortingCockpit/DrawerMode"_qs, true).toBool();
+        const QString remarks = drawerOn ? m_activeView->activeDrawer() : QString();
+        const auto cond = m_tableActionStrip ? m_tableActionStrip->stickyCondition() : BrickLink::Condition::Used;
+        auto *lot = new BrickLink::Lot(item, color ? color : item->defaultColor());
+        lot->setQuantity(std::max(1, quantity));
+        lot->setCondition(cond);
+        if (!remarks.isEmpty())
+            lot->setRemarks(remarks);
+        m_activeView->model()->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+    };
+
+    if (auto *catSide = m_cockpitInspector->catalogSidebar()) {
+        connect(catSide, &CatalogSidebarWidget::itemQuickAddWithQtyRequested, this,
+                [quickAddWithQty](const BrickLink::Item *item, const BrickLink::Color *color, int qty) {
+            if (qty > 1)
+                quickAddWithQty(item, color, qty);
+        });
+        connect(catSide, &CatalogSidebarWidget::addInventoryEntriesRequested, this, addEntriesToActiveView);
+    }
+
+    if (m_bottomShelf) {
+        connect(m_bottomShelf, &CockpitBottomShelfWidget::itemQuickAddRequested, this, quickAddWithQty);
+        connect(m_bottomShelf, &CockpitBottomShelfWidget::addInventoryEntriesRequested, this, addEntriesToActiveView);
+        connect(m_bottomShelf, &CockpitBottomShelfWidget::variantSwapRequested, this,
+                [this](BrickLink::Lot *lot, const BrickLink::Item *newItem) {
+            if (!lot || !newItem || !m_activeView || !m_activeView->model())
+                return;
+            if (!m_activeView->model()->index(lot).isValid())
+                return;
+            BrickLink::Lot updated(*lot);
+            updated.setItem(newItem);
+            m_activeView->model()->changeLot(lot, updated);
+        });
+        connect(m_bottomShelf, &CockpitBottomShelfWidget::drawerSelected, this, [this](const QString &drawerName) {
+            if (m_activeView)
+                m_activeView->setActiveDrawer(drawerName);
+            if (m_quickAddBar)
+                m_quickAddBar->setActiveDrawer(drawerName);
+        });
+        connect(m_bottomShelf, &CockpitBottomShelfWidget::itemDroppedOnDrawer, this,
+                [this](const BrickLink::Item *item, const BrickLink::Color *color, const QString &drawerName) {
+            if (m_comesInDragDrop)
+                m_comesInDragDrop->addItemToDrawer(item, color, drawerName);
+        });
+        connect(m_bottomShelf, &CockpitBottomShelfWidget::colorPickedForLot, this,
+                [this](BrickLink::Lot *lot, const BrickLink::Color *color) {
+            if (m_activeView && lot && color)
+                m_activeView->applyColorToLot(lot, color);
+        });
+        connect(m_bottomShelf, &CockpitBottomShelfWidget::selectLotRequested, this, [this](BrickLink::Lot *lot) {
+            if (!m_activeView || !m_activeView->model() || !lot)
+                return;
+            const QModelIndex idx = m_activeView->model()->index(lot);
+            if (idx.isValid() && m_activeView->tableView())
+                m_activeView->tableView()->selectRow(idx.row());
+        });
+        connect(m_bottomShelf, &CockpitBottomShelfWidget::deleteLotRequested, this, [this](BrickLink::Lot *lot) {
+            if (m_activeView && m_activeView->model() && lot && m_activeView->model()->index(lot).isValid())
+                m_activeView->model()->removeLot(lot);
+        });
+        connect(m_bottomShelf, &CockpitBottomShelfWidget::undoRequested, this, []() {
+            if (auto *a = ActionManager::inst()->qAction("edit_undo")) {
+                if (a->isEnabled())
+                    a->trigger();
+            }
+        });
+    }
+
+    connect(m_cockpitInspector, &CockpitInspectorWidget::showFullScannerRequested, this, [this]() {
+        if (m_dockScanner) {
+            m_dockScanner->setVisible(true);
+            m_dockScanner->raise();
+        }
+    });
+    connect(m_cockpitInspector, &CockpitInspectorWidget::recentScanRecorded, this,
+            [this](const BrickLink::Item *item, const BrickLink::Color *color,
+                   const QImage &photo, double confidence, BrickLink::Lot *lot) {
+        if (m_bottomShelf)
+            m_bottomShelf->recordRecentScan({ item, color, photo, confidence, lot });
+    });
+
     connect(m_cockpitInspector, &CockpitInspectorWidget::openClassicCatalogRequested, this, [this]() {
         if (!m_add_dock || !m_add_dialog)
             return;
@@ -1930,6 +2072,7 @@ void MainWindow::rebuildCockpitLayoutsMenu()
     addPreset(tr("3. Part-Out & Color Cleanup"),           u"CockpitLayoutPreset_PartOutColorCleanup"_qs,  CockpitLayoutPreset::PartOutColorCleanup);
     addPreset(tr("4. Flat Catalog (No Drawers)"),          u"CockpitLayoutPreset_FlatCatalogNoDrawers"_qs, CockpitLayoutPreset::FlatCatalogNoDrawers);
     addPreset(tr("5. Wide Visual Catalog (Bottom Shelf)"), u"CockpitLayoutPreset_WideVisualCatalog"_qs,    CockpitLayoutPreset::WideVisualCatalog);
+    addPreset(tr("6. Bottom Shelf Studio"),                u"CockpitLayoutPreset_BottomShelfStudio"_qs,    CockpitLayoutPreset::BottomShelfStudio);
 
     m_cockpitLayoutsMenu->addSeparator();
     auto *saveAct = m_cockpitLayoutsMenu->addAction(tr("Save Current Layout…"));
@@ -2091,7 +2234,7 @@ void MainWindow::applyCockpitLayoutPreset(CockpitLayoutPreset preset)
         m_cockpitMainWindow->tabifyDockWidget(m_dockAnalytics, m_dockCatalog);
         for (QDockWidget *d : std::as_const(m_cockpitDocks)) {
             if (d)
-                d->setVisible(d != m_dockWebcam && d != m_dockShutter && d != m_dockComesIn);
+                d->setVisible(d != m_dockWebcam && d != m_dockShutter && d != m_dockComesIn && d != m_dockBottomShelf);
         }
         m_dockVariants->raise();
         m_cockpitMainWindow->resizeDocks({ m_dockDrawers }, { 210 }, Qt::Horizontal);
@@ -2164,6 +2307,22 @@ void MainWindow::applyCockpitLayoutPreset(CockpitLayoutPreset preset)
         m_dockCatalog->setVisible(true);
         m_cockpitMainWindow->resizeDocks({ m_dockCatalog }, { 260 }, Qt::Vertical);
         m_cockpitInspectorVisible = false;
+        break;
+
+    case CockpitLayoutPreset::BottomShelfStudio:
+        m_cockpitMainWindow->addDockWidget(Qt::LeftDockWidgetArea, m_dockCatalog);
+        m_cockpitMainWindow->addDockWidget(Qt::BottomDockWidgetArea, m_dockBottomShelf);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockShutter);
+        m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockComesIn);
+        m_cockpitMainWindow->splitDockWidget(m_dockShutter, m_dockComesIn, Qt::Vertical);
+        m_dockCatalog->setVisible(true);
+        m_dockBottomShelf->setVisible(true);
+        m_dockShutter->setVisible(true);
+        m_dockComesIn->setVisible(true);
+        m_cockpitMainWindow->resizeDocks({ m_dockCatalog }, { 290 }, Qt::Horizontal);
+        m_cockpitMainWindow->resizeDocks({ m_dockBottomShelf }, { 220 }, Qt::Vertical);
+        m_cockpitMainWindow->resizeDocks({ m_dockShutter }, { 290 }, Qt::Horizontal);
+        m_cockpitInspectorVisible = true;
         break;
     }
 
@@ -2475,6 +2634,12 @@ void MainWindow::connectView(View *view)
                     target = m_activeView->model()->lot(m_activeView->model()->index(0, 0));
             }
             m_colorPickerWidget->setTarget(m_activeView, target);
+            if (m_bottomShelf) {
+                m_bottomShelf->attachView(m_activeView);
+                m_bottomShelf->setActiveLot(target);
+            }
+            if (m_cockpitInspector && m_cockpitInspector->catalogSidebar())
+                m_cockpitInspector->catalogSidebar()->setContextItem(target ? target->item() : nullptr);
         };
         if (m_activeView) {
             m_colorPickerViewConns.append(connect(m_activeView, &View::lotScanMetaChanged, this, [syncColorsDock](const BrickLink::Lot *) {

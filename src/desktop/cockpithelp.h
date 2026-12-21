@@ -6,23 +6,28 @@
 #include <QFrame>
 #include <QObject>
 #include <QPointer>
+#include <QRect>
 #include <QString>
 #include <QStringList>
 #include <QVector>
 #include <QWidget>
 
+QT_FORWARD_DECLARE_CLASS(QHBoxLayout)
 QT_FORWARD_DECLARE_CLASS(QLabel)
 QT_FORWARD_DECLARE_CLASS(QLineEdit)
 QT_FORWARD_DECLARE_CLASS(QListWidget)
 QT_FORWARD_DECLARE_CLASS(QPushButton)
+QT_FORWARD_DECLARE_CLASS(QStackedWidget)
 QT_FORWARD_DECLARE_CLASS(QToolButton)
 
-struct CockpitHelpEntry
-{
+struct CockpitHelpEntry {
     QString id;
+    QString category;
     QString title;
     QString summary;
+    QStringList howToSteps;
     QString proTip;
+    QStringList relatedIds;
     QStringList keywords;
     QStringList objectNames;
 };
@@ -32,14 +37,17 @@ class CockpitHelpHighlightOverlay : public QWidget
     Q_OBJECT
 public:
     explicit CockpitHelpHighlightOverlay(QWidget *parent = nullptr);
-    void highlightTarget(QWidget *target);
-    void clearHighlight();
+
+    void setTargetRect(const QRect &rectInParent, const QString &label = {});
+    void clearTarget();
+    QRect targetRect() const { return m_targetRect; }
 
 protected:
     void paintEvent(QPaintEvent *event) override;
 
 private:
     QRect m_targetRect;
+    QString m_label;
 };
 
 class CockpitHelpCard : public QFrame
@@ -48,36 +56,64 @@ class CockpitHelpCard : public QFrame
 public:
     explicit CockpitHelpCard(QWidget *parent = nullptr);
 
-    void showEntry(const CockpitHelpEntry &entry, const QPoint &globalAnchor,
-                   int tourStep = -1, int tourTotal = 0);
-    void setSearchResults(const QVector<CockpitHelpEntry> &results);
-    void applyTheme();
+    void setEntries(const QVector<CockpitHelpEntry> &allEntries);
+    void showEntry(const CockpitHelpEntry &entry, int tourStep = -1, int tourTotal = 0);
+    void showWelcome();
+    void setBrowseMode(bool on);
+    bool isBrowseMode() const;
+    void setBrowseCategory(const QString &category);
 
+    QString currentEntryId() const { return m_currentEntryId; }
+    QString currentTitle() const;
+    QString currentSummary() const;
+    QString currentHowTo() const;
+    QString currentTip() const;
     QLineEdit *searchEdit() const { return m_searchEdit; }
-    QListWidget *searchResultsList() const { return m_resultsList; }
-    QPushButton *tourButton() const { return m_tourBtn; }
-    QPushButton *tourNextButton() const { return m_tourNextBtn; }
-    QPushButton *tourDoneButton() const { return m_tourDoneBtn; }
+    QListWidget *resultsList() const { return m_resultsList; }
+    QListWidget *browseList() const { return m_browseList; }
+    QToolButton *browseButton() const { return m_browseBtn; }
 
 signals:
     void searchQueryChanged(const QString &query);
-    void entrySelected(const QString &entryId);
+    void searchResultPicked(const QString &entryId);
+    void relatedTopicPicked(const QString &entryId);
     void startTourRequested();
     void nextTourStepRequested();
     void endTourRequested();
     void closeHelpRequested();
 
 private:
+    void rebuildBrowseList();
+    void rebuildRelatedChips(const QStringList &relatedIds);
+
+    QVector<CockpitHelpEntry> m_allEntries;
+    QString m_currentEntryId;
+    QString m_activeCategory;
+
+    QLabel *m_categoryBadge = nullptr;
     QLabel *m_titleLabel = nullptr;
     QLabel *m_stepLabel = nullptr;
+    QToolButton *m_browseBtn = nullptr;
+    QToolButton *m_closeBtn = nullptr;
+
+    QStackedWidget *m_bodyStack = nullptr;
+    // Page 0: Detail card
     QLabel *m_summaryLabel = nullptr;
+    QLabel *m_howToLabel = nullptr;
     QLabel *m_tipLabel = nullptr;
+    QWidget *m_relatedHost = nullptr;
+    QHBoxLayout *m_relatedLayout = nullptr;
+
+    // Page 1: Browse All Topics by Category
+    QWidget *m_catPillsHost = nullptr;
+    QHBoxLayout *m_catPillsLayout = nullptr;
+    QListWidget *m_browseList = nullptr;
+
     QLineEdit *m_searchEdit = nullptr;
     QListWidget *m_resultsList = nullptr;
     QPushButton *m_tourBtn = nullptr;
     QPushButton *m_tourNextBtn = nullptr;
     QPushButton *m_tourDoneBtn = nullptr;
-    QToolButton *m_closeBtn = nullptr;
 };
 
 class CockpitHelpController : public QObject
@@ -91,6 +127,7 @@ public:
     bool isActive() const { return m_active; }
 
     const QVector<CockpitHelpEntry> &entries() const { return m_entries; }
+    QStringList categories() const;
     const CockpitHelpEntry *lookupEntryById(const QString &id) const;
     const CockpitHelpEntry *lookupEntryForWidget(QWidget *widget) const;
     QVector<CockpitHelpEntry> searchEntries(const QString &query) const;

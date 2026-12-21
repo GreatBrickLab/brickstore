@@ -272,9 +272,19 @@ public:
     QToolButton *hotkeyButton() const { return m_hotkeyBtn; }
     void openHotkeyPopover();
 
+    // v2.9 Camera switcher pill (top-left, never triggers snap)
+    void setAvailableCameras(const QVector<QPair<QByteArray, QString>> &cameras, const QByteArray &activeId);
+    QByteArray activeCameraId() const { return m_activeCameraId; }
+    const QVector<QPair<QByteArray, QString>> &availableCameras() const { return m_cameras; }
+    QToolButton *cameraButton() const { return m_cameraBtn; }
+    QMenu *cameraMenu() const { return m_cameraMenu; }
+
 signals:
     void snapRequested();
     void hotkeyChanged(const QKeySequence &seq);
+    void cameraSelected(const QByteArray &deviceId);
+    void stopCameraRequested();
+    void showFullScannerRequested();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -285,6 +295,8 @@ protected:
 
 private:
     void updateHotkeyBadge();
+    void updateCameraBadge();
+    void rebuildCameraMenu();
 
     QImage m_liveFrame;
     Status m_status = Idle;
@@ -296,6 +308,10 @@ private:
     QToolButton *m_hotkeyBtn = nullptr;
     QFrame *m_hotkeyPopover = nullptr;
     QKeySequenceEdit *m_hotkeyEdit = nullptr;
+    QToolButton *m_cameraBtn = nullptr;
+    QMenu *m_cameraMenu = nullptr;
+    QVector<QPair<QByteArray, QString>> m_cameras;
+    QByteArray m_activeCameraId;
 };
 
 class CockpitInspectorWidget : public QFrame
@@ -348,6 +364,8 @@ public:
     QWidget *webcamPanel() const { return m_webcamPanel; }
     CockpitShutterWidget *shutterPanel() const { return m_shutterWidget; }
     void triggerShutterSnap();
+    void selectWebcamById(const QByteArray &deviceId, bool startIfIdle = true);
+    void syncShutterCameraList();
     void setScannerHorizontalMode(bool horizontal);
     void setVariantsHorizontalMode(bool horizontal);
 
@@ -361,6 +379,9 @@ signals:
     void connectPhoneRequested();
     void openClassicCatalogRequested();
     void showInCatalogRequested(const BrickLink::Item *item);
+    void showFullScannerRequested();
+    void recentScanRecorded(const BrickLink::Item *item, const BrickLink::Color *color,
+                            const QImage &photo, double confidence, BrickLink::Lot *lot);
     void catalogQuickAddRequested(const BrickLink::Item *item, const BrickLink::Color *color);
     void panelActivationRequested(Tab tab);
 

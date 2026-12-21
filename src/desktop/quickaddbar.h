@@ -103,6 +103,8 @@ public:
     QLineEdit *drawerEdit() const { return m_drawerEdit; }
     QToolButton *newDrawerButton() const { return m_newDrawerButton; }
     QLineEdit *searchEdit() const { return m_searchEdit; }
+    QToolButton *recentDropdownButton() const { return m_recentDropdownBtn; }
+    void toggleRecentDropdown();
     QComboBox *colorCombo() const { return m_colorCombo; }
     QSpinBox *qtySpin() const { return m_qtySpin; }
     QComboBox *conditionCombo() const { return m_condCombo; }
@@ -111,7 +113,7 @@ public:
     QLabel *statusLabel() const { return m_statusLabel; }
 
     // Test hooks for Quick-Add history and the hover photo preview
-    void showQuickAddHistory();
+    void showQuickAddHistory(bool force = false);
     QCompleter *completer() const { return m_completer; }
     QWidget *hoverPreview() const { return m_hoverPreview; }
     bool isHoverPreviewVisible() const { return m_hoverPreview && m_hoverPreview->isVisible(); }
@@ -170,6 +172,7 @@ private:
     QToolButton *m_newDrawerButton = nullptr;
     QFrame *m_drawerDivider = nullptr;
     QLineEdit *m_searchEdit = nullptr;
+    QToolButton *m_recentDropdownBtn = nullptr;
     QStandardItemModel *m_completerModel = nullptr;
     QCompleter *m_completer = nullptr;
     QTimer *m_searchTimer = nullptr;
