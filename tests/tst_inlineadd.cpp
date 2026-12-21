@@ -6778,7 +6778,7 @@ private slots:
         auto *help = mw->cockpitHelpController();
         QVERIFY(help && help->card());
         QVERIFY(help->entries().size() >= 35);
-        QCOMPARE(help->categories().size(), 6);
+        QVERIFY(help->categories().size() >= 7);
         for (const auto &e : help->entries()) {
             QVERIFY(!e.summary.isEmpty());
             QVERIFY(!e.howToSteps.isEmpty());
@@ -6957,6 +6957,114 @@ private slots:
 
         // Restore clean FastSort + DrawerMode=true before leaving Cockpit mode
         Config::inst()->setValue(u"MainWindow/SortingCockpit/DrawerMode"_qs, true);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        waitMs(60);
+        mw->setSortingCockpitMode(false);
+    }
+
+    void testV29HelpCoversEveryCockpitWidget()
+    {
+        auto *mw = MainWindow::inst();
+        QVERIFY(mw);
+        mw->setSortingCockpitMode(true);
+        mw->setCockpitQuickAddExpanded(true);
+        for (QDockWidget *d : mw->cockpitDocks()) {
+            if (d)
+                d->setVisible(true);
+        }
+        waitMs(120);
+
+        auto *help = mw->cockpitHelpController();
+        QVERIFY(help);
+        QVERIFY(help->entries().size() >= 60);
+
+        // 1. Walk EVERY visible QAbstractButton, QSlider, QComboBox, QLineEdit, QDockWidget in Sorting Cockpit
+        auto *cmw = mw->cockpitMainWindow();
+        QVERIFY(cmw);
+        QStringList deadSpots;
+        int checkedCount = 0;
+
+        auto checkWidget = [&](QWidget *w) {
+            if (!w || !w->isVisible())
+                return;
+            // Skip Qt internal dock titlebar float/close buttons only if they aren't inside a dock (actually docks resolve via parent!)
+            ++checkedCount;
+            const auto *entry = help->lookupEntryForWidget(w);
+            if (!entry || entry->title.isEmpty() || entry->summary.isEmpty() || entry->howToSteps.isEmpty()) {
+                QString chain;
+                for (QWidget *p = w; p && p != cmw; p = p->parentWidget())
+                    chain += QString::fromLatin1(p->metaObject()->className()) + u"(" + p->objectName() + u") -> ";
+                deadSpots.append(chain);
+            }
+        };
+
+        for (QWidget *w : cmw->findChildren<QWidget *>()) {
+            if (qobject_cast<QAbstractButton *>(w) || qobject_cast<QSlider *>(w)
+                || qobject_cast<QComboBox *>(w) || qobject_cast<QLineEdit *>(w)
+                || qobject_cast<QDockWidget *>(w)) {
+                checkWidget(w);
+            }
+        }
+        // Also check CockpitTopBar & QuickAddBar
+        if (auto *tb = mw->cockpitTopBar()) {
+            for (QWidget *w : tb->findChildren<QWidget *>()) {
+                if (qobject_cast<QAbstractButton *>(w) || qobject_cast<QLineEdit *>(w))
+                    checkWidget(w);
+            }
+        }
+        if (auto *qab = mw->quickAddBar()) {
+            for (QWidget *w : qab->findChildren<QWidget *>()) {
+                if (qobject_cast<QAbstractButton *>(w) || qobject_cast<QComboBox *>(w) || qobject_cast<QLineEdit *>(w))
+                    checkWidget(w);
+            }
+        }
+
+        if (!deadSpots.isEmpty())
+            qWarning() << "HELP DEAD SPOTS (" << deadSpots.size() << "):" << deadSpots;
+        QVERIFY2(checkedCount >= 40, qPrintable(u"Expected >= 40 Cockpit controls checked, got %1"_qs.arg(checkedCount)));
+        QVERIFY2(deadSpots.isEmpty(), qPrintable(u"Dead spots found:\n"_qs + deadSpots.join(u"\n"_qs)));
+
+        // 2. Verify QHeaderView column resolution covers key Sorting Cockpit columns
+        QCOMPARE(help->lookupEntryForTableColumn(DocumentModel::Picture)->id, u"col_picture"_qs);
+        QCOMPARE(help->lookupEntryForTableColumn(DocumentModel::Description)->id, u"col_description"_qs);
+        QCOMPARE(help->lookupEntryForTableColumn(DocumentModel::PartNo)->id, u"col_description"_qs);
+        QCOMPARE(help->lookupEntryForTableColumn(DocumentModel::Color)->id, u"col_color"_qs);
+        QCOMPARE(help->lookupEntryForTableColumn(DocumentModel::Condition)->id, u"col_condition"_qs);
+        QCOMPARE(help->lookupEntryForTableColumn(DocumentModel::Quantity)->id, u"col_quantity"_qs);
+        QCOMPARE(help->lookupEntryForTableColumn(DocumentModel::Remarks)->id, u"col_remarks"_qs);
+        QCOMPARE(help->lookupEntryForTableColumn(DocumentModel::Price)->id, u"col_price"_qs);
+        QCOMPARE(help->lookupEntryForTableColumn(DocumentModel::Status)->id, u"col_status"_qs);
+        QCOMPARE(help->lookupEntryForTableColumn(DocumentModel::Category)->id, u"col_category"_qs);
+        QCOMPARE(help->lookupEntryForTableColumn(DocumentModel::Weight)->id, u"col_weight"_qs);
+
+        if (auto *view = mw->activeView()) {
+            auto *hdr = view->headerView();
+            QVERIFY(hdr);
+            const int picX = hdr->sectionViewportPosition(DocumentModel::Picture) + 4;
+            if (picX >= 0 && !hdr->isSectionHidden(DocumentModel::Picture)) {
+                const auto *he = help->lookupEntryForWidget(hdr->viewport(), QPoint(picX, hdr->height() / 2));
+                QVERIFY(he);
+                QCOMPARE(he->id, u"col_picture"_qs);
+            }
+            const auto *te = help->lookupEntryForWidget(view->tableView()->viewport());
+            QVERIFY(te);
+            QCOMPARE(te->id, u"parts_table"_qs);
+        }
+
+        // 3. Verify specific granular sub-controls resolve to their OWN dedicated entries (not just parent dock)
+        if (auto *shutter = mw->cockpitInspector()->shutterPanel()) {
+            auto *camBtn = shutter->findChild<QToolButton *>(u"CockpitShutterCameraBtn"_qs);
+            QVERIFY(camBtn);
+            QCOMPARE(help->resolveHelpId(camBtn), u"shutter_camera_switcher"_qs);
+        }
+        if (auto *shelf = mw->cockpitBottomShelfWidget()) {
+            auto *figTab = shelf->findChild<QToolButton *>(u"BottomShelfTab_FigRebuilder"_qs);
+            QVERIFY(figTab);
+            QCOMPARE(help->resolveHelpId(figTab), u"bottom_shelf_fig_rebuilder"_qs);
+        }
+
+        // Restore clean FastSort
+        mw->setCockpitQuickAddExpanded(false);
         mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
         waitMs(60);
         mw->setSortingCockpitMode(false);

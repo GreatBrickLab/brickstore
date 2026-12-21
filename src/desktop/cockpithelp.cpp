@@ -21,6 +21,10 @@
 
 #include "desktop/cockpithelp.h"
 #include "desktop/mainwindow.h"
+#include "common/documentmodel.h"
+#include <QTableView>
+#include <QTabBar>
+#include <QHeaderView>
 
 // ============================================================================
 // CockpitHelpHighlightOverlay
@@ -653,7 +657,7 @@ void CockpitHelpController::populateEntries()
         tr("When the camera is stopped, one click starts it and snaps automatically."),
         { u"scanner"_qs, u"bottom_shelf_recent_scans"_qs, u"auto_add"_qs },
         { u"shutter"_qs, u"snap"_qs, u"camera"_qs, u"webcam"_qs, u"switch camera"_qs, u"f9"_qs, u"hotkey"_qs, u"preview"_qs },
-        { u"CockpitShutterWidget"_qs, u"CockpitDockShutter"_qs, u"CockpitShutterCameraBtn"_qs, u"CockpitShutterHotkeyBtn"_qs });
+        { u"CockpitShutterWidget"_qs, u"CockpitDockShutter"_qs, u"CockpitShutterHotkeyBtn"_qs });
 
     add(u"scanner"_qs, catScan, tr("Scanner Panel (Cam · Phone · Multi · Photo)"),
         tr("Identifies physical LEGO parts using your USB webcam, phone camera over Wi-Fi, multi-part mat scan, or an imported photo."),
@@ -663,7 +667,7 @@ void CockpitHelpController::populateEntries()
         tr("Use the compact Shutter dock when you only want a live viewfinder + F9 snap without taking sidebar space."),
         { u"shutter"_qs, u"phone_qr"_qs, u"auto_add"_qs },
         { u"scanner"_qs, u"webcam"_qs, u"camera"_qs, u"brickognize"_qs, u"snap"_qs, u"mat"_qs, u"multi"_qs, u"photo"_qs },
-        { u"CockpitDockScanner"_qs, u"CockpitScannerPanel"_qs, u"CockpitWebcamToggleBtn"_qs, u"CockpitWebcamSnapSingleBtn"_qs, u"CockpitWebcamSnapMatBtn"_qs });
+        { u"CockpitDockScanner"_qs, u"CockpitDockWebcam"_qs, u"CockpitWebcamPanel"_qs, u"CockpitOpenWebcamBtn"_qs, u"CockpitScannerPanel"_qs, u"CockpitWebcamToggleBtn"_qs, u"CockpitWebcamSnapSingleBtn"_qs, u"CockpitWebcamSnapMatBtn"_qs });
 
     add(u"phone_qr"_qs, catScan, tr("Phone Camera QR"),
         tr("Pairs your iPhone or Android phone over local Wi-Fi as a wireless handheld part scanner and drawer barcode reader."),
@@ -691,7 +695,7 @@ void CockpitHelpController::populateEntries()
         tr("Toggle 2D/3D right inside the viewer panel whenever you're comparing two nearly identical molds."),
         { u"variants_badge"_qs, u"bottom_shelf_variants"_qs },
         { u"3d"_qs, u"viewer"_qs, u"picture"_qs, u"model"_qs, u"ldraw"_qs, u"rotate"_qs },
-        { u"CockpitDockViewer3D"_qs });
+        { u"CockpitDock3DViewer"_qs, u"CockpitDockViewer3D"_qs, u"CockpitViewer3DPanel"_qs, u"CockpitPictureWidget"_qs });
 
     // --- Catalog & Set Part-Out ---
     add(u"catalog"_qs, catCat, tr("Visual Catalog Sidebar"),
@@ -989,7 +993,320 @@ void CockpitHelpController::populateEntries()
         tr("Your document, undo stack, and Sorting Cockpit layout all stay intact when switching modes."),
         { u"layouts"_qs, u"panels"_qs },
         { u"classic"_qs, u"exit"_qs, u"switch"_qs, u"normal"_qs },
-        { u"CockpitExitBtn"_qs });
+        { u"CockpitExitBtn"_qs, u"CockpitClassicViewBtn"_qs });
+
+    const QString catTable = tr("Parts Table & Columns");
+
+    add(u"brand_title"_qs, catLayout, tr("Sorting Cockpit Header & Live Totals"),
+        tr("Shows the Sorting Cockpit v2.9 badge, your active .bsx document title, and live lot/piece/weight totals."),
+        {
+            tr("Click the document title to rename your .bsx file inline without leaving Sorting Cockpit."),
+            tr("Watch the live summary pill (lots · pcs · oz) update automatically as you scan or add parts."),
+            tr("Use the buttons across the top bar to toggle + Add, Columns, Phone QR, Auto-Add, Layouts, Panels, and ? Help.")
+        },
+        tr("Pro Tip: Open the Analytics panel (Panels ▾) for a full breakdown by drawer, category, and split-lot warnings."),
+        { u"analytics"_qs, u"layouts"_qs, u"panels"_qs },
+        { u"title"_qs, u"summary"_qs, u"total"_qs, u"weight"_qs, u"header"_qs, u"v2.9"_qs },
+        { u"CockpitBrandBadge"_qs, u"CockpitDocTitleEdit"_qs, u"CockpitSummaryPill"_qs, u"CockpitHeaderBar"_qs });
+
+    add(u"welcome_strip"_qs, catLayout, tr("First-Run Welcome Strip"),
+        tr("A one-time quick-start banner offering a 60-second Guided Tour of the Sorting Cockpit."),
+        {
+            tr("Click Start Tour to walk through the 5 most-used Sorting Cockpit controls with live highlights."),
+            tr("Click × to dismiss the banner permanently (saved in your BrickStore preferences).")
+        },
+        tr("Pro Tip: You can re-run the 60-sec Guided Tour anytime from the ? Help card."),
+        { u"help_mode"_qs, u"layouts"_qs },
+        { u"welcome"_qs, u"tour"_qs, u"onboarding"_qs, u"first run"_qs },
+        { u"CockpitWelcomeStrip"_qs, u"CockpitWelcomeLabel"_qs, u"CockpitWelcomeTourBtn"_qs, u"CockpitWelcomeDismissBtn"_qs });
+
+    add(u"shutter_camera_switcher"_qs, catScan, tr("Shutter Camera Switcher (🎥 ▾)"),
+        tr("Compact top-left pill on the Shutter live preview that lets you switch webcams without opening the full Scanner."),
+        {
+            tr("Click 🎥 ▾ in the top-left corner of Shutter to list all connected system cameras (active one is checked)."),
+            tr("Pick any camera to switch immediately — Shutter and Scanner stay 100% synced."),
+            tr("Use Stop Camera to turn off the webcam, or Show Full Scanner to open the full Scanner dock.")
+        },
+        tr("Pro Tip: Clicking 🎥 ▾ never triggers an accidental photo snap, even when Shutter is shrunk to 84×64."),
+        { u"shutter"_qs, u"scanner"_qs, u"shutter_hotkey"_qs },
+        { u"camera"_qs, u"webcam"_qs, u"switch"_qs, u"shutter"_qs, u"pill"_qs },
+        { u"CockpitShutterCameraBtn"_qs, u"CockpitShutterCameraMenu"_qs });
+
+    add(u"shutter_hotkey"_qs, catScan, tr("Shutter Hotkey Pill (F9) & Status"),
+        tr("Shows and customizes the global keyboard shortcut that triggers a Shutter snap from anywhere in BrickStore."),
+        {
+            tr("Press F9 (default) anytime in Sorting Cockpit to snap a photo without moving your mouse."),
+            tr("Click the F9 pill in the top-right corner of Shutter to record any custom shortcut key."),
+            tr("Watch the bottom status badge for the latest identified part number and confidence.")
+        },
+        tr("Pro Tip: Pair F9 (or a USB foot pedal mapped to F9) with Auto-Add: ON for true hands-free sorting."),
+        { u"shutter"_qs, u"auto_add"_qs, u"sounds"_qs },
+        { u"hotkey"_qs, u"f9"_qs, u"shortcut"_qs, u"foot pedal"_qs, u"status"_qs },
+        { u"CockpitShutterHotkeyBtn"_qs, u"CockpitShutterStatusLabel"_qs });
+
+    add(u"scanner_tabs"_qs, catScan, tr("Scanner Controls (Cam · Phone · Multi · Photo)"),
+        tr("Choose your camera source, start/stop live preview, or snap single parts, a full sorting mat, or an existing photo."),
+        {
+            tr("Pick Cam for USB/built-in webcams, Phone for your iPhone/Android over Wi-Fi, Multi for multi-part mats, or Photo for image files."),
+            tr("Use the camera dropdown + Start/Stop to select and toggle your webcam."),
+            tr("Click Snap Part for one part, or Snap Mat to detect multiple parts in a single photo.")
+        },
+        tr("Pro Tip: Once your camera is lined up, close Scanner and keep the tiny resizable Shutter dock open instead."),
+        { u"scanner"_qs, u"shutter"_qs, u"phone_qr"_qs },
+        { u"cam"_qs, u"phone"_qs, u"multi"_qs, u"photo"_qs, u"snap"_qs, u"mat"_qs, u"webcam"_qs },
+        { u"CockpitWebcamCombo"_qs, u"CockpitWebcamStartBtn"_qs, u"CockpitWebcamSnapBtn"_qs, u"CockpitSnapMatBtn"_qs,
+          u"CockpitMultiPartBtn"_qs, u"CockpitPhotoUploadBtn"_qs, u"CockpitScannerSourceBar"_qs });
+
+    add(u"phone_qr_firewall"_qs, catScan, tr("Phone QR Popover & Wi-Fi Firewall Helper"),
+        tr("Connect your phone camera over local Wi-Fi in seconds — includes first-time HTTPS and Windows Firewall helpers."),
+        {
+            tr("Scan the QR code with your phone's built-in Camera app (both devices must be on the same Wi-Fi)."),
+            tr("First time on your phone: tap Advanced → Proceed / Visit site so Safari or Chrome allows camera access."),
+            tr("On Windows, click Allow on Wi-Fi (Firewall) once and approve the UAC prompt if your phone cannot reach the page.")
+        },
+        tr("Pro Tip: Set your Windows Wi-Fi network profile to Private so the firewall rule applies automatically."),
+        { u"phone_qr"_qs, u"scanner"_qs, u"auto_add"_qs },
+        { u"firewall"_qs, u"wifi"_qs, u"qr"_qs, u"https"_qs, u"certificate"_qs, u"uac"_qs },
+        { u"CockpitPhoneQrPopover"_qs, u"CockpitPhoneQrTipLabel"_qs, u"CockpitPhoneQrWifiNote"_qs,
+          u"CockpitPhoneQrFirewallBtn"_qs, u"CockpitPhoneQrUrlEdit"_qs, u"CockpitPhoneQrCopyBtn"_qs });
+
+    add(u"quick_add_fields"_qs, catDrawer, tr("+ Add Bar Fields (Color, Qty, Cond, Drawer, Merge)"),
+        tr("Set the exact color, quantity, condition, drawer code, and merge rule before adding a part from the + Add bar."),
+        {
+            tr("Type a part number or name in Search, or click ▾ to pick from recent parts without clearing your text."),
+            tr("Pick Color, Condition (Used/New), Quantity, and Drawer/Remark — or click + New Drawer to start a fresh bin."),
+            tr("Check Merge to combine duplicate part+color+drawer lots automatically, then press Enter or click + Add.")
+        },
+        tr("Pro Tip: Press Tab to hop cleanly across Search → Color → Qty → Add without touching the mouse."),
+        { u"quick_add"_qs, u"drawers"_qs, u"condition"_qs },
+        { u"color"_qs, u"qty"_qs, u"quantity"_qs, u"drawer"_qs, u"merge"_qs, u"quickadd"_qs },
+        { u"quickAddDrawer"_qs, u"quickAddNewDrawer"_qs, u"quickAddColor"_qs, u"quickAddQty"_qs,
+          u"quickAddCondition"_qs, u"quickAddMerge"_qs, u"quickAddButton"_qs, u"quickAddScanButton"_qs,
+          u"quickAddPhoneButton"_qs, u"quickAddDockToggle"_qs });
+
+    add(u"catalog_search"_qs, catCat, tr("Catalog Search Box & Footer"),
+        tr("Instant filter over 100,000+ BrickLink parts, minifigs, and sets right inside the Visual Catalog."),
+        {
+            tr("Type a part number (3001), keyword (slope 2x2), or set number (75192-1) to filter immediately."),
+            tr("Click × inside the search box to clear your filter back to popular items."),
+            tr("Use Classic ↗ in the footer if you ever want the full classic Add Item dialog.")
+        },
+        tr("Pro Tip: Combine Catalog Search with the Quick Color strip right below to preview parts in exact color."),
+        { u"catalog"_qs, u"catalog_options"_qs, u"catalog_color_sync"_qs },
+        { u"search"_qs, u"filter"_qs, u"clear"_qs, u"classic"_qs, u"footer"_qs },
+        { u"CatalogSearchEdit"_qs, u"CatalogSearchClearBtn"_qs, u"CatalogFooterWidget"_qs,
+          u"CatalogCountLabel"_qs, u"CatalogClassicLink"_qs });
+
+    add(u"catalog_scan_mode"_qs, catCat, tr("Catalog On-Scan Mode & Pinned Recent Scans"),
+        tr("Controls how the Visual Catalog reacts automatically whenever your camera identifies a part."),
+        {
+            tr("Open ⚙ Options and set On Scan to Nearby # (mold/print siblings), Category, or Off."),
+            tr("Your most recent camera scan stays pinned at the top of Catalog with 1-click Nearby # and + Add buttons."),
+            tr("Click any recent scan chip to jump back to that scanned part's neighborhood.")
+        },
+        tr("Pro Tip: Nearby # mode is ideal when sorting mixed prints or stickers that share the same base part number."),
+        { u"catalog"_qs, u"see_similar"_qs, u"scanner"_qs },
+        { u"on scan"_qs, u"pinned"_qs, u"recent"_qs, u"nearby"_qs, u"jump"_qs },
+        { u"CatalogScanModeCombo"_qs, u"CatalogScanLabel"_qs, u"CatalogPinnedScanCard"_qs,
+          u"CatalogPinnedNearbyBtn"_qs, u"CatalogPinnedAddBtn"_qs, u"CatalogRecentScansBar"_qs, u"CatalogRecentChip"_qs });
+
+    add(u"set_explorer_filters"_qs, catCat, tr("Set Explorer Filters, Sort & Multi-Select"),
+        tr("Filter and multi-select parts inside any Set or Minifig right in the Catalog or Bottom Shelf."),
+        {
+            tr("Click All, Parts, Minifigs, Rare (1–3 sets), or Extras to narrow the set's inventory instantly."),
+            tr("Sort by Rarity, Qty ↓, Color, or Part # to pull high-value rare pieces first."),
+            tr("Toggle Select, click the pieces you found, then click Add Selected to add them in exact set color.")
+        },
+        tr("Pro Tip: Click a card's + button to add ×1, or Shift+click (or click its ×Qty badge) to add the full set quantity."),
+        { u"set_explorer"_qs, u"set_explorer_partout"_qs, u"bottom_shelf_setfig"_qs },
+        { u"rare"_qs, u"extras"_qs, u"minifigs"_qs, u"select"_qs, u"sort"_qs, u"filter"_qs },
+        { u"CatalogSetExplorerBar"_qs, u"CatalogSetTitleLabel"_qs, u"CatalogSetSelectBtn"_qs,
+          u"CatalogSetAddSelectedBtn"_qs, u"CatalogSetExitBtn"_qs, u"CatalogSetSortCombo"_qs, u"CatalogSetFilter"_qs });
+
+    add(u"set_explorer_partout"_qs, catCat, tr("Inline Part Out Set & Options"),
+        tr("Part out an entire Set or Minifig directly into your active .bsx document without a blocking popup."),
+        {
+            tr("Check Extras to include spare parts, and Part Out Figs to break included minifigs into individual pieces."),
+            tr("Check Replace Set to automatically remove the parent Set row when parting it out."),
+            tr("Click Part Out Set to insert every piece in exact BrickLink color with full Undo support.")
+        },
+        tr("Pro Tip: Made a mistake? Press Ctrl+Z to undo an entire Part Out in a single step."),
+        { u"set_explorer"_qs, u"set_explorer_filters"_qs, u"bottom_shelf_setfig"_qs },
+        { u"part out"_qs, u"partout"_qs, u"extras"_qs, u"replace"_qs, u"figs"_qs },
+        { u"CatalogSetPartOutBtn"_qs, u"CatalogPartOutExtrasChk"_qs, u"CatalogPartOutFigsChk"_qs, u"CatalogPartOutReplaceChk"_qs });
+
+    add(u"smart_colors_modes"_qs, catColor, tr("Smart Colors Modes, Known vs All & Era Compare"),
+        tr("Switch between Color Wheel, Groups, and List views, filter to Known (>0 sets) colors, and compare look-alikes."),
+        {
+            tr("Use Wheel, Groups, or List tabs to pick the color layout you recognize fastest."),
+            tr("Keep Known (>0 sets) ON so BrickStore hides impossible colors for the selected part."),
+            tr("Use Era Compare cards (e.g. Old vs New Gray, Dark Bluish Gray vs Black) and Custom Look-Alike Sets to nail tricky shades.")
+        },
+        tr("Pro Tip: Turn on ⇄ Sync in the Catalog sidebar so picking a color here updates Catalog photos too."),
+        { u"smart_colors"_qs, u"catalog_color_sync"_qs, u"auto_color"_qs },
+        { u"wheel"_qs, u"groups"_qs, u"list"_qs, u"known"_qs, u"era"_qs, u"look-alike"_qs, u"gray"_qs },
+        { u"CockpitColorMode"_qs, u"CockpitColorKnownToggle"_qs, u"CockpitColorEraCompare"_qs,
+          u"CockpitColorCustomSets"_qs, u"CockpitColorCameraMatch"_qs, u"CockpitColorPicker"_qs });
+
+    add(u"drawers_controls"_qs, catDrawer, tr("Drawer Rail Controls (+ New Drawer & Drag-Drop)"),
+        tr("Create new drawer/bin codes, switch your active sorting drawer, or drop parts directly onto any drawer."),
+        {
+            tr("Click + New Drawer to start a new bin code (such as A0064 or B12) and make it active."),
+            tr("Click any drawer row to filter the parts table to that drawer (when Drawer Mode is ON)."),
+            tr("Drag any part from Catalog, Comes In, or the Parts Table onto a drawer row to assign it immediately.")
+        },
+        tr("Pro Tip: Combine with Remark Lock so every newly scanned part automatically gets your active drawer code."),
+        { u"drawers"_qs, u"drawer_mode"_qs, u"remark_lock"_qs },
+        { u"new drawer"_qs, u"bin"_qs, u"drag"_qs, u"drop"_qs, u"rail"_qs },
+        { u"DrawerRailNewBtn"_qs, u"DrawerRailSearch"_qs, u"DrawerRailRow"_qs, u"DrawerRailActiveCard"_qs });
+
+    add(u"table_action_strip"_qs, catDrawer, tr("Cockpit Action Sub-Bar"),
+        tr("Quick strip above the parts table for sticky Used/New condition, Auto-Price, Sounds, and Zoom/Text sliders."),
+        {
+            tr("Toggle Used/New to set the default condition for every scanned or quick-added part."),
+            tr("Toggle Auto-Price to automatically fill BrickLink Price Guide values as parts arrive."),
+            tr("Drag Zoom and Text sliders to make thumbnails and fonts larger for eyes-off sorting across the desk.")
+        },
+        tr("Pro Tip: Click 🔊 Sound ▾ to switch between 4 audio themes, mute, or import your own custom WAV chimes."),
+        { u"condition"_qs, u"auto_price"_qs, u"sounds"_qs, u"zoom_text"_qs },
+        { u"action strip"_qs, u"sub-bar"_qs, u"toolbar"_qs, u"zoom"_qs, u"text"_qs },
+        { u"CockpitTableActionStrip"_qs, u"CockpitZoomSlider"_qs, u"CockpitTextSlider"_qs });
+
+    add(u"parts_table"_qs, catTable, tr("Main Parts Table (Sorting Cockpit)"),
+        tr("Your active .bsx inventory table — enhanced with inline editing, +N variant popouts, ⊞ See Similar, and drag-to-drawer."),
+        {
+            tr("Click any row to inspect it across Smart Colors, Variants, Comes In, and the Bottom Shelf."),
+            tr("Click a column header to sort; right-click any row and pick Show in Catalog to jump straight to similar parts."),
+            tr("Drag rows onto any Drawer in the Drawer Rail or Bottom Shelf Drawers tab to re-bin them.")
+        },
+        tr("Pro Tip: Hover or click any column header in ? Help mode to learn that specific column's Sorting Cockpit tricks."),
+        { u"col_picture"_qs, u"col_description"_qs, u"col_remarks"_qs },
+        { u"table"_qs, u"grid"_qs, u"rows"_qs, u"lots"_qs, u"inventory"_qs, u"right-click"_qs },
+        { u"CockpitPartsTable"_qs });
+
+    add(u"col_picture"_qs, catTable, tr("Image Column (+N Variant Popout & Wheel Step)"),
+        tr("Displays each lot's photo in its exact BrickLink color — plus a clickable +N badge when mold or print variants exist."),
+        {
+            tr("Click an image cell with a +N badge to open the picture-only Variant Popout."),
+            tr("Scroll your mouse wheel over the popout to step through alternate molds/prints and click to swap in place."),
+            tr("Use the Zoom slider in the sub-bar to scale row photos from compact to extra-large.")
+        },
+        tr("Pro Tip: Works great for swapping decorated tiles, minifigure heads, and older vs newer mold variations."),
+        { u"variants_badge"_qs, u"bottom_shelf_variants"_qs, u"zoom_text"_qs },
+        { u"image"_qs, u"picture"_qs, u"photo"_qs, u"thumbnail"_qs, u"+n"_qs, u"variant"_qs, u"column"_qs },
+        {});
+
+    add(u"col_description"_qs, catTable, tr("Description & Part # Column (⊞ See Similar)"),
+        tr("Shows the BrickLink part number and full description, with a 1-click ⊞ button to browse similar parts in Catalog."),
+        {
+            tr("Click the ⊞ button on any row to jump the Visual Catalog to nearby part numbers and category siblings."),
+            tr("Right-click a row and choose Show in Catalog to inspect related molds or Explore Inside a Set/Minifig."),
+            tr("Click the column header to sort alphabetically by description or numerically by part ID.")
+        },
+        tr("Pro Tip: When you select a Set or Minifig row, Catalog offers an Inside <ItemId> button to explore its parts."),
+        { u"see_similar"_qs, u"set_explorer"_qs, u"catalog"_qs },
+        { u"description"_qs, u"part"_qs, u"item"_qs, u"similar"_qs, u"column"_qs },
+        {});
+
+    add(u"col_color"_qs, catTable, tr("Color Column"),
+        tr("Shows each lot's assigned BrickLink color swatch and name."),
+        {
+            tr("Select one or more rows and click any swatch in Smart Colors or Bottom Shelf → Colors to recolor immediately."),
+            tr("Double-click the Color cell to open BrickStore's classic color picker if you prefer typing a color name.")
+        },
+        tr("Pro Tip: Turn on Auto-Apply Color when scanning a sorted single-color pile so every scan gets that color."),
+        { u"smart_colors"_qs, u"bottom_shelf_colors"_qs, u"auto_color"_qs },
+        { u"color"_qs, u"swatch"_qs, u"recolor"_qs, u"column"_qs },
+        {});
+
+    add(u"col_condition"_qs, catTable, tr("Condition Column (Used / New)"),
+        tr("Shows whether each lot is Used (U) or New (N)."),
+        {
+            tr("Use the sticky Used / New toggle in the action sub-bar to control the default condition for incoming scans."),
+            tr("Double-click any row's Condition cell to flip that specific lot between Used and New.")
+        },
+        tr("Pro Tip: Your sticky Used/New setting stays active across camera scans, Catalog adds, and + Add bar entries."),
+        { u"condition"_qs, u"table_action_strip"_qs },
+        { u"condition"_qs, u"used"_qs, u"new"_qs, u"column"_qs },
+        {});
+
+    add(u"col_quantity"_qs, catTable, tr("Quantity Column (Qty)"),
+        tr("Tracks how many pieces of each part+color+drawer lot are in your document."),
+        {
+            tr("Double-click a Qty cell to type an exact count, or select a row and press + / - to nudge quantity."),
+            tr("With Merge enabled, scanning the same part+color in the same drawer increments Qty automatically.")
+        },
+        tr("Pro Tip: Watch the live piece count in the Top Bar summary pill update on every change."),
+        { u"quick_add_fields"_qs, u"brand_title"_qs },
+        { u"qty"_qs, u"quantity"_qs, u"count"_qs, u"merge"_qs, u"column"_qs },
+        {});
+
+    add(u"col_remarks"_qs, catTable, tr("Remarks / Drawer Column"),
+        tr("Stores your physical drawer or bin location (e.g. A0064) — powering Drawer Mode and Drawer Rail filtering."),
+        {
+            tr("Enable Drawer Mode so clicking a drawer in the Drawer Rail filters this column automatically."),
+            tr("Enable Remark Lock so new scans inherit your active drawer code without retyping."),
+            tr("Drag any row onto a drawer chip to move its Remarks value in one motion.")
+        },
+        tr("Pro Tip: Open Analytics (Panels ▾) to spot split lots — identical parts accidentally spread across two drawers."),
+        { u"drawers"_qs, u"drawer_mode"_qs, u"remark_lock"_qs },
+        { u"remarks"_qs, u"drawer"_qs, u"location"_qs, u"bin"_qs, u"column"_qs },
+        {});
+
+    add(u"col_price"_qs, catTable, tr("Price & Total Column (Auto-Price)"),
+        tr("Displays each lot's unit price and extended total value from the BrickLink Price Guide."),
+        {
+            tr("Turn on Auto-Price in the action sub-bar so newly scanned or added lots automatically fetch Price Guide pricing."),
+            tr("Click the Price header to sort highest-value parts to the top for quick verification.")
+        },
+        tr("Pro Tip: Use Set Explorer sorted by Rarity + Price to pull the highest-value pieces from a set first."),
+        { u"auto_price"_qs, u"set_explorer_filters"_qs },
+        { u"price"_qs, u"total"_qs, u"cost"_qs, u"value"_qs, u"guide"_qs, u"column"_qs },
+        {});
+
+    add(u"col_status"_qs, catTable, tr("Status Column (Quick × Remove & Flags)"),
+        tr("Shows each lot's BrickStore status (Include, Exclude, Extra) plus a quick × remove action in Sorting Cockpit."),
+        {
+            tr("Click the status icon to cycle Include / Exclude / Extra, or use the quick remove control on mis-scans."),
+            tr("Press Ctrl+Z anytime to undo an accidental removal or status change.")
+        },
+        tr("Pro Tip: You can also Undo or Delete recent scans directly from Bottom Shelf → Recent Scans."),
+        { u"bottom_shelf_recent_scans"_qs, u"parts_table"_qs },
+        { u"status"_qs, u"remove"_qs, u"delete"_qs, u"include"_qs, u"exclude"_qs, u"column"_qs },
+        {});
+
+    add(u"col_category"_qs, catTable, tr("Category & Item Type Column"),
+        tr("Shows the BrickLink category (e.g. Brick, Plate, Slope, Minifigure) and item type."),
+        {
+            tr("Click the header to group your document by BrickLink category."),
+            tr("Use Show in Catalog → Category to browse every sibling part in the same category.")
+        },
+        tr("Pro Tip: Click the Category chip inside the Inspector panel to jump Catalog to that category in one click."),
+        { u"catalog"_qs, u"see_similar"_qs },
+        { u"category"_qs, u"type"_qs, u"group"_qs, u"column"_qs },
+        {});
+
+    add(u"col_weight"_qs, catTable, tr("Weight Column"),
+        tr("Displays BrickLink catalog weight per lot so you can check shipping weight and totals."),
+        {
+            tr("Watch total document weight in ounces right inside the Top Bar summary pill."),
+            tr("Open the Analytics dock to view total weight in both grams and ounces.")
+        },
+        tr("Pro Tip: Click the Weight header to quickly spot heavy assemblies or missing-weight items."),
+        { u"analytics"_qs, u"brand_title"_qs },
+        { u"weight"_qs, u"grams"_qs, u"ounces"_qs, u"oz"_qs, u"column"_qs },
+        {});
+
+    add(u"view_pane_bar"_qs, catTable, tr("Document & Filter Bar (Above Table)"),
+        tr("Switch open .bsx documents, filter rows, or split the table view right above the Parts Table."),
+        {
+            tr("Use the document dropdown to switch between multiple open .bsx files."),
+            tr("Use the view buttons beside it to filter, split-pane, or adjust the active table view.")
+        },
+        tr("Pro Tip: Your Sorting Cockpit docks automatically follow whichever open .bsx document you switch to."),
+        { u"parts_table"_qs, u"brand_title"_qs },
+        { u"document"_qs, u"switch"_qs, u"split"_qs, u"pane"_qs, u"filter"_qs },
+        { u"ViewPane"_qs });
 }
 
 const CockpitHelpEntry *CockpitHelpController::lookupEntryById(const QString &id) const
@@ -1001,20 +1318,110 @@ const CockpitHelpEntry *CockpitHelpController::lookupEntryById(const QString &id
     return nullptr;
 }
 
-const CockpitHelpEntry *CockpitHelpController::lookupEntryForWidget(QWidget *widget) const
+const CockpitHelpEntry *CockpitHelpController::lookupEntryForTableColumn(int logicalColumn) const
 {
-    for (QWidget *cur = widget; cur; cur = cur->parentWidget()) {
-        const QString on = cur->objectName();
-        if (on.isEmpty())
-            continue;
-        for (const auto &e : m_entries) {
-            for (const QString &target : e.objectNames) {
-                if (on == target || on.startsWith(target + u"_"_qs))
-                    return &e;
-            }
+    switch (logicalColumn) {
+    case DocumentModel::Picture:
+        return lookupEntryById(u"col_picture"_qs);
+    case DocumentModel::PartNo:
+    case DocumentModel::Description:
+        return lookupEntryById(u"col_description"_qs);
+    case DocumentModel::Color:
+        return lookupEntryById(u"col_color"_qs);
+    case DocumentModel::Condition:
+        return lookupEntryById(u"col_condition"_qs);
+    case DocumentModel::Quantity:
+    case DocumentModel::QuantityDiff:
+    case DocumentModel::QuantityOrig:
+        return lookupEntryById(u"col_quantity"_qs);
+    case DocumentModel::Remarks:
+    case DocumentModel::Comments:
+        return lookupEntryById(u"col_remarks"_qs);
+    case DocumentModel::Price:
+    case DocumentModel::PriceDiff:
+    case DocumentModel::PriceOrig:
+    case DocumentModel::Total:
+    case DocumentModel::Cost:
+        return lookupEntryById(u"col_price"_qs);
+    case DocumentModel::Status:
+    case DocumentModel::Index:
+        return lookupEntryById(u"col_status"_qs);
+    case DocumentModel::Category:
+    case DocumentModel::ItemType:
+        return lookupEntryById(u"col_category"_qs);
+    case DocumentModel::Weight:
+    case DocumentModel::TotalWeight:
+        return lookupEntryById(u"col_weight"_qs);
+    default:
+        return lookupEntryById(u"parts_table"_qs);
+    }
+}
+
+QString CockpitHelpController::resolveHelpId(QWidget *widget, const QPoint &localPos) const
+{
+    if (!widget)
+        return {};
+
+    // 1) QHeaderView (or its viewport) -> exact table column help entry
+    QHeaderView *hdr = qobject_cast<QHeaderView *>(widget);
+    QPoint hdrPos = localPos;
+    if (!hdr && widget->parentWidget()) {
+        if (auto *ph = qobject_cast<QHeaderView *>(widget->parentWidget())) {
+            hdr = ph;
+            hdrPos = widget->mapTo(ph, localPos);
         }
     }
-    return nullptr;
+    if (hdr && hdr->orientation() == Qt::Horizontal) {
+        const int col = hdr->logicalIndexAt(hdrPos);
+        if (const auto *ce = lookupEntryForTableColumn(col >= 0 ? col : 0))
+            return ce->id;
+        return u"parts_table"_qs;
+    }
+
+    // 2) QTabBar -> check clicked tab text for known Cockpit docks/modes
+    if (auto *tb = qobject_cast<QTabBar *>(widget)) {
+        const int idx = localPos.isNull() ? tb->currentIndex() : tb->tabAt(localPos);
+        const QString txt = (idx >= 0 ? tb->tabText(idx) : QString()).toLower();
+        if (txt.contains(u"catalog"_qs))      return u"catalog"_qs;
+        if (txt.contains(u"bottom shelf"_qs)) return u"bottom_shelf"_qs;
+        if (txt.contains(u"shutter"_qs))      return u"shutter"_qs;
+        if (txt.contains(u"scanner"_qs))      return u"scanner"_qs;
+        if (txt.contains(u"color"_qs))        return u"smart_colors"_qs;
+        if (txt.contains(u"drawer"_qs))       return u"drawers"_qs;
+        if (txt.contains(u"variant"_qs))      return u"variants_badge"_qs;
+        if (txt.contains(u"comes in"_qs))     return u"comes_in"_qs;
+        if (txt.contains(u"analytics"_qs))    return u"analytics"_qs;
+        if (txt.contains(u"3d"_qs) || txt.contains(u"inspector"_qs)) return u"viewer_3d"_qs;
+    }
+
+    // 3) Walk up the widget hierarchy: explicit cockpitHelpId property first, then objectName
+    for (QWidget *cur = widget; cur; cur = cur->parentWidget()) {
+        const QString propId = cur->property("cockpitHelpId").toString();
+        if (!propId.isEmpty() && lookupEntryById(propId))
+            return propId;
+
+        const QString on = cur->objectName();
+        if (!on.isEmpty()) {
+            for (const auto &e : m_entries) {
+                for (const QString &target : e.objectNames) {
+                    if (on == target || on.startsWith(target + u"_"_qs))
+                        return e.id;
+                }
+            }
+        }
+
+        if (qobject_cast<QTableView *>(cur))
+            return u"parts_table"_qs;
+        if (cur->inherits("ViewPane"))
+            return u"view_pane_bar"_qs;
+    }
+    return {};
+}
+
+const CockpitHelpEntry *CockpitHelpController::lookupEntryForWidget(QWidget *widget, const QPoint &localPos) const
+{
+    const QString id = resolveHelpId(widget, localPos);
+    return id.isEmpty() ? nullptr : lookupEntryById(id);
 }
 
 QVector<CockpitHelpEntry> CockpitHelpController::searchEntries(const QString &query) const
@@ -1210,7 +1617,9 @@ bool CockpitHelpController::eventFilter(QObject *watched, QEvent *event)
             setActive(false);
             return true;
         }
-        if (const auto *entry = lookupEntryForWidget(w)) {
+        auto *me = static_cast<QMouseEvent *>(event);
+        const QPoint localPos = me ? me->position().toPoint() : QPoint();
+        if (const auto *entry = lookupEntryForWidget(w, localPos)) {
             m_tourStep = -1;
             focusEntry(entry->id, -1);
             return true;

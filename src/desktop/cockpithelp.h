@@ -134,7 +134,9 @@ public:
     const QVector<CockpitHelpEntry> &entries() const { return m_entries; }
     QStringList categories() const;
     const CockpitHelpEntry *lookupEntryById(const QString &id) const;
-    const CockpitHelpEntry *lookupEntryForWidget(QWidget *widget) const;
+    QString resolveHelpId(QWidget *widget, const QPoint &localPos = QPoint()) const;
+    const CockpitHelpEntry *lookupEntryForWidget(QWidget *widget, const QPoint &localPos = QPoint()) const;
+    const CockpitHelpEntry *lookupEntryForTableColumn(int logicalColumn) const;
     QVector<CockpitHelpEntry> searchEntries(const QString &query) const;
 
     // Guided tour API (5 core controls)
