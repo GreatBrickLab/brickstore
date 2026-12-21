@@ -1,0 +1,130 @@
+# Copyright (C) 2004-2026 Robert Griebl
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Great Brick Lab release builds for Sorting Cockpit.
+# Builds Windows x64, Windows ARM64 and macOS packages, uploads them as workflow
+# artifacts, and attaches them to the GitHub Release when a v2.* tag is pushed.
+
+name: GBL Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v2.*'
+
+permissions:
+  contents: read
+
+env:
+  BRICKSTORE_QT_DESKTOP_VERSION: '6.11.2'
+  BRICKSTORE_GUI_QT6_INSTALLER_MODULES: >-
+      qtquick3d qtshadertools qtquicktimeline qt5compat qtimageformats qtmultimedia qthttpserver qtwebsockets
+
+jobs:
+  build-windows:
+    name: ${{ matrix.config.name }}
+    runs-on: ${{ matrix.config.runs-on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+        - name: "Windows x64"
+          artifact: "BrickStore-Windows-x64"
+          runs-on: windows-2022
+          qt_host: 'windows'
+          qt_arch: 'win64_msvc2022_64'
+          qt_dir: "msvc2022_64"
+          environment_script: "C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Auxiliary/Build/vcvars64.bat"
+        - name: "Windows ARM64"
+          artifact: "BrickStore-Windows-ARM64"
+          runs-on: windows-11-arm
+          qt_host: 'windows_arm64'
+          qt_arch: 'win64_msvc2022_arm64'
+          qt_dir: "msvc2022_arm64"
+          environment_script: "C:/Program Files/Microsoft Visual Studio/18/Enterprise/VC/Auxiliary/Build/vcvarsamd64_arm64.bat"
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        fetch-depth: 0
+
+    - uses: ./.github/actions/install-qt
+      with:
+        os: windows
+        version: ${{ env.BRICKSTORE_QT_DESKTOP_VERSION }}
+        host: ${{ matrix.config.qt_host }}
+        arch: ${{ matrix.config.qt_arch }}
+        dir: ${{ matrix.config.qt_dir }}
+        modules: ${{ env.BRICKSTORE_GUI_QT6_INSTALLER_MODULES }}
+
+    - name: Build Windows installer
+      shell: cmd
+      run: |
+        choco install ninja
+        call "${{ matrix.config.environment_script }}"
+        set PATH=%Qt6_DIR%\bin;%PATH%
+        call %Qt6_DIR%\bin\qt-cmake.bat -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -B build -S .
+        cmake --build build --config RelWithDebInfo --parallel --target installer --verbose
+
+    - name: Upload Windows installer
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ matrix.config.artifact }}
+        path: "build/BrickStore-*.exe"
+        if-no-files-found: error
+
+  build-macos:
+    name: macOS Universal
+    runs-on: macos-15
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        fetch-depth: 0
+
+    - uses: ./.github/actions/install-qt
+      with:
+        os: macos
+        version: ${{ env.BRICKSTORE_QT_DESKTOP_VERSION }}
+        host: 'mac'
+        arch: 'clang_64'
+        dir: 'macos'
+        modules: ${{ env.BRICKSTORE_GUI_QT6_INSTALLER_MODULES }}
+
+    - name: Build macOS DMG
+      run: |
+        "${Qt6_DIR}/bin/qt-cmake" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -B build -S .
+        cmake --build build --config RelWithDebInfo --parallel --target dmg --verbose
+
+    - name: Upload macOS DMG
+      uses: actions/upload-artifact@v7
+      with:
+        name: BrickStore-macOS
+        path: "build/*.dmg"
+        if-no-files-found: error
+
+  publish-release:
+    name: Attach packages to GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v2.')
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+    - name: Download all packages
+      uses: actions/download-artifact@v7
+      with:
+        path: packages
+        merge-multiple: true
+
+    - name: Create or update release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        ls -la packages
+        if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+          gh release upload "${GITHUB_REF_NAME}" packages/* --repo "${GITHUB_REPOSITORY}" --clobber
+        else
+          gh release create "${GITHUB_REF_NAME}" packages/* --repo "${GITHUB_REPOSITORY}" \
+            --title "BrickStore Sorting Cockpit ${GITHUB_REF_NAME}" --generate-notes
+        fi

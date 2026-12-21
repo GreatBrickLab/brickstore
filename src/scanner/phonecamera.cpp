@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include <QBuffer>
+#include <QUdpSocket>
+#include <QUrlQuery>
+#include <QSysInfo>
+#include <QHostInfo>
 #include <QHostAddress>
 #include <QHttpServer>
 #include <QHttpServerRequest>
@@ -932,6 +936,16 @@ public:
     QString lastError;
     bool https = false;
     SelfSignedCert cachedCert;
+
+    // release/v2.9 API + discovery
+    bool autoAdd = false;
+    QUdpSocket *discovery = nullptr;
+    void startDiscovery();
+    void stopDiscovery();
+    void handleDiscoveryDatagrams();
+    QString requestTokenFrom(const QHttpServerRequest &request) const;
+    QHttpServerResponse handleApiV1Status(const QHttpServerRequest &request);
+    QHttpServerResponse handleApiV1Snap(const QHttpServerRequest &request);
 };
 
 QHttpServerResponse PhoneCameraServerPrivate::handlePage(const QString &requestToken,
@@ -1144,6 +1158,115 @@ PhoneCameraServer::~PhoneCameraServer()
     stop();
 }
 
+
+constexpr quint16 DiscoveryPort = 45829;
+constexpr const char *DiscoveryProbe = "BRICKSTORE_CAM_DISCOVER";
+constexpr const char *ApiAppVersion = "2.9.0";
+
+QString PhoneCameraServerPrivate::requestTokenFrom(const QHttpServerRequest &request) const
+{
+    const QByteArray hdr = request.headers().value(QByteArrayLiteral("X-BrickStore-Token")).toByteArray().trimmed();
+    if (!hdr.isEmpty())
+        return QString::fromUtf8(hdr);
+    const QUrlQuery q(request.query());
+    return q.queryItemValue(u"token"_s);
+}
+
+QHttpServerResponse PhoneCameraServerPrivate::handleApiV1Status(const QHttpServerRequest &request)
+{
+    if (!tokenOk(requestTokenFrom(request)))
+        return jsonError(QHttpServerResponder::StatusCode::Unauthorized, "invalid or missing token");
+    QJsonObject obj {
+        { u"ok"_qs, true },
+        { u"apiVersion"_qs, 1 },
+        { u"appVersion"_qs, QString::fromLatin1(ApiAppVersion) },
+        { u"host"_qs, QHostInfo::localHostName() },
+        { u"autoAdd"_qs, autoAdd },
+        { u"activeDrawer"_qs, activeDrawer },
+    };
+    return jsonObject(obj);
+}
+
+QHttpServerResponse PhoneCameraServerPrivate::handleApiV1Snap(const QHttpServerRequest &request)
+{
+    if (!tokenOk(requestTokenFrom(request)))
+        return jsonError(QHttpServerResponder::StatusCode::Unauthorized, "invalid or missing token");
+
+    const QByteArray body = request.body();
+    if (body.size() > MaxUploadBytes)
+        return jsonError(QHttpServerResponder::StatusCode::PayloadTooLarge, "image too large");
+    if (body.isEmpty())
+        return jsonError(QHttpServerResponder::StatusCode::BadRequest, "empty body");
+
+    const QByteArray contentType = request.headers().value(QByteArrayLiteral("Content-Type")).toByteArray();
+    const QByteArray imageBytes = PhoneCameraServer::imageBytesFromBody(body, contentType);
+    if (imageBytes.isEmpty())
+        return jsonError(QHttpServerResponder::StatusCode::BadRequest, "no image in body");
+
+    QBuffer buffer;
+    buffer.setData(imageBytes);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer);
+    reader.setAutoTransform(true);
+    const QSize sz = reader.size();
+    if (sz.isValid() && (qsizetype(sz.width()) * sz.height() > MaxImagePixels))
+        return jsonError(QHttpServerResponder::StatusCode::BadRequest, "image too large");
+    QImage image = reader.read();
+    if (image.isNull())
+        return jsonError(QHttpServerResponder::StatusCode::BadRequest, "not an image");
+
+    // Same recognition pipeline as the existing phone page upload.
+    QMetaObject::invokeMethod(q, [server = q, img = image]() {
+        emit server->imageReceived(img);
+    }, Qt::QueuedConnection);
+
+    QJsonObject obj { { u"ok"_qs, true }, { u"queued"_qs, true } };
+    mergeColorSync(obj, colorSync);
+    return jsonObject(obj);
+}
+
+void PhoneCameraServerPrivate::startDiscovery()
+{
+    stopDiscovery();
+    auto *sock = new QUdpSocket(q);
+    if (!sock->bind(QHostAddress::AnyIPv4, DiscoveryPort,
+                    QAbstractSocket::ShareAddress | QAbstractSocket::ReuseAddressHint)) {
+        // Port busy (another instance or app): discovery is optional, never fail startup.
+        delete sock;
+        return;
+    }
+    discovery = sock;
+    QObject::connect(sock, &QUdpSocket::readyRead, q, [this]() { handleDiscoveryDatagrams(); });
+}
+
+void PhoneCameraServerPrivate::stopDiscovery()
+{
+    if (discovery) {
+        discovery->close();
+        discovery->deleteLater();
+        discovery = nullptr;
+    }
+}
+
+void PhoneCameraServerPrivate::handleDiscoveryDatagrams()
+{
+    if (!discovery)
+        return;
+    while (discovery->hasPendingDatagrams()) {
+        QByteArray datagram;
+        datagram.resize(int(discovery->pendingDatagramSize()));
+        QHostAddress sender;
+        quint16 senderPort = 0;
+        discovery->readDatagram(datagram.data(), datagram.size(), &sender, &senderPort);
+        if (!datagram.trimmed().startsWith(DiscoveryProbe))
+            continue;
+        if (!q->isListening() || senderPort == 0)
+            continue;
+        const QByteArray reply = q->discoveryReply();
+        discovery->writeDatagram(reply, sender, senderPort);
+    }
+}
+
 bool PhoneCameraServer::start()
 {
     if (isListening())
@@ -1225,12 +1348,23 @@ bool PhoneCameraServer::start()
         return d->handleAction(token, request);
     });
 
+    d->http->route(u"/api/v1/status"_s, QHttpServerRequest::Method::Get,
+                   [this](const QHttpServerRequest &request) {
+        return d->handleApiV1Status(request);
+    });
+    d->http->route(u"/api/v1/snap"_s, QHttpServerRequest::Method::Post,
+                   [this](const QHttpServerRequest &request) {
+        return d->handleApiV1Snap(request);
+    });
+
     newSessionToken();
+    d->startDiscovery();
     return true;
 }
 
 void PhoneCameraServer::stop()
 {
+    d->stopDiscovery();
     // QHttpServer::bind() reparents the TCP/SSL server to the HTTP server, so deleting the HTTP
     // server also deletes the underlying server. Only delete it ourselves if it is not owned by
     // the HTTP server, otherwise this would be a double free (crash).
@@ -1325,6 +1459,93 @@ QJsonObject PhoneCameraServer::lastScanFeedback() const
 QString PhoneCameraServer::lastError() const
 {
     return d->lastError;
+}
+
+
+void PhoneCameraServer::setAutoAddEnabled(bool on)
+{
+    d->autoAdd = on;
+}
+
+bool PhoneCameraServer::autoAddEnabled() const
+{
+    return d->autoAdd;
+}
+
+bool PhoneCameraServer::isDiscoveryActive() const
+{
+    return d->discovery && (d->discovery->state() == QAbstractSocket::BoundState);
+}
+
+quint16 PhoneCameraServer::discoveryPort() const
+{
+    return isDiscoveryActive() ? d->discovery->localPort() : quint16(0);
+}
+
+quint16 PhoneCameraServer::defaultDiscoveryPort()
+{
+    return 45829;
+}
+
+QByteArray PhoneCameraServer::discoveryReply() const
+{
+    QJsonObject obj {
+        { u"service"_qs, u"brickstore-cam"_qs },
+        { u"apiVersion"_qs, 1 },
+        { u"appVersion"_qs, u"2.9.0"_qs },
+        { u"host"_qs, QHostInfo::localHostName() },
+        { u"port"_qs, (d->tcp && d->tcp->isListening()) ? int(d->tcp->serverPort()) : 0 },
+        { u"https"_qs, isHttps() },
+    };
+    // Security: never include the pairing token here.
+    return QJsonDocument(obj).toJson(QJsonDocument::Compact);
+}
+
+QByteArray PhoneCameraServer::imageBytesFromBody(const QByteArray &body, const QByteArray &contentType)
+{
+    const QByteArray ct = contentType.toLower();
+    if (!ct.startsWith("multipart/"))
+        return body;
+
+    const int bIdx = ct.indexOf("boundary=");
+    if (bIdx < 0)
+        return {};
+    QByteArray boundary = contentType.mid(bIdx + 9).trimmed();
+    if (boundary.startsWith('"') && boundary.endsWith('"') && boundary.size() >= 2)
+        boundary = boundary.mid(1, boundary.size() - 2);
+    if (boundary.isEmpty())
+        return {};
+    const QByteArray delim = "--" + boundary;
+
+    qsizetype pos = body.indexOf(delim);
+    while (pos >= 0) {
+        const qsizetype partStart = pos + delim.size();
+        if (body.mid(partStart, 2) == "--")
+            break;
+        const qsizetype next = body.indexOf(delim, partStart);
+        const qsizetype partEnd = (next < 0) ? body.size() : next;
+        QByteArray part = body.mid(partStart, partEnd - partStart);
+        qsizetype sep = part.indexOf("\r\n\r\n");
+        qsizetype sepLen = 4;
+        if (sep < 0) {
+            sep = part.indexOf("\n\n");
+            sepLen = 2;
+        }
+        if (sep >= 0) {
+            const QByteArray partHeaders = part.left(sep).toLower();
+            QByteArray data = part.mid(sep + sepLen);
+            if (data.endsWith("\r\n"))
+                data.chop(2);
+            else if (data.endsWith("\n"))
+                data.chop(1);
+            const bool looksImage = partHeaders.contains("image/")
+                || data.startsWith("\xFF\xD8\xFF") || data.startsWith("\x89PNG");
+            if (looksImage && !data.isEmpty())
+                return data;
+        }
+        pos = next;
+    }
+    return {};
 }
 
 } // namespace Scanner

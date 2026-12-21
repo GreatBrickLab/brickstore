@@ -88,6 +88,11 @@ Filename: "{tmp}\vc_redist.x64.exe"; StatusMsg: "Microsoft C/C++ runtime"; \
     Parameters: "/quiet /norestart"; Flags: waituntilterminated; \
     Check: not IsArm64 and noMSVCInstalled('x64')
 
+; Great Brick Lab: allow the Phone Camera server on Private Wi-Fi networks.
+; The rule is removed again on uninstall. Failure (e.g. install without admin) is ignored.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""BrickStore Phone Camera (Private)"""; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""BrickStore Phone Camera (Private)"" dir=in action=allow program=""{app}\BrickStore.exe"" profile=private enable=yes"; Flags: runhidden waituntilterminated
+
 Filename: {app}\BrickStore.exe; Flags: postinstall nowait skipifsilent
 
 [Icons]
@@ -122,6 +127,9 @@ Type: filesandordirs; Name: "{app}\tls"
 Type: files; Name: "{app}\d3dcompiler*"
 Type: files; Name: "{app}\vc_redist.x64.exe"
 Type: files; Name: "{app}\vc_redist.arm64.exe"
+
+[UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""BrickStore Phone Camera (Private)"""; Flags: runhidden waituntilterminated
 
 [UninstallDelete]
 Type: dirifempty; Name: "{app}"

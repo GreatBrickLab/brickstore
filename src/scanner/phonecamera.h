@@ -56,6 +56,19 @@ public:
     void setColorSync(const QJsonObject &sync);
     QJsonObject colorSync() const;
 
+    // release/v2.9: versioned local camera API (/api/v1/status, /api/v1/snap) for a future
+    // companion app, plus a UDP LAN discovery responder (port 45829) that only tells apps
+    // where BrickStore is - never the pairing token.
+    void setAutoAddEnabled(bool on);
+    bool autoAddEnabled() const;
+    bool isDiscoveryActive() const;
+    quint16 discoveryPort() const;
+    static quint16 defaultDiscoveryPort();
+    // Pure helpers (unit-testable): build the discovery reply, and pull the image bytes out
+    // of a raw JPEG body or a multipart/form-data body.
+    QByteArray discoveryReply() const;
+    static QByteArray imageBytesFromBody(const QByteArray &body, const QByteArray &contentType);
+
 signals:
     void imageReceived(const QImage &image);
     void clientConnected();

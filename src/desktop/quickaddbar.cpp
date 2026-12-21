@@ -1103,6 +1103,8 @@ void QuickAddBar::setAutoAddOnScan(bool enabled)
     m_autoAddOnScan = enabled;
     Config::inst()->setValue(u"MainWindow/QuickAddBar/AutoAddOnScan"_qs, enabled);
     emit autoAddOnScanChanged(enabled);
+    if (m_phoneCamera)
+        m_phoneCamera->setAutoAddEnabled(enabled);
 }
 
 bool QuickAddBar::hasAutoAddedLot() const
@@ -1360,6 +1362,7 @@ bool QuickAddBar::startPhoneCameraServer()
 {
     if (!m_phoneCamera) {
         m_phoneCamera = new Scanner::PhoneCameraServer(this);
+        m_phoneCamera->setAutoAddEnabled(m_autoAddOnScan);
 
         connect(m_phoneCamera, &Scanner::PhoneCameraServer::clientConnected, this, [this]() {
             m_phoneConnected = true;

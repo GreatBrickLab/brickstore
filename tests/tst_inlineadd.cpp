@@ -23,6 +23,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include <QtTest/QtTest>
+#include <QJsonObject>
+#include <QJsonDocument>
+#include <QSignalSpy>
+#include <QBuffer>
+#include <QNetworkRequest>
+#include <QUrlQuery>
+#include <QSslSocket>
+#include <QSslConfiguration>
+#include <QSslError>
+#include <QUdpSocket>
 #include <QComboBox>
 #include <QCheckBox>
 #include <QAction>
@@ -7137,6 +7147,174 @@ private slots:
 
         mw->setCockpitQuickAddExpanded(false);
         mw->setSortingCockpitMode(false);
+    }
+
+    void testReleaseV29CameraApiV1AndUdpDiscovery()
+    {
+        Scanner::PhoneCameraServer server;
+        QVERIFY(server.start());
+        QVERIFY(server.isListening());
+        const QUrl base = server.url();
+        QVERIFY(!base.isEmpty());
+        const QString token = base.path().mid(3); // "/s/<token>"
+        QVERIFY(!token.isEmpty());
+
+        QNetworkAccessManager nam;
+        auto request = [&](const QByteArray &method, const QString &path, const QByteArray &body,
+                           const QByteArray &contentType, const QByteArray &headerToken) {
+            QUrl u = base;
+            u.setPath(path);
+            u.setQuery(QString());
+            QNetworkRequest req(u);
+            QSslConfiguration ssl = req.sslConfiguration();
+            ssl.setPeerVerifyMode(QSslSocket::VerifyNone);
+            req.setSslConfiguration(ssl);
+            if (!contentType.isEmpty())
+                req.setHeader(QNetworkRequest::ContentTypeHeader, contentType);
+            if (!headerToken.isNull() && !headerToken.isEmpty())
+                req.setRawHeader("X-BrickStore-Token", headerToken);
+            QNetworkReply *reply = (method == "POST") ? nam.post(req, body) : nam.get(req);
+            QObject::connect(reply, &QNetworkReply::sslErrors, reply,
+                             [reply](const QList<QSslError> &) { reply->ignoreSslErrors(); });
+            QSignalSpy spy(reply, &QNetworkReply::finished);
+            if (!reply->isFinished())
+                spy.wait(8000);
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray data = reply->readAll();
+            reply->deleteLater();
+            return std::pair<int, QByteArray>(status, data);
+        };
+
+        // 1. /api/v1/status without token -> 401
+        {
+            const auto [st, body] = request("GET", u"/api/v1/status"_qs, {}, {}, {});
+            QCOMPARE(st, 401);
+            QVERIFY(!QJsonDocument::fromJson(body).object().value(u"ok"_qs).toBool(true));
+        }
+        // invalid token -> 401
+        {
+            const auto [st, body] = request("GET", u"/api/v1/status"_qs, {}, {}, QByteArray("wrong-token"));
+            Q_UNUSED(body);
+            QCOMPARE(st, 401);
+        }
+        // valid token in header -> 200 JSON
+        {
+            const auto [st, body] = request("GET", u"/api/v1/status"_qs, {}, {}, token.toUtf8());
+            QCOMPARE(st, 200);
+            const QJsonObject o = QJsonDocument::fromJson(body).object();
+            QVERIFY(o.value(u"ok"_qs).toBool());
+            QCOMPARE(o.value(u"apiVersion"_qs).toInt(), 1);
+            QCOMPARE(o.value(u"appVersion"_qs).toString(), u"2.9.0"_qs);
+            QVERIFY(o.contains(u"host"_qs));
+            QVERIFY(o.contains(u"autoAdd"_qs));
+            QVERIFY(o.contains(u"activeDrawer"_qs));
+        }
+        // valid token via ?token=
+        {
+            QUrl u = base;
+            u.setPath(u"/api/v1/status"_qs);
+            QUrlQuery q;
+            q.addQueryItem(u"token"_qs, token);
+            u.setQuery(q);
+            QNetworkRequest req(u);
+            QSslConfiguration ssl = req.sslConfiguration();
+            ssl.setPeerVerifyMode(QSslSocket::VerifyNone);
+            req.setSslConfiguration(ssl);
+            QNetworkReply *reply = nam.get(req);
+            QObject::connect(reply, &QNetworkReply::sslErrors, reply,
+                             [reply](const QList<QSslError> &) { reply->ignoreSslErrors(); });
+            QSignalSpy spy(reply, &QNetworkReply::finished);
+            if (!reply->isFinished())
+                spy.wait(8000);
+            QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 200);
+            reply->deleteLater();
+        }
+
+        QImage img(24, 24, QImage::Format_RGB32);
+        img.fill(QColor(200, 40, 40));
+        QByteArray jpeg;
+        {
+            QBuffer b(&jpeg);
+            b.open(QIODevice::WriteOnly);
+            QVERIFY(img.save(&b, "JPG"));
+        }
+
+        // 2. /api/v1/snap rejects invalid token
+        {
+            const auto [st, body] = request("POST", u"/api/v1/snap"_qs, jpeg, "image/jpeg", QByteArray("nope"));
+            Q_UNUSED(body);
+            QCOMPARE(st, 401);
+        }
+        // valid token + raw JPEG -> queued, and imageReceived fires (same pipeline)
+        {
+            QSignalSpy imgSpy(&server, &Scanner::PhoneCameraServer::imageReceived);
+            const auto [st, body] = request("POST", u"/api/v1/snap"_qs, jpeg, "image/jpeg", token.toUtf8());
+            QCOMPARE(st, 200);
+            const QJsonObject o = QJsonDocument::fromJson(body).object();
+            QVERIFY(o.value(u"ok"_qs).toBool());
+            QVERIFY(o.value(u"queued"_qs).toBool());
+            QVERIFY(imgSpy.wait(3000) || imgSpy.count() > 0);
+            QCOMPARE(imgSpy.count(), 1);
+        }
+        // valid token + multipart image
+        {
+            const QByteArray boundary = "----BrickStoreTestBoundary";
+            QByteArray mp;
+            mp += "--" + boundary + "\r\n";
+            mp += "Content-Disposition: form-data; name=\"photo\"; filename=\"snap.jpg\"\r\n";
+            mp += "Content-Type: image/jpeg\r\n\r\n";
+            mp += jpeg + "\r\n";
+            mp += "--" + boundary + "--\r\n";
+            QSignalSpy imgSpy(&server, &Scanner::PhoneCameraServer::imageReceived);
+            const auto [st, body] = request("POST", u"/api/v1/snap"_qs, mp,
+                                            "multipart/form-data; boundary=" + boundary, token.toUtf8());
+            QCOMPARE(st, 200);
+            QVERIFY(QJsonDocument::fromJson(body).object().value(u"queued"_qs).toBool());
+            QVERIFY(imgSpy.wait(3000) || imgSpy.count() > 0);
+        }
+        // valid token + garbage body -> 400
+        {
+            const auto [st, body] = request("POST", u"/api/v1/snap"_qs, QByteArray("not an image"),
+                                            "image/jpeg", token.toUtf8());
+            Q_UNUSED(body);
+            QCOMPARE(st, 400);
+        }
+        // Backwards compatible: old phone upload route still works
+        {
+            const auto [st, body] = request("POST", u"/s/"_qs + token + u"/upload"_qs, jpeg, "image/jpeg", {});
+            Q_UNUSED(body);
+            QCOMPARE(st, 200);
+        }
+
+        // 3. UDP discovery responder
+        QCOMPARE(Scanner::PhoneCameraServer::defaultDiscoveryPort(), quint16(45829));
+        if (server.isDiscoveryActive()) {
+            QUdpSocket client;
+            QVERIFY(client.bind(QHostAddress::LocalHost, quint16(0)));
+            client.writeDatagram(QByteArray("BRICKSTORE_CAM_DISCOVER"), QHostAddress::LocalHost, quint16(45829));
+            QTRY_VERIFY_WITH_TIMEOUT(client.hasPendingDatagrams(), 4000);
+            QByteArray reply;
+            reply.resize(int(client.pendingDatagramSize()));
+            client.readDatagram(reply.data(), reply.size());
+            const QJsonObject o = QJsonDocument::fromJson(reply).object();
+            QCOMPARE(o.value(u"service"_qs).toString(), u"brickstore-cam"_qs);
+            QCOMPARE(o.value(u"apiVersion"_qs).toInt(), 1);
+            QCOMPARE(o.value(u"port"_qs).toInt(), base.port());
+            QVERIFY(!reply.contains(token.toUtf8()));
+            QVERIFY(!QString::fromUtf8(reply).contains(u"token"_qs, Qt::CaseInsensitive));
+        } else {
+            QWARN("UDP discovery port 45829 busy on this machine; checking reply builder only");
+        }
+        const QByteArray built = server.discoveryReply();
+        const QJsonObject bo = QJsonDocument::fromJson(built).object();
+        QCOMPARE(bo.value(u"service"_qs).toString(), u"brickstore-cam"_qs);
+        QCOMPARE(bo.value(u"apiVersion"_qs).toInt(), 1);
+        QCOMPARE(bo.value(u"appVersion"_qs).toString(), u"2.9.0"_qs);
+        QCOMPARE(bo.value(u"port"_qs).toInt(), base.port());
+        QVERIFY(!built.contains(token.toUtf8()));
+
+        server.stop();
+        QVERIFY(!server.isDiscoveryActive());
     }
 };
 
