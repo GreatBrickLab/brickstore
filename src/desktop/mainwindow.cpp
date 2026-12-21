@@ -61,7 +61,21 @@
 #include "quickaddbar.h"
 #include <QPainter>
 #include "catalogsidebarwidget.h"
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFile>
+#include <QFileDialog>
 #include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QStatusBar>
+#include <QSysInfo>
+#include <QUrlQuery>
 #include <QShortcut>
 #include "cockpithelp.h"
 #include "cockpitbottomshelf.h"
@@ -957,6 +971,7 @@ void MainWindow::createCentralWidget()
     // v2.8: ? Click-to-Explain In-App Help Mode + F1 / Shift+F1 shortcuts
     m_cockpitHelp = new CockpitHelpController(this, this);
     connect(m_cockpitTopBar, &CockpitTopBar::helpModeToggled, m_cockpitHelp, &CockpitHelpController::setActive);
+    connect(m_cockpitTopBar, &CockpitTopBar::startTourRequested, m_cockpitHelp, &CockpitHelpController::startGuidedTour);
     connect(m_cockpitHelp, &CockpitHelpController::activeChanged, m_cockpitTopBar, &CockpitTopBar::setHelpModeActive);
     auto *f1Short = new QShortcut(QKeySequence(Qt::Key_F1), this);
     f1Short->setContext(Qt::WindowShortcut);
@@ -2099,6 +2114,374 @@ void MainWindow::rebuildCockpitLayoutsMenu()
             connect(da, &QAction::triggered, this, [this, nm]() { deleteNamedCockpitLayout(nm); });
         }
     }
+
+    m_cockpitLayoutsMenu->addSeparator();
+    auto *exportFileAct = m_cockpitLayoutsMenu->addAction(tr("Export Layout to File…"));
+    exportFileAct->setObjectName(u"CockpitLayoutExportFileAction"_qs);
+    connect(exportFileAct, &QAction::triggered, this, [this]() {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, tr("Export Layout"),
+                                                   tr("Layout name:"), QLineEdit::Normal,
+                                                   tr("My Sorting Layout"), &ok).trimmed();
+        if (!ok || name.isEmpty())
+            return;
+        const QString path = QFileDialog::getSaveFileName(
+            this, tr("Export Sorting Cockpit Layout"),
+            name.toLower().replace(u' ', u'-') + u".bslayout.json"_qs,
+            tr("BrickStore Layout (*.bslayout.json);;JSON (*.json)"));
+        if (path.isEmpty())
+            return;
+        QFile f(path);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(exportCockpitLayoutJson(name));
+            f.close();
+            if (statusBar())
+                statusBar()->showMessage(tr("Exported layout to %1").arg(path), 3500);
+        } else {
+            QMessageBox::warning(this, tr("Export Failed"),
+                                 tr("Could not write layout file: %1").arg(f.errorString()));
+        }
+    });
+
+    auto *copyCodeAct = m_cockpitLayoutsMenu->addAction(tr("Copy Layout Code"));
+    copyCodeAct->setObjectName(u"CockpitLayoutCopyCodeAction"_qs);
+    connect(copyCodeAct, &QAction::triggered, this, [this]() {
+        const QByteArray json = exportCockpitLayoutJson(tr("My Sorting Layout"));
+        if (auto *cb = QApplication::clipboard())
+            cb->setText(QString::fromUtf8(json));
+        if (statusBar())
+            statusBar()->showMessage(tr("Copied portable .bslayout.json code to clipboard!"), 3500);
+    });
+
+    auto *importFileAct = m_cockpitLayoutsMenu->addAction(tr("Import Layout from File…"));
+    importFileAct->setObjectName(u"CockpitLayoutImportFileAction"_qs);
+    connect(importFileAct, &QAction::triggered, this, [this]() {
+        const QString path = QFileDialog::getOpenFileName(
+            this, tr("Import Sorting Cockpit Layout"), {},
+            tr("BrickStore Layout (*.bslayout.json *.json)"));
+        if (path.isEmpty())
+            return;
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            QMessageBox::warning(this, tr("Import Failed"),
+                                 tr("Could not open layout file: %1").arg(f.errorString()));
+            return;
+        }
+        QString err;
+        if (!importCockpitLayoutJson(f.readAll(), &err, true)) {
+            QMessageBox::warning(this, tr("Invalid Layout File"), err);
+        } else if (statusBar()) {
+            statusBar()->showMessage(tr("Imported layout from %1").arg(path), 3500);
+        }
+    });
+
+    auto *pasteCodeAct = m_cockpitLayoutsMenu->addAction(tr("Paste Layout Code…"));
+    pasteCodeAct->setObjectName(u"CockpitLayoutPasteCodeAction"_qs);
+    connect(pasteCodeAct, &QAction::triggered, this, [this]() {
+        QDialog dlg(this);
+        dlg.setWindowTitle(tr("Paste Portable Layout Code (.bslayout.json)"));
+        dlg.resize(520, 340);
+        auto *lay = new QVBoxLayout(&dlg);
+        lay->addWidget(new QLabel(tr("Paste a .bslayout.json snippet from a friend or the Great Brick Lab Layout Studio:"), &dlg));
+        auto *edit = new QPlainTextEdit(&dlg);
+        edit->setPlaceholderText(u"{ \"schemaVersion\": 1, \"name\": \"...\", \"docks\": { ... } }"_qs);
+        if (auto *cb = QApplication::clipboard()) {
+            const QString clip = cb->text().trimmed();
+            if (clip.startsWith(u'{') && clip.contains(u"schemaVersion"_qs))
+                edit->setPlainText(clip);
+        }
+        lay->addWidget(edit, 1);
+        auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+        bb->button(QDialogButtonBox::Ok)->setText(tr("Apply && Save Layout"));
+        connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+        connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        lay->addWidget(bb);
+        if (dlg.exec() == QDialog::Accepted) {
+            QString err;
+            if (!importCockpitLayoutJson(edit->toPlainText().toUtf8(), &err, true)) {
+                QMessageBox::warning(this, tr("Invalid Layout Code"), err);
+            } else if (statusBar()) {
+                statusBar()->showMessage(tr("Applied pasted layout!"), 3500);
+            }
+        }
+    });
+
+    auto *hubAct = m_cockpitLayoutsMenu->addAction(tr("Browse && Share Layouts Online ↗"));
+    hubAct->setObjectName(u"CockpitLayoutBrowseOnlineAction"_qs);
+    connect(hubAct, &QAction::triggered, this, []() {
+        QDesktopServices::openUrl(MainWindow::layoutsHubUrl());
+    });
+
+    m_cockpitLayoutsMenu->addSeparator();
+    auto *bugAct = m_cockpitLayoutsMenu->addAction(tr("Report Bug / Feedback (GitHub) ↗"));
+    bugAct->setObjectName(u"CockpitFeedbackBugAction"_qs);
+    connect(bugAct, &QAction::triggered, this, []() {
+        QDesktopServices::openUrl(MainWindow::feedbackBugReportUrl());
+    });
+    auto *ideaAct = m_cockpitLayoutsMenu->addAction(tr("Share Idea or Layout (GitHub) ↗"));
+    ideaAct->setObjectName(u"CockpitFeedbackIdeaAction"_qs);
+    connect(ideaAct, &QAction::triggered, this, []() {
+        QDesktopServices::openUrl(MainWindow::feedbackDiscussionsUrl());
+    });
+    auto *emailAct = m_cockpitLayoutsMenu->addAction(tr("Email Idea (No GitHub) ↗"));
+    emailAct->setObjectName(u"CockpitFeedbackEmailAction"_qs);
+    connect(emailAct, &QAction::triggered, this, []() {
+        QDesktopServices::openUrl(MainWindow::feedbackEmailUrl());
+    });
+}
+
+QUrl MainWindow::feedbackBugReportUrl()
+{
+    QUrl url(u"https://github.com/GreatBrickLab/brickstore/issues/new"_qs);
+    QUrlQuery q;
+    q.addQueryItem(u"template"_qs, u"bug_report.yml"_qs);
+    q.addQueryItem(u"title"_qs, u"[v2.9 Bug] "_qs);
+    q.addQueryItem(u"version"_qs, u"Sorting Cockpit v2.9"_qs);
+    q.addQueryItem(u"os"_qs, QSysInfo::prettyProductName() + u" ("_qs + QSysInfo::currentCpuArchitecture() + u")"_qs);
+    url.setQuery(q);
+    return url;
+}
+
+QUrl MainWindow::feedbackDiscussionsUrl()
+{
+    return QUrl(u"https://github.com/GreatBrickLab/brickstore/discussions"_qs);
+}
+
+QString MainWindow::feedbackEmailAddress()
+{
+    return u"chrisjames+brickstore@mail.grokbot.com"_qs;
+}
+
+QUrl MainWindow::feedbackEmailUrl()
+{
+    QUrl url(u"mailto:"_qs + feedbackEmailAddress());
+    QUrlQuery q;
+    q.addQueryItem(u"subject"_qs, u"BrickStore Sorting Cockpit Idea (v2.9)"_qs);
+    url.setQuery(q);
+    return url;
+}
+
+QUrl MainWindow::layoutsHubUrl()
+{
+    return QUrl(u"https://greatbricklab.github.io/brickstore/hub/"_qs);
+}
+
+QString MainWindow::bottomShelfModeKey() const
+{
+    if (!m_bottomShelf)
+        return u"set_fig"_qs;
+    switch (m_bottomShelf->mode()) {
+    case CockpitBottomShelfWidget::ModeSetFig:       return u"set_fig"_qs;
+    case CockpitBottomShelfWidget::ModeFigRebuilder: return u"fig_rebuilder"_qs;
+    case CockpitBottomShelfWidget::ModeVariants:     return u"variants"_qs;
+    case CockpitBottomShelfWidget::ModeRecentScans:  return u"recent_scans"_qs;
+    case CockpitBottomShelfWidget::ModeDrawers:      return u"drawers"_qs;
+    case CockpitBottomShelfWidget::ModeColors:       return u"colors"_qs;
+    }
+    return u"set_fig"_qs;
+}
+
+void MainWindow::setBottomShelfModeByKey(const QString &key)
+{
+    if (!m_bottomShelf)
+        return;
+    const QString k = key.trimmed().toLower();
+    if (k == u"fig_rebuilder"_qs)
+        m_bottomShelf->setMode(CockpitBottomShelfWidget::ModeFigRebuilder);
+    else if (k == u"variants"_qs)
+        m_bottomShelf->setMode(CockpitBottomShelfWidget::ModeVariants);
+    else if (k == u"recent_scans"_qs)
+        m_bottomShelf->setMode(CockpitBottomShelfWidget::ModeRecentScans);
+    else if (k == u"drawers"_qs)
+        m_bottomShelf->setMode(CockpitBottomShelfWidget::ModeDrawers);
+    else if (k == u"colors"_qs)
+        m_bottomShelf->setMode(CockpitBottomShelfWidget::ModeColors);
+    else
+        m_bottomShelf->setMode(CockpitBottomShelfWidget::ModeSetFig);
+}
+
+QByteArray MainWindow::exportCockpitLayoutJson(const QString &name,
+                                               const QString &author,
+                                               const QString &description,
+                                               const QStringList &tags) const
+{
+    QJsonObject root;
+    root.insert(u"schemaVersion"_qs, 1);
+    root.insert(u"name"_qs, name.trimmed().isEmpty() ? u"Custom Layout"_qs : name.trimmed());
+    root.insert(u"author"_qs, author.trimmed().isEmpty() ? u"BrickStore User"_qs : author.trimmed());
+    root.insert(u"description"_qs, description.trimmed());
+
+    QJsonArray tagArr;
+    for (const QString &t : tags) {
+        if (!t.trimmed().isEmpty())
+            tagArr.append(t.trimmed());
+    }
+    root.insert(u"tags"_qs, tagArr);
+    root.insert(u"drawerMode"_qs,
+                Config::inst()->value(u"MainWindow/SortingCockpit/DrawerMode"_qs, true).toBool());
+    root.insert(u"bottomShelfTab"_qs, bottomShelfModeKey());
+
+    auto dockKeyFor = [this](QDockWidget *d) -> QString {
+        if (d == m_dockCatalog)     return u"catalog"_qs;
+        if (d == m_dockBottomShelf) return u"bottom_shelf"_qs;
+        if (d == m_dockShutter)     return u"shutter"_qs;
+        if (d == m_dockScanner)     return u"scanner"_qs;
+        if (d == m_dockColors)      return u"colors"_qs;
+        if (d == m_dockDrawers)     return u"drawers"_qs;
+        if (d == m_dockViewer3D)    return u"viewer_3d"_qs;
+        if (d == m_dockVariants)    return u"variants"_qs;
+        if (d == m_dockAnalytics)   return u"analytics"_qs;
+        if (d == m_dockComesIn)     return u"comes_in"_qs;
+        if (d == m_dockWebcam)      return u"webcam"_qs;
+        return {};
+    };
+
+    QJsonArray leftArr, rightArr, topArr, bottomArr, floatArr;
+    if (m_cockpitMainWindow) {
+        for (QDockWidget *d : std::as_const(m_cockpitDocks)) {
+            if (!d || !d->isVisible())
+                continue;
+            const QString key = dockKeyFor(d);
+            if (key.isEmpty())
+                continue;
+            if (d->isFloating()) {
+                floatArr.append(key);
+            } else {
+                const Qt::DockWidgetArea area = m_cockpitMainWindow->dockWidgetArea(d);
+                if (area == Qt::LeftDockWidgetArea)        leftArr.append(key);
+                else if (area == Qt::RightDockWidgetArea)  rightArr.append(key);
+                else if (area == Qt::TopDockWidgetArea)    topArr.append(key);
+                else if (area == Qt::BottomDockWidgetArea) bottomArr.append(key);
+            }
+        }
+        root.insert(u"qtStateBase64"_qs,
+                    QString::fromLatin1(m_cockpitMainWindow->saveState(1).toBase64()));
+    }
+
+    QJsonObject docksObj;
+    docksObj.insert(u"left"_qs, leftArr);
+    docksObj.insert(u"right"_qs, rightArr);
+    docksObj.insert(u"top"_qs, topArr);
+    docksObj.insert(u"bottom"_qs, bottomArr);
+    docksObj.insert(u"floating"_qs, floatArr);
+    root.insert(u"docks"_qs, docksObj);
+
+    return QJsonDocument(root).toJson(QJsonDocument::Indented);
+}
+
+bool MainWindow::importCockpitLayoutJson(const QByteArray &jsonBytes,
+                                         QString *errorMsg,
+                                         bool saveAsNamed)
+{
+    if (!m_cockpitMainWindow) {
+        if (errorMsg)
+            *errorMsg = tr("Sorting Cockpit is not initialized.");
+        return false;
+    }
+
+    QJsonParseError parseErr;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &parseErr);
+    if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (errorMsg)
+            *errorMsg = tr("Invalid JSON layout: %1").arg(parseErr.errorString());
+        return false;
+    }
+
+    const QJsonObject root = doc.object();
+    const int schema = root.value(u"schemaVersion"_qs).toInt(0);
+    if (schema != 1) {
+        if (errorMsg)
+            *errorMsg = tr("Unsupported layout schemaVersion (%1). Expected 1.").arg(schema);
+        return false;
+    }
+
+    const bool drawerOn = root.value(u"drawerMode"_qs).toBool(true);
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/DrawerMode"_qs, drawerOn);
+    if (m_activeView)
+        m_activeView->setDrawerModeEnabled(drawerOn);
+    if (m_cockpitPanelsMenu) {
+        if (auto *da = m_cockpitPanelsMenu->findChild<QAction *>(u"CockpitOptionDrawerMode"_qs)) {
+            const QSignalBlocker b(da);
+            da->setChecked(drawerOn);
+        }
+    }
+
+    if (root.contains(u"bottomShelfTab"_qs))
+        setBottomShelfModeByKey(root.value(u"bottomShelfTab"_qs).toString());
+
+    auto dockForKey = [this](const QString &k) -> QDockWidget * {
+        const QString key = k.trimmed().toLower();
+        if (key == u"catalog"_qs)      return m_dockCatalog;
+        if (key == u"bottom_shelf"_qs) return m_dockBottomShelf;
+        if (key == u"shutter"_qs)      return m_dockShutter;
+        if (key == u"scanner"_qs)      return m_dockScanner;
+        if (key == u"colors"_qs)       return m_dockColors;
+        if (key == u"drawers"_qs)      return m_dockDrawers;
+        if (key == u"viewer_3d"_qs || key == u"inspector"_qs) return m_dockViewer3D;
+        if (key == u"variants"_qs)     return m_dockVariants;
+        if (key == u"analytics"_qs)    return m_dockAnalytics;
+        if (key == u"comes_in"_qs)     return m_dockComesIn;
+        if (key == u"webcam"_qs)       return m_dockWebcam;
+        return nullptr;
+    };
+
+    const QJsonObject docksObj = root.value(u"docks"_qs).toObject();
+    const QByteArray qtState = QByteArray::fromBase64(root.value(u"qtStateBase64"_qs).toString().toLatin1());
+
+    if (!docksObj.isEmpty()) {
+        for (QDockWidget *d : std::as_const(m_cockpitDocks)) {
+            if (d) {
+                d->setFloating(false);
+                d->setVisible(false);
+            }
+        }
+        auto placeArea = [this, &dockForKey](const QJsonArray &arr, Qt::DockWidgetArea area, Qt::Orientation splitOrient) {
+            QDockWidget *prev = nullptr;
+            for (const QJsonValue &v : arr) {
+                QDockWidget *d = dockForKey(v.toString());
+                if (!d)
+                    continue;
+                m_cockpitMainWindow->addDockWidget(area, d);
+                if (prev && prev != d)
+                    m_cockpitMainWindow->splitDockWidget(prev, d, splitOrient);
+                d->setFloating(false);
+                d->setVisible(true);
+                prev = d;
+            }
+        };
+        placeArea(docksObj.value(u"left"_qs).toArray(),   Qt::LeftDockWidgetArea,   Qt::Vertical);
+        placeArea(docksObj.value(u"right"_qs).toArray(),  Qt::RightDockWidgetArea,  Qt::Vertical);
+        placeArea(docksObj.value(u"top"_qs).toArray(),    Qt::TopDockWidgetArea,    Qt::Horizontal);
+        placeArea(docksObj.value(u"bottom"_qs).toArray(), Qt::BottomDockWidgetArea, Qt::Horizontal);
+
+        const QJsonArray floatArr = docksObj.value(u"floating"_qs).toArray();
+        for (const QJsonValue &v : floatArr) {
+            if (QDockWidget *d = dockForKey(v.toString())) {
+                d->setFloating(true);
+                d->setVisible(true);
+            }
+        }
+    }
+
+    // If qtStateBase64 is present (same-screen restore), apply it for exact split sizes
+    if (!qtState.isEmpty())
+        m_cockpitMainWindow->restoreState(qtState, 1);
+
+    m_cockpitMainWindow->setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
+    m_cockpitMainWindow->setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
+    m_cockpitMainWindow->setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
+    m_cockpitMainWindow->setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+    for (QDockWidget *d : std::as_const(m_cockpitDocks))
+        updateCockpitDockOrientation(d);
+
+    if (m_sortingCockpitMode)
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/DockState"_qs, m_cockpitMainWindow->saveState(1));
+
+    const QString name = root.value(u"name"_qs).toString().trimmed();
+    if (saveAsNamed && !name.isEmpty())
+        saveNamedCockpitLayout(name);
+
+    return true;
 }
 
 QStringList MainWindow::savedCockpitLayoutNames() const

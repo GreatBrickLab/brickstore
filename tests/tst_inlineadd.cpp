@@ -6813,6 +6813,154 @@ private slots:
             m_doc = nullptr;
         }
     }
+
+    void testV29FriendsReadyLayoutsFeedbackFirewallLightModeAndWelcome()
+    {
+        auto *mw = MainWindow::inst();
+        QVERIFY(mw);
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+
+        // 1. Portable .bslayout.json round-trip Export -> Import (with qtStateBase64)
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::BottomShelfStudio);
+        waitMs(60);
+        mw->setBottomShelfModeByKey(u"fig_rebuilder"_qs);
+        QCOMPARE(mw->bottomShelfModeKey(), u"fig_rebuilder"_qs);
+
+        const QByteArray exported = mw->exportCockpitLayoutJson(
+            u"Studio Roundtrip"_qs, u"Great Brick Lab"_qs, u"Roundtrip test"_qs, { u"webcam"_qs, u"part-out"_qs });
+        QJsonParseError pe;
+        const QJsonDocument expDoc = QJsonDocument::fromJson(exported, &pe);
+        QCOMPARE(pe.error, QJsonParseError::NoError);
+        QCOMPARE(expDoc.object().value(u"schemaVersion"_qs).toInt(), 1);
+        QCOMPARE(expDoc.object().value(u"name"_qs).toString(), u"Studio Roundtrip"_qs);
+        QCOMPARE(expDoc.object().value(u"bottomShelfTab"_qs).toString(), u"fig_rebuilder"_qs);
+        QVERIFY(!expDoc.object().value(u"qtStateBase64"_qs).toString().isEmpty());
+
+        QString err;
+        QVERIFY2(mw->importCockpitLayoutJson(exported, &err, false), qPrintable(err));
+        QCOMPARE(mw->bottomShelfModeKey(), u"fig_rebuilder"_qs);
+
+        // 2. Pure web-created portable JSON WITHOUT qtStateBase64
+        const QByteArray webJson = R"JSON({
+          "schemaVersion": 1,
+          "name": "Web Studio Test",
+          "author": "Friend",
+          "description": "Created on web hub without qtStateBase64",
+          "tags": ["web"],
+          "drawerMode": false,
+          "bottomShelfTab": "colors",
+          "docks": {
+            "left": ["catalog"],
+            "right": ["shutter", "comes_in"],
+            "top": [],
+            "bottom": ["bottom_shelf"],
+            "floating": []
+          }
+        })JSON";
+        QVERIFY2(mw->importCockpitLayoutJson(webJson, &err, false), qPrintable(err));
+        waitMs(60);
+        QCOMPARE(mw->bottomShelfModeKey(), u"colors"_qs);
+        QVERIFY(mw->cockpitDock(u"CockpitDockCatalog"_qs)->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDockBottomShelf"_qs)->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDockShutter"_qs)->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDockComesIn"_qs)->isVisible());
+        QVERIFY(!mw->cockpitDock(u"CockpitDockDrawers"_qs)->isVisible());
+
+        // Invalid JSON & unsupported schemaVersion rejected cleanly
+        QString badErr;
+        QVERIFY(!mw->importCockpitLayoutJson(QByteArray("{not json"), &badErr));
+        QVERIFY(!badErr.isEmpty());
+        QString verErr;
+        QVERIFY(!mw->importCockpitLayoutJson(QByteArray("{\"schemaVersion\":99}"), &verErr));
+        QVERIFY(verErr.contains(u"99"_qs));
+
+        // 3. Feedback URL builders & ? Help card feedback buttons
+        const QUrl bugUrl = MainWindow::feedbackBugReportUrl();
+        QVERIFY(bugUrl.toString().contains(u"GreatBrickLab/brickstore/issues/new"_qs));
+        QVERIFY(bugUrl.toString().contains(u"bug_report.yml"_qs));
+        QVERIFY(bugUrl.toString().contains(u"v2.9"_qs));
+        QCOMPARE(MainWindow::feedbackDiscussionsUrl().toString(),
+                 u"https://github.com/GreatBrickLab/brickstore/discussions"_qs);
+        QCOMPARE(MainWindow::feedbackEmailAddress(),
+                 u"chrisjames+brickstore@mail.grokbot.com"_qs);
+        QVERIFY(MainWindow::feedbackEmailUrl().toString().startsWith(
+            u"mailto:chrisjames+brickstore@mail.grokbot.com"_qs));
+        QVERIFY(MainWindow::layoutsHubUrl().toString().contains(u"brickstore/hub"_qs));
+
+        auto *help = mw->cockpitHelpController();
+        QVERIFY(help && help->card());
+        QVERIFY(help->card()->findChild<QToolButton *>(u"CockpitHelpBugBtn"_qs));
+        QVERIFY(help->card()->findChild<QToolButton *>(u"CockpitHelpIdeaBtn"_qs));
+        QVERIFY(help->card()->findChild<QToolButton *>(u"CockpitHelpEmailBtn"_qs));
+        QVERIFY(help->card()->findChild<QToolButton *>(u"CockpitHelpCopyEmailBtn"_qs));
+
+        // 4. Phone QR Firewall command builder & Light Mode palette helper
+        const QString fwCmd = CockpitTopBar::windowsFirewallRuleCommand(u"C:/Program Files/BrickStore/BrickStore.exe"_qs);
+        QVERIFY(fwCmd.contains(u"advfirewall firewall add rule"_qs));
+        QVERIFY(fwCmd.contains(u"BrickStore Phone Camera (Private)"_qs));
+        QVERIFY(fwCmd.contains(u"profile=private"_qs));
+        QVERIFY(fwCmd.contains(u"BrickStore.exe"_qs));
+
+        QPalette lightPal;
+        lightPal.setColor(QPalette::Window, QColor(u"#f5f5f5"_qs));
+        QPalette darkPal;
+        darkPal.setColor(QPalette::Window, QColor(u"#12161c"_qs));
+        QVERIFY(CockpitTopBar::isLightPalette(lightPal));
+        QVERIFY(!CockpitTopBar::isLightPalette(darkPal));
+
+        help->card()->setPalette(lightPal);
+        help->card()->applyTheme();
+        QVERIFY(help->card()->styleSheet().contains(u"#ffffff"_qs));
+        help->card()->setPalette(darkPal);
+        help->card()->applyTheme();
+        QVERIFY(help->card()->styleSheet().contains(u"#161b22"_qs));
+
+        if (auto *shelf = mw->cockpitBottomShelfWidget()) {
+            shelf->setPalette(lightPal);
+            shelf->applyTheme();
+            QVERIFY(shelf->styleSheet().contains(u"#f6f8fa"_qs));
+            shelf->setPalette(darkPal);
+            shelf->applyTheme();
+            QVERIFY(shelf->styleSheet().contains(u"#0d1117"_qs));
+        }
+
+        // 5. First-run welcome strip dismissal persistence
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/WelcomeDismissed"_qs, false);
+        auto *topBar = mw->cockpitTopBar();
+        QVERIFY(topBar && topBar->welcomeStrip());
+        QVERIFY(!topBar->isWelcomeStripDismissed());
+        topBar->dismissWelcomeStrip();
+        QVERIFY(topBar->isWelcomeStripDismissed());
+        QVERIFY(!topBar->welcomeStrip()->isVisible());
+
+        // 6. Validate layouts/index.json and all 6 starter .bslayout.json files on disk
+        const QString layoutsDir = QFileInfo(QString::fromUtf8(__FILE__)).absolutePath() + u"/../layouts"_qs;
+        QFile idxFile(layoutsDir + u"/index.json"_qs);
+        QVERIFY2(idxFile.open(QIODevice::ReadOnly), qPrintable(idxFile.fileName()));
+        const QJsonDocument idxDoc = QJsonDocument::fromJson(idxFile.readAll(), &pe);
+        QCOMPARE(pe.error, QJsonParseError::NoError);
+        QCOMPARE(idxDoc.object().value(u"schemaVersion"_qs).toInt(), 1);
+        const QJsonArray arr = idxDoc.object().value(u"layouts"_qs).toArray();
+        QCOMPARE(arr.size(), 6);
+        for (const QJsonValue &v : arr) {
+            const QString fname = v.toObject().value(u"file"_qs).toString();
+            QVERIFY(!fname.isEmpty());
+            QFile lf(layoutsDir + u"/"_qs + fname);
+            QVERIFY2(lf.open(QIODevice::ReadOnly), qPrintable(lf.fileName()));
+            const QByteArray raw = lf.readAll();
+            const QJsonDocument ldoc = QJsonDocument::fromJson(raw, &pe);
+            QCOMPARE(pe.error, QJsonParseError::NoError);
+            QCOMPARE(ldoc.object().value(u"schemaVersion"_qs).toInt(), 1);
+            QVERIFY2(mw->importCockpitLayoutJson(raw, &err, false), qPrintable(err));
+        }
+
+        // Restore clean FastSort + DrawerMode=true before leaving Cockpit mode
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/DrawerMode"_qs, true);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        waitMs(60);
+        mw->setSortingCockpitMode(false);
+    }
 };
 
 int main(int argc, char **argv)

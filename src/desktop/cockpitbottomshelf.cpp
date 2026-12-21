@@ -5,7 +5,9 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QHBoxLayout>
+#include <QEvent>
 #include <QLabel>
+#include <QPalette>
 #include <QMimeData>
 #include <QPainter>
 #include <QPushButton>
@@ -702,14 +704,35 @@ void CockpitBottomShelfWidget::rebuildColors()
     m_colorsLayout->addStretch(1);
 }
 
+void CockpitBottomShelfWidget::changeEvent(QEvent *e)
+{
+    QFrame::changeEvent(e);
+    if (!m_applyingTheme && e && (e->type() == QEvent::PaletteChange || e->type() == QEvent::ApplicationPaletteChange))
+        applyTheme();
+}
+
 void CockpitBottomShelfWidget::applyTheme()
 {
-    setStyleSheet(
-        u"QFrame#CockpitBottomShelfWidget { background: #0d1117; color: #e6edf3; }"
-        "QToolButton[shelfTab=\"true\"] { background: #161b22; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 3px 9px; font-size: 11px; font-weight: 600; }"
-        "QToolButton[shelfTab=\"true\"]:hover { border-color: #1a7f8a; color: #ffffff; }"
-        "QToolButton[shelfTab=\"true\"]:checked { background: #2b2416; color: #EEAC28; border-color: #EEAC28; }"
-        "QLabel#BottomShelfStatusLabel { color: #8b949e; font-size: 11px; }"_qs);
+    if (m_applyingTheme)
+        return;
+    m_applyingTheme = true;
+    const bool isLight = palette().color(QPalette::Window).lightness() > 128;
+    if (isLight) {
+        setStyleSheet(
+            u"QFrame#CockpitBottomShelfWidget { background: #f6f8fa; color: #1f2328; } "
+            u"QToolButton[shelfTab=\"true\"] { background: #ffffff; color: #24292f; border: 1px solid #d0d7de; border-radius: 6px; padding: 3px 9px; font-size: 11px; font-weight: 600; } "
+            u"QToolButton[shelfTab=\"true\"]:hover { border-color: #033D4F; color: #033D4F; } "
+            u"QToolButton[shelfTab=\"true\"]:checked { background: #033D4F; color: #ffffff; border-color: #033D4F; } "
+            u"QLabel#BottomShelfStatusLabel { color: #57606a; font-size: 11px; }"_qs);
+    } else {
+        setStyleSheet(
+            u"QFrame#CockpitBottomShelfWidget { background: #0d1117; color: #e6edf3; } "
+            u"QToolButton[shelfTab=\"true\"] { background: #161b22; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 3px 9px; font-size: 11px; font-weight: 600; } "
+            u"QToolButton[shelfTab=\"true\"]:hover { border-color: #1a7f8a; color: #ffffff; } "
+            u"QToolButton[shelfTab=\"true\"]:checked { background: #2b2416; color: #EEAC28; border-color: #EEAC28; } "
+            u"QLabel#BottomShelfStatusLabel { color: #8b949e; font-size: 11px; }"_qs);
+    }
     if (m_setCatalog)
         m_setCatalog->applyTheme();
+    m_applyingTheme = false;
 }

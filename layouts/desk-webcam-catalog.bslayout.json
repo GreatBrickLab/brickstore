@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "name": "Desk Webcam & Catalog",
+  "author": "Great Brick Lab",
+  "description": "Catalog on the left, live Scanner + Comes In on the right, and horizontal Smart Colors along the bottom.",
+  "tags": [
+    "webcam",
+    "catalog",
+    "colors"
+  ],
+  "drawerMode": true,
+  "bottomShelfTab": "set_fig",
+  "docks": {
+    "left": [
+      "catalog"
+    ],
+    "right": [
+      "scanner",
+      "comes_in"
+    ],
+    "top": [],
+    "bottom": [
+      "colors"
+    ],
+    "floating": []
+  }
+}

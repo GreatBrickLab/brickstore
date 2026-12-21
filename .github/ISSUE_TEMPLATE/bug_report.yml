@@ -1,0 +1,41 @@
+name: Bug Report (Sorting Cockpit)
+description: Report a bug or unexpected behavior in BrickStore Sorting Cockpit
+title: "[v2.9 Bug] "
+labels: ["bug", "sorting-cockpit"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: BrickStore Version
+      placeholder: "Sorting Cockpit v2.9"
+      value: "Sorting Cockpit v2.9"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating System & CPU
+      placeholder: "e.g. Windows 11 ARM64 (Surface) or Windows 11 x64"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe what went wrong and what you expected to see.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Sorting Cockpit
+        2. Click ...
+        3. See ...
+  - type: textarea
+    id: layout
+    attributes:
+      label: Optional — Layout Code (.bslayout.json)
+      description: If this is a layout or panel issue, click Layouts -> Copy Layout Code and paste it here.
+      render: json

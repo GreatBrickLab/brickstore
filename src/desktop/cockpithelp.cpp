@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include <QApplication>
+#include <QTimer>
+#include <QDesktopServices>
+#include <QClipboard>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -17,6 +20,7 @@
 #include <QVBoxLayout>
 
 #include "desktop/cockpithelp.h"
+#include "desktop/mainwindow.h"
 
 // ============================================================================
 // CockpitHelpHighlightOverlay
@@ -97,26 +101,7 @@ CockpitHelpCard::CockpitHelpCard(QWidget *parent)
     setAttribute(Qt::WA_ShowWithoutActivating, true);
     setFixedWidth(410);
     setMaximumHeight(540);
-    setStyleSheet(
-        u"QFrame#CockpitHelpCard { background: #161b22; color: #e6edf3; border: 1.5px solid #EEAC28; border-radius: 10px; }"
-        "QLabel#CockpitHelpCategoryBadge { background: #1f2937; color: #79c0ff; border: 1px solid #30363d; border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 700; }"
-        "QLabel#CockpitHelpTitle { color: #EEAC28; font-size: 14px; font-weight: 700; }"
-        "QLabel#CockpitHelpStep { color: #8b949e; font-size: 11px; font-weight: 700; }"
-        "QLabel#CockpitHelpSummary { color: #e6edf3; font-size: 12px; }"
-        "QLabel#CockpitHelpHowTo { color: #c9d1d9; font-size: 11px; background: #0d1117; border: 1px solid #21262d; border-radius: 6px; padding: 6px 8px; }"
-        "QLabel#CockpitHelpTip { color: #fde68a; font-size: 11px; background: #261e0e; border: 1px solid #594418; border-radius: 6px; padding: 6px 8px; }"
-        "QLineEdit#CockpitHelpSearch { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 4px 8px; font-size: 12px; }"
-        "QLineEdit#CockpitHelpSearch:focus { border-color: #EEAC28; }"
-        "QListWidget { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; font-size: 11px; }"
-        "QListWidget::item { padding: 4px 6px; }"
-        "QListWidget::item:selected, QListWidget::item:hover { background: #21262d; color: #EEAC28; }"
-        "QPushButton { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 600; }"
-        "QPushButton:hover { border-color: #EEAC28; color: #ffffff; }"
-        "QPushButton#CockpitHelpTourBtn, QPushButton#CockpitHelpTourNextBtn { background: #EEAC28; color: #111827; border-color: #EEAC28; font-weight: 700; }"
-        "QToolButton[helpPill=\"true\"] { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 5px; padding: 2px 7px; font-size: 10px; font-weight: 600; }"
-        "QToolButton[helpPill=\"true\"]:hover { border-color: #EEAC28; color: #ffffff; }"
-        "QToolButton[helpPill=\"true\"]:checked { background: #2b2416; color: #EEAC28; border-color: #EEAC28; }"_qs);
-
+    setMaximumHeight(575);
     auto *lay = new QVBoxLayout(this);
     lay->setContentsMargins(12, 10, 12, 10);
     lay->setSpacing(6);
@@ -156,9 +141,7 @@ CockpitHelpCard::CockpitHelpCard(QWidget *parent)
     m_closeBtn->setText(u"×"_qs);
     m_closeBtn->setFixedSize(22, 22);
     m_closeBtn->setCursor(Qt::PointingHandCursor);
-    m_closeBtn->setStyleSheet(
-        u"QToolButton { background: transparent; color: #8b949e; border: none; font-size: 14px; font-weight: 700; }"
-        "QToolButton:hover { color: #ffffff; }"_qs);
+    m_closeBtn->setObjectName(u"CockpitHelpCloseBtn"_qs);
     connect(m_closeBtn, &QToolButton::clicked, this, &CockpitHelpCard::closeHelpRequested);
     hdr->addWidget(m_closeBtn, 0);
     lay->addLayout(hdr);
@@ -276,7 +259,116 @@ CockpitHelpCard::CockpitHelpCard(QWidget *parent)
     foot->addStretch(1);
     lay->addLayout(foot);
 
+    // Feedback & Community footer
+    auto *fbRow = new QHBoxLayout();
+    fbRow->setContentsMargins(0, 4, 0, 0);
+    fbRow->setSpacing(4);
+
+    auto makeFbBtn = [this](const QString &txt, const QString &objName, const QString &tip) {
+        auto *b = new QToolButton(this);
+        b->setObjectName(objName);
+        b->setProperty("helpPill", true);
+        b->setText(txt);
+        b->setToolTip(tip);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        return b;
+    };
+
+    auto *bugBtn = makeFbBtn(tr("Report Bug ↗"), u"CockpitHelpBugBtn"_qs,
+                             tr("Open a pre-filled GitHub Bug Report for Sorting Cockpit v2.9"));
+    connect(bugBtn, &QToolButton::clicked, this, []() {
+        QDesktopServices::openUrl(MainWindow::feedbackBugReportUrl());
+    });
+    auto *ideaBtn = makeFbBtn(tr("Share Idea ↗"), u"CockpitHelpIdeaBtn"_qs,
+                              tr("Share ideas or custom layouts on GitHub Discussions"));
+    connect(ideaBtn, &QToolButton::clicked, this, []() {
+        QDesktopServices::openUrl(MainWindow::feedbackDiscussionsUrl());
+    });
+    auto *emailBtn = makeFbBtn(tr("Email Idea ↗"), u"CockpitHelpEmailBtn"_qs,
+                               tr("Email Chris directly (no GitHub account needed)"));
+    connect(emailBtn, &QToolButton::clicked, this, []() {
+        QDesktopServices::openUrl(MainWindow::feedbackEmailUrl());
+    });
+    auto *copyEmailBtn = makeFbBtn(tr("Copy Email"), u"CockpitHelpCopyEmailBtn"_qs,
+                                   tr("Copy %1 to clipboard").arg(MainWindow::feedbackEmailAddress()));
+    connect(copyEmailBtn, &QToolButton::clicked, this, [copyEmailBtn]() {
+        if (auto *cb = QApplication::clipboard())
+            cb->setText(MainWindow::feedbackEmailAddress());
+        copyEmailBtn->setText(tr("Copied!"));
+        QTimer::singleShot(1400, copyEmailBtn, [copyEmailBtn]() { copyEmailBtn->setText(tr("Copy Email")); });
+    });
+
+    fbRow->addWidget(bugBtn);
+    fbRow->addWidget(ideaBtn);
+    fbRow->addWidget(emailBtn);
+    fbRow->addWidget(copyEmailBtn);
+    fbRow->addStretch(1);
+    lay->addLayout(fbRow);
+
+    applyTheme();
     showWelcome();
+}
+
+void CockpitHelpCard::changeEvent(QEvent *event)
+{
+    QFrame::changeEvent(event);
+    if (!m_applyingTheme && event && event->type() == QEvent::PaletteChange)
+        applyTheme();
+}
+
+void CockpitHelpCard::applyTheme()
+{
+    if (m_applyingTheme)
+        return;
+    m_applyingTheme = true;
+    const bool isLight = palette().color(QPalette::Window).lightness() > 128;
+    if (isLight) {
+        setStyleSheet(
+            u"QFrame#CockpitHelpCard { background: #ffffff; color: #1f2328; border: 1.5px solid #033D4F; border-radius: 10px; } "
+            u"QLabel#CockpitHelpCategoryBadge { background: #e8f4f8; color: #033D4F; border: 1px solid #b6d8e4; border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 700; } "
+            u"QLabel#CockpitHelpTitle { color: #033D4F; font-size: 14px; font-weight: 700; } "
+            u"QLabel#CockpitHelpStep { color: #57606a; font-size: 11px; font-weight: 700; } "
+            u"QLabel#CockpitHelpSummary { color: #1f2328; font-size: 12px; } "
+            u"QLabel#CockpitHelpHowTo { color: #24292f; font-size: 11px; background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; padding: 6px 8px; } "
+            u"QLabel#CockpitHelpTip { color: #7c4a03; font-size: 11px; background: #fff8e6; border: 1px solid #eab308; border-radius: 6px; padding: 6px 8px; } "
+            u"QLineEdit#CockpitHelpSearch { background: #ffffff; color: #1f2328; border: 1px solid #d0d7de; border-radius: 6px; padding: 4px 8px; font-size: 12px; } "
+            u"QLineEdit#CockpitHelpSearch:focus { border-color: #033D4F; } "
+            u"QListWidget { background: #ffffff; color: #1f2328; border: 1px solid #d0d7de; border-radius: 6px; font-size: 11px; } "
+            u"QListWidget::item { padding: 4px 6px; } "
+            u"QListWidget::item:selected, QListWidget::item:hover { background: #e8f4f8; color: #033D4F; } "
+            u"QPushButton { background: #f6f8fa; color: #1f2328; border: 1px solid #d0d7de; border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 600; } "
+            u"QPushButton:hover { border-color: #033D4F; color: #033D4F; } "
+            u"QPushButton#CockpitHelpTourBtn, QPushButton#CockpitHelpTourNextBtn { background: #EEAC28; color: #111827; border-color: #d4961a; font-weight: 700; } "
+            u"QToolButton#CockpitHelpCloseBtn { background: transparent; color: #57606a; border: none; font-size: 14px; font-weight: 700; } "
+            u"QToolButton#CockpitHelpCloseBtn:hover { color: #1f2328; } "
+            u"QToolButton[helpPill=\"true\"] { background: #f6f8fa; color: #24292f; border: 1px solid #d0d7de; border-radius: 5px; padding: 2px 6px; font-size: 10px; font-weight: 600; } "
+            u"QToolButton[helpPill=\"true\"]:hover { border-color: #033D4F; color: #033D4F; } "
+            u"QToolButton[helpPill=\"true\"]:checked { background: #033D4F; color: #ffffff; border-color: #033D4F; }"_qs);
+    } else {
+        setStyleSheet(
+            u"QFrame#CockpitHelpCard { background: #161b22; color: #e6edf3; border: 1.5px solid #EEAC28; border-radius: 10px; } "
+            u"QLabel#CockpitHelpCategoryBadge { background: #1f2937; color: #79c0ff; border: 1px solid #30363d; border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 700; } "
+            u"QLabel#CockpitHelpTitle { color: #EEAC28; font-size: 14px; font-weight: 700; } "
+            u"QLabel#CockpitHelpStep { color: #8b949e; font-size: 11px; font-weight: 700; } "
+            u"QLabel#CockpitHelpSummary { color: #e6edf3; font-size: 12px; } "
+            u"QLabel#CockpitHelpHowTo { color: #c9d1d9; font-size: 11px; background: #0d1117; border: 1px solid #21262d; border-radius: 6px; padding: 6px 8px; } "
+            u"QLabel#CockpitHelpTip { color: #fde68a; font-size: 11px; background: #261e0e; border: 1px solid #594418; border-radius: 6px; padding: 6px 8px; } "
+            u"QLineEdit#CockpitHelpSearch { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 4px 8px; font-size: 12px; } "
+            u"QLineEdit#CockpitHelpSearch:focus { border-color: #EEAC28; } "
+            u"QListWidget { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; font-size: 11px; } "
+            u"QListWidget::item { padding: 4px 6px; } "
+            u"QListWidget::item:selected, QListWidget::item:hover { background: #21262d; color: #EEAC28; } "
+            u"QPushButton { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 600; } "
+            u"QPushButton:hover { border-color: #EEAC28; color: #ffffff; } "
+            u"QPushButton#CockpitHelpTourBtn, QPushButton#CockpitHelpTourNextBtn { background: #EEAC28; color: #111827; border-color: #EEAC28; font-weight: 700; } "
+            u"QToolButton#CockpitHelpCloseBtn { background: transparent; color: #8b949e; border: none; font-size: 14px; font-weight: 700; } "
+            u"QToolButton#CockpitHelpCloseBtn:hover { color: #ffffff; } "
+            u"QToolButton[helpPill=\"true\"] { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 5px; padding: 2px 6px; font-size: 10px; font-weight: 600; } "
+            u"QToolButton[helpPill=\"true\"]:hover { border-color: #EEAC28; color: #ffffff; } "
+            u"QToolButton[helpPill=\"true\"]:checked { background: #2b2416; color: #EEAC28; border-color: #EEAC28; }"_qs);
+    }
+    m_applyingTheme = false;
 }
 
 void CockpitHelpCard::setEntries(const QVector<CockpitHelpEntry> &allEntries)

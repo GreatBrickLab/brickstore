@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "name": "Wide Visual Catalog (Bottom Shelf)",
+  "author": "Great Brick Lab",
+  "description": "Full-width parts list on top with a wide visual Catalog strip along the bottom for browsing parts & sets.",
+  "tags": [
+    "catalog",
+    "wide",
+    "browsing"
+  ],
+  "drawerMode": true,
+  "bottomShelfTab": "set_fig",
+  "docks": {
+    "left": [],
+    "right": [],
+    "top": [],
+    "bottom": [
+      "catalog"
+    ],
+    "floating": []
+  }
+}

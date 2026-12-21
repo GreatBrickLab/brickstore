@@ -127,6 +127,23 @@ public:
     bool applyNamedCockpitLayout(const QString &name);
     void deleteNamedCockpitLayout(const QString &name);
     QStringList savedCockpitLayoutNames() const;
+
+    // v2.9: Portable .bslayout.json export/import & community feedback links
+    QByteArray exportCockpitLayoutJson(const QString &name = {},
+                                       const QString &author = {},
+                                       const QString &description = {},
+                                       const QStringList &tags = {}) const;
+    bool importCockpitLayoutJson(const QByteArray &jsonBytes,
+                                 QString *errorMsg = nullptr,
+                                 bool saveAsNamed = false);
+    QString bottomShelfModeKey() const;
+    void setBottomShelfModeByKey(const QString &key);
+    static QUrl feedbackBugReportUrl();
+    static QUrl feedbackDiscussionsUrl();
+    static QUrl feedbackEmailUrl();
+    static QString feedbackEmailAddress();
+    static QUrl layoutsHubUrl();
+
     void setCockpitQuickAddExpanded(bool expanded);
     bool isCockpitQuickAddExpanded() const { return m_cockpitQuickAddExpanded; }
 

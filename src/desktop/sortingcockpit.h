@@ -160,12 +160,20 @@ public:
     QToolButton *helpButton() const { return m_helpBtn; }
     QToolButton *inspectorButton() const { return m_inspectorBtn; }
     QToolButton *classicViewButton() const { return m_classicViewBtn; }
+    QFrame *welcomeStrip() const { return m_welcomeStrip; }
+    QFrame *phoneQrPopover() const { return m_phoneQrPopover; }
+    void dismissWelcomeStrip();
+    bool isWelcomeStripDismissed() const;
     void setHelpModeActive(bool active);
+
+    static QString windowsFirewallRuleCommand(const QString &exePath);
+    static bool isLightPalette(const QPalette &pal);
 
 signals:
     void quickAddToggled(bool expanded);
     void inspectorToggled(bool open);
     void helpModeToggled(bool active);
+    void startTourRequested();
     void classicViewRequested();
 
 protected:
@@ -183,6 +191,7 @@ private:
     int m_lastThemeDark = -1;
 
     QFrame *m_headerBar = nullptr;
+    QFrame *m_welcomeStrip = nullptr;
     QLabel *m_brandBadge = nullptr;
     QLineEdit *m_docTitleEdit = nullptr;
     QToolButton *m_quickAddToggleBtn = nullptr;

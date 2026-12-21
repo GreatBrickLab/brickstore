@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "name": "Part-Out & Color Cleanup",
+  "author": "Great Brick Lab",
+  "description": "Drawers left, Comes In right, and Smart Colors + Variants side-by-side along the bottom for rapid color verification.",
+  "tags": [
+    "part-out",
+    "colors",
+    "variants",
+    "cleanup"
+  ],
+  "drawerMode": true,
+  "bottomShelfTab": "colors",
+  "docks": {
+    "left": [
+      "drawers"
+    ],
+    "right": [
+      "comes_in"
+    ],
+    "top": [],
+    "bottom": [
+      "colors",
+      "variants"
+    ],
+    "floating": []
+  }
+}

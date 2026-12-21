@@ -62,6 +62,7 @@ public:
     void setBrowseMode(bool on);
     bool isBrowseMode() const;
     void setBrowseCategory(const QString &category);
+    void applyTheme();
 
     QString currentEntryId() const { return m_currentEntryId; }
     QString currentTitle() const;
@@ -82,6 +83,9 @@ signals:
     void endTourRequested();
     void closeHelpRequested();
 
+protected:
+    void changeEvent(QEvent *event) override;
+
 private:
     void rebuildBrowseList();
     void rebuildRelatedChips(const QStringList &relatedIds);
@@ -89,6 +93,7 @@ private:
     QVector<CockpitHelpEntry> m_allEntries;
     QString m_currentEntryId;
     QString m_activeCategory;
+    bool m_applyingTheme = false;
 
     QLabel *m_categoryBadge = nullptr;
     QLabel *m_titleLabel = nullptr;

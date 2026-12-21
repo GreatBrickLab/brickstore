@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "name": "Flat Catalog (No Drawers)",
+  "author": "Great Brick Lab",
+  "description": "Clean bulk cataloging without drawer filtering — Catalog left, parts list center, Smart Colors right.",
+  "tags": [
+    "catalog",
+    "no-drawers",
+    "bulk"
+  ],
+  "drawerMode": false,
+  "bottomShelfTab": "set_fig",
+  "docks": {
+    "left": [
+      "catalog"
+    ],
+    "right": [
+      "colors"
+    ],
+    "top": [],
+    "bottom": [],
+    "floating": []
+  }
+}

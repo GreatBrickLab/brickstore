@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "name": "Bottom Shelf Studio",
+  "author": "Great Brick Lab",
+  "description": "Catalog left, compact parts list top, Bottom Shelf center-bottom, Shutter + Comes In right.",
+  "tags": [
+    "bottom-shelf",
+    "webcam",
+    "part-out",
+    "minifigs"
+  ],
+  "drawerMode": true,
+  "bottomShelfTab": "set_fig",
+  "docks": {
+    "left": [
+      "catalog"
+    ],
+    "right": [
+      "shutter",
+      "comes_in"
+    ],
+    "top": [],
+    "bottom": [
+      "bottom_shelf"
+    ],
+    "floating": []
+  }
+}

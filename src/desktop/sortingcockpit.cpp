@@ -5,6 +5,12 @@
 #include <cmath>
 
 #include <QApplication>
+#include <QCoreApplication>
+#include <QDir>
+#if defined(Q_OS_WIN)
+#  include <windows.h>
+#  include <shellapi.h>
+#endif
 #include <QClipboard>
 #include <QDateTime>
 #include <QActionGroup>
@@ -886,7 +892,66 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
 
     outer->addWidget(m_headerBar, 0);
 
+    // v2.9: 1-time dismissible First-Run Welcome Strip
+    m_welcomeStrip = new QFrame(this);
+    m_welcomeStrip->setObjectName(u"CockpitWelcomeStrip"_qs);
+    auto *wLay = new QHBoxLayout(m_welcomeStrip);
+    wLay->setContentsMargins(12, 4, 12, 4);
+    wLay->setSpacing(8);
+
+    auto *wLbl = new QLabel(
+        tr("Welcome to Sorting Cockpit v2.9 — pick a preset in Layouts ▾, or click ? for a 60-sec guided tour."),
+        m_welcomeStrip);
+    wLbl->setObjectName(u"CockpitWelcomeLabel"_qs);
+    wLay->addWidget(wLbl, 1);
+
+    auto *wTourBtn = new QToolButton(m_welcomeStrip);
+    wTourBtn->setObjectName(u"CockpitWelcomeTourBtn"_qs);
+    wTourBtn->setText(tr("Start Tour"));
+    wTourBtn->setCursor(Qt::PointingHandCursor);
+    connect(wTourBtn, &QToolButton::clicked, this, [this]() {
+        dismissWelcomeStrip();
+        emit startTourRequested();
+    });
+    wLay->addWidget(wTourBtn, 0);
+
+    auto *wCloseBtn = new QToolButton(m_welcomeStrip);
+    wCloseBtn->setObjectName(u"CockpitWelcomeDismissBtn"_qs);
+    wCloseBtn->setText(u"×"_qs);
+    wCloseBtn->setToolTip(tr("Dismiss welcome tip"));
+    wCloseBtn->setCursor(Qt::PointingHandCursor);
+    connect(wCloseBtn, &QToolButton::clicked, this, &CockpitTopBar::dismissWelcomeStrip);
+    wLay->addWidget(wCloseBtn, 0);
+
+    m_welcomeStrip->setVisible(!isWelcomeStripDismissed());
+    outer->addWidget(m_welcomeStrip, 0);
+
     applyTheme();
+}
+
+void CockpitTopBar::dismissWelcomeStrip()
+{
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/WelcomeDismissed"_qs, true);
+    if (m_welcomeStrip)
+        m_welcomeStrip->setVisible(false);
+}
+
+bool CockpitTopBar::isWelcomeStripDismissed() const
+{
+    return Config::inst()->value(u"MainWindow/SortingCockpit/WelcomeDismissed"_qs, false).toBool();
+}
+
+bool CockpitTopBar::isLightPalette(const QPalette &pal)
+{
+    return pal.color(QPalette::Window).lightness() > 128;
+}
+
+QString CockpitTopBar::windowsFirewallRuleCommand(const QString &exePath)
+{
+    const QString nativeExe = QDir::toNativeSeparators(exePath.trimmed());
+    return u"advfirewall firewall add rule name=\"BrickStore Phone Camera (Private)\" dir=in action=allow program=\""_qs
+           + nativeExe
+           + u"\" profile=private enable=yes"_qs;
 }
 
 void CockpitTopBar::changeEvent(QEvent *e)
@@ -909,6 +974,38 @@ void CockpitTopBar::applyTheme()
         QFrame#CockpitHeaderBar {
             background: %2;
             border-bottom: 1px solid %4;
+        }
+        QFrame#CockpitWelcomeStrip {
+            background: %3;
+            border-bottom: 1px solid %4;
+        }
+        QLabel#CockpitWelcomeLabel {
+            color: %5;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        QToolButton#CockpitWelcomeTourBtn {
+            background: #EEAC28;
+            color: #111827;
+            border: 1px solid #d4961a;
+            border-radius: 5px;
+            padding: 2px 8px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+        QToolButton#CockpitWelcomeTourBtn:hover {
+            background: #f5bf4f;
+        }
+        QToolButton#CockpitWelcomeDismissBtn {
+            background: transparent;
+            color: %6;
+            border: none;
+            font-size: 14px;
+            font-weight: 700;
+            padding: 0 4px;
+        }
+        QToolButton#CockpitWelcomeDismissBtn:hover {
+            color: %5;
         }
         QLabel#CockpitBrandBadge {
             background: %7;
@@ -1104,29 +1201,52 @@ void CockpitTopBar::showPhoneQrPopover()
     if (m_quickAddBar && !m_quickAddBar->isPhoneCameraRunning())
         m_quickAddBar->startPhoneCameraServer();
 
+    const bool isLight = isLightPalette(palette());
     auto *pop = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
     pop->setObjectName(u"CockpitPhoneQrPopover"_qs);
     pop->setAttribute(Qt::WA_DeleteOnClose);
-    pop->setFixedWidth(260);
-    pop->setStyleSheet(
-        u"QFrame#CockpitPhoneQrPopover { background: #1c2128; color: #e6edf3; border: 1px solid #373e47; border-radius: 10px; } "
-        "QLabel { color: #c9d1d9; font-size: 11px; } "
-        "QPushButton { background: #262c34; color: #e6edf3; border: 1px solid #373e47; border-radius: 6px; padding: 5px 10px; font-size: 11px; font-weight: 600; } "
-        "QPushButton:hover { background: #30363d; }"_qs);
+    pop->setFixedWidth(296);
+    if (isLight) {
+        pop->setStyleSheet(
+            u"QFrame#CockpitPhoneQrPopover { background: #ffffff; color: #1f2328; border: 1.5px solid #033D4F; border-radius: 10px; } "
+            u"QLabel { color: #24292f; font-size: 11px; } "
+            u"QLabel#CockpitPhoneQrTitle { color: #033D4F; font-size: 12px; font-weight: 700; } "
+            u"QLabel#CockpitPhoneQrTipLabel { color: #7c4a03; background: #fff8e6; border: 1px solid #eab308; border-radius: 6px; padding: 5px 7px; font-size: 10.5px; } "
+            u"QLabel#CockpitPhoneQrWifiNote { color: #57606a; font-size: 10px; } "
+            u"QLabel#CockpitPhoneQrFirewallStatus { color: #0f766e; font-size: 10px; font-weight: 600; } "
+            u"QLineEdit { background: #f6f8fa; color: #1f2328; border: 1px solid #d0d7de; border-radius: 6px; padding: 4px 6px; font-size: 10px; } "
+            u"QPushButton { background: #f6f8fa; color: #1f2328; border: 1px solid #d0d7de; border-radius: 6px; padding: 5px 10px; font-size: 11px; font-weight: 600; } "
+            u"QPushButton:hover { border-color: #033D4F; color: #033D4F; } "
+            u"QPushButton#CockpitPhoneQrFirewallBtn { background: #033D4F; color: #ffffff; border-color: #033D4F; } "
+            u"QPushButton#CockpitPhoneQrFirewallBtn:hover { background: #05526a; }"_qs);
+    } else {
+        pop->setStyleSheet(
+            u"QFrame#CockpitPhoneQrPopover { background: #1c2128; color: #e6edf3; border: 1px solid #373e47; border-radius: 10px; } "
+            u"QLabel { color: #c9d1d9; font-size: 11px; } "
+            u"QLabel#CockpitPhoneQrTitle { color: #ffffff; font-size: 12px; font-weight: 700; } "
+            u"QLabel#CockpitPhoneQrTipLabel { color: #fde68a; background: #261e0e; border: 1px solid #594418; border-radius: 6px; padding: 5px 7px; font-size: 10.5px; } "
+            u"QLabel#CockpitPhoneQrWifiNote { color: #8b949e; font-size: 10px; } "
+            u"QLabel#CockpitPhoneQrFirewallStatus { color: #4ade80; font-size: 10px; font-weight: 600; } "
+            u"QLineEdit { background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 4px 6px; font-size: 10px; } "
+            u"QPushButton { background: #262c34; color: #e6edf3; border: 1px solid #373e47; border-radius: 6px; padding: 5px 10px; font-size: 11px; font-weight: 600; } "
+            u"QPushButton:hover { background: #30363d; } "
+            u"QPushButton#CockpitPhoneQrFirewallBtn { background: #033D4F; color: #ffffff; border-color: #1a7f8a; } "
+            u"QPushButton#CockpitPhoneQrFirewallBtn:hover { background: #05526a; }"_qs);
+    }
 
     auto *lay = new QVBoxLayout(pop);
     lay->setContentsMargins(12, 12, 12, 12);
-    lay->setSpacing(8);
+    lay->setSpacing(7);
 
     auto *title = new QLabel(tr("Scan QR with Phone Camera"), pop);
-    title->setStyleSheet(u"QLabel { color: #ffffff; font-size: 12px; font-weight: 700; }"_qs);
+    title->setObjectName(u"CockpitPhoneQrTitle"_qs);
     title->setAlignment(Qt::AlignCenter);
     lay->addWidget(title);
 
     auto *qrLbl = new QLabel(pop);
     qrLbl->setAlignment(Qt::AlignCenter);
     qrLbl->setFixedSize(196, 196);
-    qrLbl->setStyleSheet(u"QLabel { background: #ffffff; border-radius: 8px; padding: 6px; }"_qs);
+    qrLbl->setStyleSheet(u"QLabel { background: #ffffff; border: 1px solid #d0d7de; border-radius: 8px; padding: 6px; }"_qs);
 #if defined(BS_HAS_PHONE_CAMERA)
     if (m_quickAddBar && m_quickAddBar->phoneCameraServer()) {
         const QImage qr = m_quickAddBar->phoneCameraServer()->qrImage(180);
@@ -1136,6 +1256,20 @@ void CockpitTopBar::showPhoneQrPopover()
 #endif
     lay->addWidget(qrLbl, 0, Qt::AlignHCenter);
 
+    auto *tipLbl = new QLabel(
+        tr("First time on your phone: tap <b>Advanced → Proceed / Visit site</b> so Safari or Chrome lets the camera open."),
+        pop);
+    tipLbl->setObjectName(u"CockpitPhoneQrTipLabel"_qs);
+    tipLbl->setWordWrap(true);
+    lay->addWidget(tipLbl);
+
+    auto *wifiNote = new QLabel(
+        tr("Both devices must be on the same Wi-Fi (on Windows, set your Wi-Fi network profile to Private)."),
+        pop);
+    wifiNote->setObjectName(u"CockpitPhoneQrWifiNote"_qs);
+    wifiNote->setWordWrap(true);
+    lay->addWidget(wifiNote);
+
     const QString urlStr = m_quickAddBar ? m_quickAddBar->phoneSessionUrl() : QString();
     auto *urlRow = new QHBoxLayout();
     urlRow->setSpacing(6);
@@ -1143,7 +1277,6 @@ void CockpitTopBar::showPhoneQrPopover()
     urlEdit->setObjectName(u"CockpitPhoneQrUrlEdit"_qs);
     urlEdit->setReadOnly(true);
     urlEdit->setCursorPosition(0);
-    urlEdit->setStyleSheet(u"QLineEdit { background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 4px 6px; font-size: 10px; }"_qs);
     auto *copyBtn = new QPushButton(tr("Copy"), pop);
     copyBtn->setObjectName(u"CockpitPhoneQrCopyBtn"_qs);
     copyBtn->setEnabled(!urlStr.isEmpty());
@@ -1158,6 +1291,26 @@ void CockpitTopBar::showPhoneQrPopover()
     urlRow->addWidget(urlEdit, 1);
     urlRow->addWidget(copyBtn, 0);
     lay->addLayout(urlRow);
+
+    auto *fwStatus = new QLabel(pop);
+    fwStatus->setObjectName(u"CockpitPhoneQrFirewallStatus"_qs);
+    fwStatus->setWordWrap(true);
+    fwStatus->setVisible(false);
+#if defined(Q_OS_WIN)
+    auto *fwBtn = new QPushButton(tr("Allow on Wi-Fi (Firewall)"), pop);
+    fwBtn->setObjectName(u"CockpitPhoneQrFirewallBtn"_qs);
+    fwBtn->setCursor(Qt::PointingHandCursor);
+    connect(fwBtn, &QPushButton::clicked, pop, [fwStatus]() {
+        const QString addArgs = CockpitTopBar::windowsFirewallRuleCommand(QCoreApplication::applicationFilePath());
+        const QString cmdArgs = u"/c netsh advfirewall firewall delete rule name=\"BrickStore Phone Camera (Private)\" >nul 2>&1 & netsh "_qs + addArgs;
+        const std::wstring wArgs = cmdArgs.toStdWString();
+        ::ShellExecuteW(nullptr, L"runas", L"cmd.exe", wArgs.c_str(), nullptr, SW_HIDE);
+        fwStatus->setText(tr("Firewall rule prompt opened — approve UAC to allow your phone on Wi-Fi."));
+        fwStatus->setVisible(true);
+    });
+    lay->addWidget(fwBtn);
+#endif
+    lay->addWidget(fwStatus);
 
     auto *btnRow = new QHBoxLayout();
     auto *discBtn = new QPushButton(tr("Disconnect"), pop);

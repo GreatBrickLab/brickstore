@@ -1,0 +1,846 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Great Brick Lab — BrickStore Sorting Cockpit Hub</title>
+  <style>
+    :root {
+      --navy: #033D4F;
+      --navy-dark: #022a37;
+      --navy-light: #0a5870;
+      --gold: #EEAC28;
+      --gold-dark: #c98c12;
+      --bg: #f4f7f9;
+      --card: #ffffff;
+      --text: #16222c;
+      --muted: #526370;
+      --border: #d5e0e6;
+      --chip: #e8f2f5;
+      --ok: #15803d;
+      --radius: 12px;
+      --shadow: 0 2px 10px rgba(3, 61, 79, 0.07);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      background: linear-gradient(135deg, var(--navy-dark) 0%, var(--navy) 65%, var(--navy-light) 100%);
+      color: #ffffff;
+      padding: 22px 20px 18px;
+      border-bottom: 3px solid var(--gold);
+    }
+    .wrap { max-width: 1160px; margin: 0 auto; padding: 0 18px; }
+    .hdr-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .badge {
+      background: var(--gold);
+      color: #111827;
+      font-weight: 800;
+      font-size: 12px;
+      letter-spacing: .04em;
+      padding: 5px 10px;
+      border-radius: 999px;
+      text-transform: uppercase;
+    }
+    h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: -.01em; }
+    .subtitle { margin: 2px 0 0; font-size: 13.5px; color: #cce3ea; }
+    nav.tabs {
+      display: flex;
+      gap: 8px;
+      margin-top: 16px;
+      flex-wrap: wrap;
+    }
+    nav.tabs button {
+      background: rgba(255,255,255,0.12);
+      color: #ffffff;
+      border: 1px solid rgba(255,255,255,0.25);
+      border-radius: 8px;
+      padding: 8px 16px;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all .15s ease;
+    }
+    nav.tabs button:hover { background: rgba(255,255,255,0.22); }
+    nav.tabs button.active {
+      background: var(--gold);
+      color: #111827;
+      border-color: var(--gold);
+    }
+    main { padding: 22px 0 48px; }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+    .grid-2 { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 18px; align-items: start; }
+    @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      box-shadow: var(--shadow);
+      margin-bottom: 18px;
+    }
+    .card h2 { margin: 0 0 6px; font-size: 17px; color: var(--navy); }
+    .card h3 { margin: 0 0 8px; font-size: 14.5px; color: var(--navy); }
+    .muted { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .field { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 160px; }
+    label { font-size: 12px; font-weight: 700; color: var(--navy); }
+    input[type="text"], select, textarea {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 13px;
+      font-family: inherit;
+      color: var(--text);
+      background: #ffffff;
+    }
+    input[type="text"]:focus, select:focus, textarea:focus {
+      outline: 2px solid var(--gold);
+      border-color: var(--navy);
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--navy);
+      border-radius: 8px;
+      padding: 8px 13px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      transition: all .15s ease;
+    }
+    .btn:hover { border-color: var(--navy); background: var(--chip); }
+    .btn-primary { background: var(--navy); color: #ffffff; border-color: var(--navy); }
+    .btn-primary:hover { background: var(--navy-light); color: #ffffff; }
+    .btn-gold { background: var(--gold); color: #111827; border-color: var(--gold-dark); }
+    .btn-gold:hover { background: #f4be4e; color: #111827; }
+    .panel-palette { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0 14px; }
+    .panel-chip {
+      background: var(--chip);
+      color: var(--navy);
+      border: 1px solid #b5d2dc;
+      border-radius: 999px;
+      padding: 5px 11px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: grab;
+      user-select: none;
+    }
+    .panel-chip.selected { background: var(--gold); color: #111827; border-color: var(--gold-dark); }
+    .zones {
+      display: grid;
+      grid-template-columns: 1fr 1.6fr 1fr;
+      grid-template-rows: auto 150px auto;
+      gap: 8px;
+      background: #edf3f6;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+    }
+    .zone {
+      background: #ffffff;
+      border: 1.5px dashed #9cb8c4;
+      border-radius: 8px;
+      padding: 8px;
+      min-height: 62px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color .15s, background .15s;
+    }
+    .zone.drag-over { border-color: var(--gold-dark); background: #fff9eb; }
+    .zone-title { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); display: flex; justify-content: space-between; }
+    .zone-top { grid-column: 1 / 4; }
+    .zone-left { grid-column: 1; grid-row: 2; }
+    .zone-center {
+      grid-column: 2; grid-row: 2;
+      background: linear-gradient(135deg, #033D4F 0%, #07546b 100%);
+      color: #ffffff;
+      border: none;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      font-weight: 700;
+      font-size: 13px;
+    }
+    .zone-right { grid-column: 3; grid-row: 2; }
+    .zone-bottom { grid-column: 1 / 4; grid-row: 3; }
+    .placed-list { display: flex; flex-wrap: wrap; gap: 5px; }
+    .placed {
+      background: var(--navy);
+      color: #ffffff;
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .placed button {
+      background: none; border: none; color: #facc15; font-weight: 800; cursor: pointer; padding: 0; font-size: 13px; line-height: 1;
+    }
+    pre.json-out {
+      background: #0d1117;
+      color: #e6edf3;
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 11.5px;
+      overflow-x: auto;
+      max-height: 290px;
+      margin: 10px 0 0;
+    }
+    .gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+    .layout-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .wireframe {
+      display: grid;
+      grid-template-columns: 28% 44% 28%;
+      grid-template-rows: 16px 44px 20px;
+      gap: 3px;
+      background: #e9f0f3;
+      padding: 4px;
+      border-radius: 6px;
+      font-size: 9px;
+      font-weight: 700;
+    }
+    .wf-cell {
+      border-radius: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding: 0 3px;
+    }
+    .wf-empty { background: rgba(255,255,255,0.45); color: #94a3b8; }
+    .wf-dock { background: var(--gold); color: #111827; }
+    .wf-center { background: var(--navy); color: #ffffff; }
+    .tags { display: flex; flex-wrap: wrap; gap: 5px; }
+    .tag {
+      background: var(--chip);
+      color: var(--navy);
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .toast {
+      position: fixed;
+      bottom: 18px;
+      right: 18px;
+      background: var(--navy-dark);
+      color: #ffffff;
+      border-left: 4px solid var(--gold);
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.22);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity .2s ease;
+      z-index: 999;
+    }
+    .toast.show { opacity: 1; }
+    .tip-box {
+      background: #fff9e8;
+      border: 1px solid #f0c965;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 13px;
+      color: #6b4400;
+      margin-top: 10px;
+    }
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 12.5px;
+      padding: 18px;
+      border-top: 1px solid var(--border);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <div class="hdr-row">
+        <div class="brand">
+          <span class="badge">Great Brick Lab</span>
+          <div>
+            <h1>BrickStore Sorting Cockpit Hub</h1>
+            <p class="subtitle">Portable <code>.bslayout.json</code> Studio, Starter Layouts, Ideas &amp; Downloads for v2.9</p>
+          </div>
+        </div>
+        <div class="row">
+          <a class="btn btn-gold" href="https://github.com/GreatBrickLab/brickstore/releases" target="_blank" rel="noopener">Download v2.9 ↗</a>
+          <a class="btn" href="https://github.com/GreatBrickLab/brickstore" target="_blank" rel="noopener">GitHub Repo ↗</a>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist" aria-label="Hub sections">
+        <button class="active" data-tab="studio" role="tab" aria-selected="true">Layout Studio &amp; Gallery</button>
+        <button data-tab="ideas" role="tab" aria-selected="false">Ideas &amp; Voting</button>
+        <button data-tab="downloads" role="tab" aria-selected="false">Feedback &amp; Downloads</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <!-- TAB 1: LAYOUT STUDIO & GALLERY -->
+    <section id="tab-studio" class="tab-panel active">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Visual Layout Studio</h2>
+          <p class="muted">Drag any panel chip below into a zone — or click a chip, then click a zone to place it. Paste the generated code into BrickStore via <strong>Layouts ▾ → Paste Layout Code…</strong>.</p>
+
+          <div class="row" style="margin-bottom:10px;">
+            <div class="field">
+              <label for="in-name">Layout Name</label>
+              <input id="in-name" type="text" value="My Custom Cockpit" />
+            </div>
+            <div class="field">
+              <label for="in-author">Author</label>
+              <input id="in-author" type="text" value="Great Brick Lab" />
+            </div>
+          </div>
+          <div class="row" style="margin-bottom:10px;">
+            <div class="field">
+              <label for="in-desc">Short Description</label>
+              <input id="in-desc" type="text" value="Catalog left, Bottom Shelf center-bottom, Shutter + Comes In right." />
+            </div>
+            <div class="field" style="max-width:190px;">
+              <label for="in-shelf-tab">Bottom Shelf Tab</label>
+              <select id="in-shelf-tab">
+                <option value="set_fig">Set / Fig Explorer</option>
+                <option value="fig_rebuilder">Fig Rebuilder</option>
+                <option value="variants">Variants</option>
+                <option value="recent_scans">Recent Scans</option>
+                <option value="drawers">Drawers</option>
+                <option value="colors">Colors</option>
+              </select>
+            </div>
+          </div>
+          <div class="row" style="margin-bottom:8px;">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input id="in-drawer-mode" type="checkbox" checked /> Enable Drawer Mode
+            </label>
+            <button class="btn" id="btn-clear-zones" type="button" style="margin-left:auto;">Reset Zones</button>
+          </div>
+
+          <div class="panel-palette" id="panel-palette" aria-label="Available panels"></div>
+
+          <div class="zones" id="zones">
+            <div class="zone zone-top" data-zone="top">
+              <div class="zone-title"><span>Top Dock</span><span>drop or click</span></div>
+              <div class="placed-list"></div>
+            </div>
+            <div class="zone zone-left" data-zone="left">
+              <div class="zone-title"><span>Left Dock</span><span>drop or click</span></div>
+              <div class="placed-list"></div>
+            </div>
+            <div class="zone zone-center">
+              <div>PARTS TABLE<br><span style="font-size:11px;font-weight:500;opacity:.85;">Always center</span></div>
+            </div>
+            <div class="zone zone-right" data-zone="right">
+              <div class="zone-title"><span>Right Dock</span><span>drop or click</span></div>
+              <div class="placed-list"></div>
+            </div>
+            <div class="zone zone-bottom" data-zone="bottom">
+              <div class="zone-title"><span>Bottom Dock (Shelf)</span><span>drop or click</span></div>
+              <div class="placed-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Portable <code>.bslayout.json</code> Output</h2>
+          <p class="muted">Resolution-independent <code>schemaVersion: 1</code> JSON — works on Windows x64, Windows ARM64, macOS, and Linux.</p>
+          <div class="row">
+            <button class="btn btn-gold" id="btn-copy-json" type="button">Copy Layout Code</button>
+            <button class="btn btn-primary" id="btn-download-json" type="button">Download .bslayout.json</button>
+            <a class="btn" id="btn-submit-gh" href="#" target="_blank" rel="noopener">Submit to GitHub ↗</a>
+          </div>
+          <pre class="json-out" id="json-preview"></pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="hdr-row" style="margin-bottom:12px;">
+          <div>
+            <h2 style="margin:0;">Starter Layout Gallery</h2>
+            <p class="muted" style="margin:2px 0 0;">Click <strong>Copy Code</strong> to paste straight into BrickStore, or <strong>Load in Studio</strong> to customize.</p>
+          </div>
+          <div class="row">
+            <input id="gallery-search" type="text" placeholder="Search layouts or tags..." style="min-width:220px;" />
+            <select id="gallery-tag">
+              <option value="">All Tags</option>
+            </select>
+          </div>
+        </div>
+        <div class="gallery-grid" id="gallery-grid"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: IDEAS & VOTING -->
+    <section id="tab-ideas" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <h2>GitHub Discussions — Ideas &amp; Voting</h2>
+          <p class="muted">Have an idea that would speed up part-outs, drawer sorting, or camera scanning? Post it or upvote other sorters' ideas on GitHub Discussions.</p>
+          <div class="row">
+            <a class="btn btn-primary" href="https://github.com/GreatBrickLab/brickstore/discussions" target="_blank" rel="noopener">Open GitHub Discussions ↗</a>
+            <a class="btn" href="https://github.com/GreatBrickLab/brickstore/issues/new?template=feature_idea.yml" target="_blank" rel="noopener">Submit Idea Form ↗</a>
+          </div>
+        </div>
+        <div class="card">
+          <h2>No GitHub Account? Email Chris Directly</h2>
+          <p class="muted">Friends without a GitHub login can send ideas, screenshots, or <code>.bslayout.json</code> files straight to the Sorting Cockpit inbox:</p>
+          <div class="row">
+            <a class="btn btn-gold" href="mailto:chrisjames+brickstore@mail.grokbot.com?subject=BrickStore%20Sorting%20Cockpit%20Idea%20(v2.9)">Email Idea ↗</a>
+            <button class="btn" id="btn-copy-email-1" type="button">Copy Email Address</button>
+          </div>
+          <p class="muted" style="margin-top:10px;"><code>chrisjames+brickstore@mail.grokbot.com</code></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: FEEDBACK & DOWNLOADS -->
+    <section id="tab-downloads" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Download BrickStore Sorting Cockpit v2.9</h2>
+          <p class="muted">Pick the build that matches your Windows PC:</p>
+          <ul style="padding-left:18px;font-size:13.5px;">
+            <li><strong>Windows x64 (Intel / AMD):</strong> Most desktops and laptops.</li>
+            <li><strong>Windows ARM64 (Snapdragon):</strong> Surface Pro X / Surface Pro 11 / ARM laptops.</li>
+          </ul>
+          <div class="row" style="margin-top:10px;">
+            <a class="btn btn-primary" href="https://github.com/GreatBrickLab/brickstore/releases" target="_blank" rel="noopener">View Latest Releases ↗</a>
+          </div>
+          <div class="tip-box">
+            <strong>Windows SmartScreen tip:</strong> Because this is a community build, Windows may show <em>"Windows protected your PC"</em> on first launch. Click <strong>More info → Run anyway</strong>.
+          </div>
+          <div class="tip-box">
+            <strong>Phone Camera Wi-Fi tip:</strong> Keep your PC and phone on the same Wi-Fi (set Windows Wi-Fi profile to <strong>Private</strong>). Inside BrickStore, click <strong>Phone QR → Allow on Wi-Fi (Firewall)</strong> once, then scan the QR code and tap <strong>Advanced → Proceed / Visit site</strong> on your phone.
+          </div>
+        </div>
+        <div class="card">
+          <h2>Report a Bug or Share Feedback</h2>
+          <p class="muted">Found a glitch or want to share how v2.9 worked on your sorting table?</p>
+          <div class="row">
+            <a class="btn btn-primary" href="https://github.com/GreatBrickLab/brickstore/issues/new?template=bug_report.yml&title=%5Bv2.9+Bug%5D+&version=Sorting+Cockpit+v2.9" target="_blank" rel="noopener">Report Bug on GitHub ↗</a>
+            <a class="btn btn-gold" href="mailto:chrisjames+brickstore@mail.grokbot.com?subject=BrickStore%20Sorting%20Cockpit%20Feedback%20(v2.9)">Email Feedback ↗</a>
+            <button class="btn" id="btn-copy-email-2" type="button">Copy Email</button>
+          </div>
+          <p class="muted" style="margin-top:12px;">Tip: If reporting a layout quirk, click <strong>Layouts ▾ → Copy Layout Code</strong> in BrickStore and paste it into your report.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    Great Brick Lab — BrickStore Sorting Cockpit v2.9 Hub · Built for fast, accurate sorting
+  </footer>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const EMAIL = "chrisjames+brickstore@mail.grokbot.com";
+    const PANELS = [
+      { key: "catalog", label: "Catalog" },
+      { key: "bottom_shelf", label: "Bottom Shelf" },
+      { key: "shutter", label: "Shutter" },
+      { key: "scanner", label: "Scanner" },
+      { key: "colors", label: "Smart Colors" },
+      { key: "drawers", label: "Drawers" },
+      { key: "viewer_3d", label: "Inspector" },
+      { key: "comes_in", label: "Comes In" },
+      { key: "variants", label: "Variants" },
+      { key: "analytics", label: "Analytics" }
+    ];
+    const PANEL_LABEL = Object.fromEntries(PANELS.map(p => [p.key, p.label]));
+
+    const FALLBACK_LAYOUTS = [
+      {
+        file: "bottom-shelf-studio.bslayout.json",
+        name: "Bottom Shelf Studio",
+        author: "Great Brick Lab",
+        description: "Catalog left, compact parts list top, Bottom Shelf center-bottom, Shutter + Comes In right.",
+        tags: ["bottom-shelf", "webcam", "part-out", "minifigs"],
+        drawerMode: true,
+        bottomShelfTab: "set_fig",
+        docks: { left: ["catalog"], right: ["shutter", "comes_in"], top: [], bottom: ["bottom_shelf"], floating: [] }
+      },
+      {
+        file: "desk-webcam-catalog.bslayout.json",
+        name: "Desk Webcam & Catalog",
+        author: "Great Brick Lab",
+        description: "Catalog on the left, live Scanner + Comes In on the right, and horizontal Smart Colors along the bottom.",
+        tags: ["webcam", "catalog", "colors"],
+        drawerMode: true,
+        bottomShelfTab: "set_fig",
+        docks: { left: ["catalog"], right: ["scanner", "comes_in"], top: [], bottom: ["colors"], floating: [] }
+      },
+      {
+        file: "eyes-off-phone-sorting.bslayout.json",
+        name: "Eyes-Off Phone Sorting (Minimal)",
+        author: "Great Brick Lab",
+        description: "Drawers left, big parts table center, Inspector + Variants right for fast hands-free phone scanning.",
+        tags: ["phone-camera", "minimal", "drawers", "fast-sort"],
+        drawerMode: true,
+        bottomShelfTab: "recent_scans",
+        docks: { left: ["drawers"], right: ["viewer_3d", "variants"], top: [], bottom: [], floating: [] }
+      },
+      {
+        file: "part-out-color-cleanup.bslayout.json",
+        name: "Part-Out & Color Cleanup",
+        author: "Great Brick Lab",
+        description: "Drawers left, Comes In right, and Smart Colors + Variants side-by-side along the bottom for rapid color verification.",
+        tags: ["part-out", "colors", "variants", "cleanup"],
+        drawerMode: true,
+        bottomShelfTab: "colors",
+        docks: { left: ["drawers"], right: ["comes_in"], top: [], bottom: ["colors", "variants"], floating: [] }
+      },
+      {
+        file: "flat-catalog-no-drawers.bslayout.json",
+        name: "Flat Catalog (No Drawers)",
+        author: "Great Brick Lab",
+        description: "Clean bulk cataloging without drawer filtering — Catalog left, parts list center, Smart Colors right.",
+        tags: ["catalog", "no-drawers", "bulk"],
+        drawerMode: false,
+        bottomShelfTab: "set_fig",
+        docks: { left: ["catalog"], right: ["colors"], top: [], bottom: [], floating: [] }
+      },
+      {
+        file: "wide-visual-catalog.bslayout.json",
+        name: "Wide Visual Catalog (Bottom Shelf)",
+        author: "Great Brick Lab",
+        description: "Full-width parts list on top with a wide visual Catalog strip along the bottom for browsing parts & sets.",
+        tags: ["catalog", "wide", "browsing"],
+        drawerMode: true,
+        bottomShelfTab: "set_fig",
+        docks: { left: [], right: [], top: [], bottom: ["catalog"], floating: [] }
+      }
+    ];
+
+    let state = {
+      docks: { left: ["catalog"], right: ["shutter", "comes_in"], top: [], bottom: ["bottom_shelf"], floating: [] },
+      selectedPanel: null,
+      gallery: [...FALLBACK_LAYOUTS]
+    };
+
+    function showToast(msg) {
+      const t = document.getElementById("toast");
+      t.textContent = msg;
+      t.classList.add("show");
+      clearTimeout(t._timer);
+      t._timer = setTimeout(() => t.classList.remove("show"), 2200);
+    }
+
+    async function copyText(txt, okMsg) {
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast(okMsg);
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = txt;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+        showToast(okMsg);
+      }
+    }
+
+    function buildLayoutObject() {
+      return {
+        schemaVersion: 1,
+        name: document.getElementById("in-name").value.trim() || "Custom Layout",
+        author: document.getElementById("in-author").value.trim() || "BrickStore User",
+        description: document.getElementById("in-desc").value.trim(),
+        tags: ["custom"],
+        drawerMode: document.getElementById("in-drawer-mode").checked,
+        bottomShelfTab: document.getElementById("in-shelf-tab").value,
+        docks: {
+          left: [...state.docks.left],
+          right: [...state.docks.right],
+          top: [...state.docks.top],
+          bottom: [...state.docks.bottom],
+          floating: [...state.docks.floating]
+        }
+      };
+    }
+
+    function removePanelEverywhere(key) {
+      for (const z of ["left", "right", "top", "bottom", "floating"]) {
+        state.docks[z] = state.docks[z].filter(k => k !== key);
+      }
+    }
+
+    function assignPanel(key, zone) {
+      removePanelEverywhere(key);
+      state.docks[zone].push(key);
+      state.selectedPanel = null;
+      renderStudio();
+    }
+
+    function renderStudio() {
+      const pal = document.getElementById("panel-palette");
+      pal.innerHTML = "";
+      for (const p of PANELS) {
+        const el = document.createElement("div");
+        el.className = "panel-chip" + (state.selectedPanel === p.key ? " selected" : "");
+        el.textContent = p.label;
+        el.draggable = true;
+        el.addEventListener("dragstart", e => e.dataTransfer.setData("text/plain", p.key));
+        el.addEventListener("click", () => {
+          state.selectedPanel = state.selectedPanel === p.key ? null : p.key;
+          renderStudio();
+        });
+        pal.appendChild(el);
+      }
+
+      document.querySelectorAll(".zone[data-zone]").forEach(zEl => {
+        const z = zEl.dataset.zone;
+        const list = zEl.querySelector(".placed-list");
+        list.innerHTML = "";
+        for (const key of state.docks[z]) {
+          const pill = document.createElement("span");
+          pill.className = "placed";
+          pill.textContent = PANEL_LABEL[key] || key;
+          const x = document.createElement("button");
+          x.type = "button";
+          x.textContent = "×";
+          x.title = "Remove panel";
+          x.addEventListener("click", e => {
+            e.stopPropagation();
+            state.docks[z] = state.docks[z].filter(k => k !== key);
+            renderStudio();
+          });
+          pill.appendChild(x);
+          list.appendChild(pill);
+        }
+      });
+
+      const obj = buildLayoutObject();
+      const pretty = JSON.stringify(obj, null, 2);
+      document.getElementById("json-preview").textContent = pretty;
+
+      const ghUrl = new URL("https://github.com/GreatBrickLab/brickstore/issues/new");
+      ghUrl.searchParams.set("template", "feature_idea.yml");
+      ghUrl.searchParams.set("title", "[Layout] " + obj.name);
+      ghUrl.searchParams.set("layout-json", pretty);
+      document.getElementById("btn-submit-gh").href = ghUrl.toString();
+    }
+
+    function downloadJson(obj, filename) {
+      const blob = new Blob([JSON.stringify(obj, null, 2) + "\n"], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = filename || (obj.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".bslayout.json");
+      a.click();
+      URL.revokeObjectURL(a.href);
+    }
+
+    function renderGallery() {
+      const q = document.getElementById("gallery-search").value.trim().toLowerCase();
+      const tag = document.getElementById("gallery-tag").value;
+      const grid = document.getElementById("gallery-grid");
+      grid.innerHTML = "";
+
+      const filtered = state.gallery.filter(l => {
+        const hay = (l.name + " " + l.description + " " + (l.tags || []).join(" ")).toLowerCase();
+        if (q && !hay.includes(q)) return false;
+        if (tag && !(l.tags || []).includes(tag)) return false;
+        return true;
+      });
+
+      for (const l of filtered) {
+        const card = document.createElement("div");
+        card.className = "layout-card";
+
+        const wf = document.createElement("div");
+        wf.className = "wireframe";
+        const cell = (cls, style, text) => {
+          const d = document.createElement("div");
+          d.className = "wf-cell " + cls;
+          if (style) d.style.cssText = style;
+          d.textContent = text;
+          return d;
+        };
+        const fmt = arr => (arr || []).map(k => PANEL_LABEL[k] || k).join(" + ");
+        wf.appendChild(cell(l.docks.top?.length ? "wf-dock" : "wf-empty", "grid-column:1/4;", fmt(l.docks.top) || "Top"));
+        wf.appendChild(cell(l.docks.left?.length ? "wf-dock" : "wf-empty", "", fmt(l.docks.left) || ""));
+        wf.appendChild(cell("wf-center", "", "Parts Table"));
+        wf.appendChild(cell(l.docks.right?.length ? "wf-dock" : "wf-empty", "", fmt(l.docks.right) || ""));
+        wf.appendChild(cell(l.docks.bottom?.length ? "wf-dock" : "wf-empty", "grid-column:1/4;", fmt(l.docks.bottom) || ""));
+        card.appendChild(wf);
+
+        const title = document.createElement("h3");
+        title.textContent = l.name;
+        card.appendChild(title);
+
+        const desc = document.createElement("p");
+        desc.className = "muted";
+        desc.style.margin = "0";
+        desc.textContent = l.description;
+        card.appendChild(desc);
+
+        const tags = document.createElement("div");
+        tags.className = "tags";
+        for (const t of (l.tags || [])) {
+          const sp = document.createElement("span");
+          sp.className = "tag";
+          sp.textContent = "#" + t;
+          tags.appendChild(sp);
+        }
+        card.appendChild(tags);
+
+        const actions = document.createElement("div");
+        actions.className = "row";
+        actions.style.marginTop = "auto";
+        const fullObj = {
+          schemaVersion: 1,
+          name: l.name,
+          author: l.author || "Great Brick Lab",
+          description: l.description || "",
+          tags: l.tags || [],
+          drawerMode: l.drawerMode !== false,
+          bottomShelfTab: l.bottomShelfTab || "set_fig",
+          docks: l.docks
+        };
+
+        const bCopy = document.createElement("button");
+        bCopy.className = "btn btn-gold";
+        bCopy.type = "button";
+        bCopy.textContent = "Copy Code";
+        bCopy.addEventListener("click", () => copyText(JSON.stringify(fullObj, null, 2), "Copied " + l.name + " code!"));
+
+        const bLoad = document.createElement("button");
+        bLoad.className = "btn";
+        bLoad.type = "button";
+        bLoad.textContent = "Load in Studio";
+        bLoad.addEventListener("click", () => {
+          document.getElementById("in-name").value = l.name;
+          document.getElementById("in-author").value = l.author || "Great Brick Lab";
+          document.getElementById("in-desc").value = l.description || "";
+          document.getElementById("in-drawer-mode").checked = l.drawerMode !== false;
+          document.getElementById("in-shelf-tab").value = l.bottomShelfTab || "set_fig";
+          state.docks = {
+            left: [...(l.docks.left || [])],
+            right: [...(l.docks.right || [])],
+            top: [...(l.docks.top || [])],
+            bottom: [...(l.docks.bottom || [])],
+            floating: [...(l.docks.floating || [])]
+          };
+          renderStudio();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          showToast("Loaded " + l.name + " into Studio");
+        });
+
+        const bDl = document.createElement("button");
+        bDl.className = "btn";
+        bDl.type = "button";
+        bDl.textContent = "Download";
+        bDl.addEventListener("click", () => downloadJson(fullObj, l.file));
+
+        actions.append(bCopy, bLoad, bDl);
+        card.appendChild(actions);
+        grid.appendChild(card);
+      }
+    }
+
+    function populateTagFilter() {
+      const sel = document.getElementById("gallery-tag");
+      const allTags = [...new Set(state.gallery.flatMap(l => l.tags || []))].sort();
+      sel.innerHTML = '<option value="">All Tags</option>';
+      for (const t of allTags) {
+        const opt = document.createElement("option");
+        opt.value = t;
+        opt.textContent = "#" + t;
+        sel.appendChild(opt);
+      }
+    }
+
+    document.querySelectorAll("nav.tabs button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("nav.tabs button").forEach(b => {
+          b.classList.remove("active");
+          b.setAttribute("aria-selected", "false");
+        });
+        document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+        btn.classList.add("active");
+        btn.setAttribute("aria-selected", "true");
+        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+      });
+    });
+
+    document.querySelectorAll(".zone[data-zone]").forEach(zEl => {
+      const z = zEl.dataset.zone;
+      zEl.addEventListener("dragover", e => { e.preventDefault(); zEl.classList.add("drag-over"); });
+      zEl.addEventListener("dragleave", () => zEl.classList.remove("drag-over"));
+      zEl.addEventListener("drop", e => {
+        e.preventDefault();
+        zEl.classList.remove("drag-over");
+        const key = e.dataTransfer.getData("text/plain");
+        if (key && PANEL_LABEL[key]) assignPanel(key, z);
+      });
+      zEl.addEventListener("click", () => {
+        if (state.selectedPanel) assignPanel(state.selectedPanel, z);
+      });
+    });
+
+    ["in-name", "in-author", "in-desc", "in-drawer-mode", "in-shelf-tab"].forEach(id => {
+      document.getElementById(id).addEventListener("input", renderStudio);
+      document.getElementById(id).addEventListener("change", renderStudio);
+    });
+    document.getElementById("btn-clear-zones").addEventListener("click", () => {
+      state.docks = { left: [], right: [], top: [], bottom: [], floating: [] };
+      renderStudio();
+    });
+    document.getElementById("btn-copy-json").addEventListener("click", () => {
+      copyText(JSON.stringify(buildLayoutObject(), null, 2), "Copied portable .bslayout.json to clipboard!");
+    });
+    document.getElementById("btn-download-json").addEventListener("click", () => {
+      downloadJson(buildLayoutObject());
+    });
+    document.getElementById("btn-copy-email-1").addEventListener("click", () => copyText(EMAIL, "Copied " + EMAIL));
+    document.getElementById("btn-copy-email-2").addEventListener("click", () => copyText(EMAIL, "Copied " + EMAIL));
+    document.getElementById("gallery-search").addEventListener("input", renderGallery);
+    document.getElementById("gallery-tag").addEventListener("change", renderGallery);
+
+    fetch("../layouts/index.json")
+      .then(r => r.ok ? r.json() : null)
+      .then(data => {
+        if (data && Array.isArray(data.layouts) && data.layouts.length) {
+          state.gallery = data.layouts;
+          populateTagFilter();
+          renderGallery();
+        }
+      })
+      .catch(() => {});
+
+    populateTagFilter();
+    renderStudio();
+    renderGallery();
+  </script>
+</body>
+</html>

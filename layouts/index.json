@@ -1,0 +1,161 @@
+{
+  "schemaVersion": 1,
+  "updated": "2026-12-21",
+  "layouts": [
+    {
+      "file": "bottom-shelf-studio.bslayout.json",
+      "name": "Bottom Shelf Studio",
+      "author": "Great Brick Lab",
+      "description": "Catalog left, compact parts list top, Bottom Shelf center-bottom, Shutter + Comes In right.",
+      "tags": [
+        "bottom-shelf",
+        "webcam",
+        "part-out",
+        "minifigs"
+      ],
+      "drawerMode": true,
+      "bottomShelfTab": "set_fig",
+      "docks": {
+        "left": [
+          "catalog"
+        ],
+        "right": [
+          "shutter",
+          "comes_in"
+        ],
+        "top": [],
+        "bottom": [
+          "bottom_shelf"
+        ],
+        "floating": []
+      }
+    },
+    {
+      "file": "desk-webcam-catalog.bslayout.json",
+      "name": "Desk Webcam & Catalog",
+      "author": "Great Brick Lab",
+      "description": "Catalog on the left, live Scanner + Comes In on the right, and horizontal Smart Colors along the bottom.",
+      "tags": [
+        "webcam",
+        "catalog",
+        "colors"
+      ],
+      "drawerMode": true,
+      "bottomShelfTab": "set_fig",
+      "docks": {
+        "left": [
+          "catalog"
+        ],
+        "right": [
+          "scanner",
+          "comes_in"
+        ],
+        "top": [],
+        "bottom": [
+          "colors"
+        ],
+        "floating": []
+      }
+    },
+    {
+      "file": "eyes-off-phone-sorting.bslayout.json",
+      "name": "Eyes-Off Phone Sorting (Minimal)",
+      "author": "Great Brick Lab",
+      "description": "Drawers left, big parts table center, Inspector + Variants right for fast hands-free phone scanning.",
+      "tags": [
+        "phone-camera",
+        "minimal",
+        "drawers",
+        "fast-sort"
+      ],
+      "drawerMode": true,
+      "bottomShelfTab": "recent_scans",
+      "docks": {
+        "left": [
+          "drawers"
+        ],
+        "right": [
+          "viewer_3d",
+          "variants"
+        ],
+        "top": [],
+        "bottom": [],
+        "floating": []
+      }
+    },
+    {
+      "file": "part-out-color-cleanup.bslayout.json",
+      "name": "Part-Out & Color Cleanup",
+      "author": "Great Brick Lab",
+      "description": "Drawers left, Comes In right, and Smart Colors + Variants side-by-side along the bottom for rapid color verification.",
+      "tags": [
+        "part-out",
+        "colors",
+        "variants",
+        "cleanup"
+      ],
+      "drawerMode": true,
+      "bottomShelfTab": "colors",
+      "docks": {
+        "left": [
+          "drawers"
+        ],
+        "right": [
+          "comes_in"
+        ],
+        "top": [],
+        "bottom": [
+          "colors",
+          "variants"
+        ],
+        "floating": []
+      }
+    },
+    {
+      "file": "flat-catalog-no-drawers.bslayout.json",
+      "name": "Flat Catalog (No Drawers)",
+      "author": "Great Brick Lab",
+      "description": "Clean bulk cataloging without drawer filtering — Catalog left, parts list center, Smart Colors right.",
+      "tags": [
+        "catalog",
+        "no-drawers",
+        "bulk"
+      ],
+      "drawerMode": false,
+      "bottomShelfTab": "set_fig",
+      "docks": {
+        "left": [
+          "catalog"
+        ],
+        "right": [
+          "colors"
+        ],
+        "top": [],
+        "bottom": [],
+        "floating": []
+      }
+    },
+    {
+      "file": "wide-visual-catalog.bslayout.json",
+      "name": "Wide Visual Catalog (Bottom Shelf)",
+      "author": "Great Brick Lab",
+      "description": "Full-width parts list on top with a wide visual Catalog strip along the bottom for browsing parts & sets.",
+      "tags": [
+        "catalog",
+        "wide",
+        "browsing"
+      ],
+      "drawerMode": true,
+      "bottomShelfTab": "set_fig",
+      "docks": {
+        "left": [],
+        "right": [],
+        "top": [],
+        "bottom": [
+          "catalog"
+        ],
+        "floating": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+name: Feature Idea or Community Layout
+description: Suggest an improvement or share a .bslayout.json layout for the Gallery
+title: "[Idea] "
+labels: ["enhancement", "sorting-cockpit"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What are you sharing?
+      options:
+        - Feature Idea / Workflow Improvement
+        - Community Layout (.bslayout.json)
+        - Camera / Part Recognition Improvement
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Tell us about your idea or workflow
+      description: What are you sorting and how would this save you time?
+    validations:
+      required: true
+  - type: textarea
+    id: layout-json
+    attributes:
+      label: Optional — Portable Layout Code (.bslayout.json)
+      description: Paste your layout JSON from BrickStore (Layouts -> Copy Layout Code) or the Layout Studio.
+      render: json

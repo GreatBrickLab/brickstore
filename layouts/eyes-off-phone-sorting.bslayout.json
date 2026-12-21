@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "name": "Eyes-Off Phone Sorting (Minimal)",
+  "author": "Great Brick Lab",
+  "description": "Drawers left, big parts table center, Inspector + Variants right for fast hands-free phone scanning.",
+  "tags": [
+    "phone-camera",
+    "minimal",
+    "drawers",
+    "fast-sort"
+  ],
+  "drawerMode": true,
+  "bottomShelfTab": "recent_scans",
+  "docks": {
+    "left": [
+      "drawers"
+    ],
+    "right": [
+      "viewer_3d",
+      "variants"
+    ],
+    "top": [],
+    "bottom": [],
+    "floating": []
+  }
+}

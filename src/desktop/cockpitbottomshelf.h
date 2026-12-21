@@ -75,6 +75,9 @@ signals:
     void deleteLotRequested(BrickLink::Lot *lot);
     void undoRequested();
 
+protected:
+    void changeEvent(QEvent *e) override;
+
 private:
     void rebuildFigRebuilder();
     void rebuildVariants();
@@ -90,6 +93,7 @@ private:
     const BrickLink::Item *m_contextItem = nullptr;
     const BrickLink::Color *m_contextColor = nullptr;
     Mode m_mode = ModeSetFig;
+    bool m_applyingTheme = false;
 
     QButtonGroup *m_tabGroup = nullptr;
     QToolButton *m_tabSetFig = nullptr;
