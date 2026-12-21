@@ -551,8 +551,8 @@ void CockpitBottomShelfWidget::rebuildRecentScans()
             b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
             b->setCursor(Qt::PointingHandCursor);
             b->setStyleSheet(
-                u"QToolButton { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 4px; padding: 1px 5px; font-size: 9px; }"
-                "QToolButton:hover { border-color: #EEAC28; color: #ffffff; }"_qs);
+                u"QToolButton { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 4px; padding: 1px 5px; font-size: 9px; } "
+                u"QToolButton:hover { border-color: #EEAC28; color: #ffffff; }"_qs);
             return b;
         };
         auto *selBtn = makeMini(tr("Row"), tr("Select this scanned row"));
