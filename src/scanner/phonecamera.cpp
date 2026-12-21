@@ -1168,8 +1168,8 @@ QString PhoneCameraServerPrivate::requestTokenFrom(const QHttpServerRequest &req
     const QByteArray hdr = request.headers().value(QByteArrayLiteral("X-BrickStore-Token")).toByteArray().trimmed();
     if (!hdr.isEmpty())
         return QString::fromUtf8(hdr);
-    const QUrlQuery q(request.query());
-    return q.queryItemValue(u"token"_s);
+    const QUrlQuery query(request.query());
+    return query.queryItemValue(u"token"_s);
 }
 
 QHttpServerResponse PhoneCameraServerPrivate::handleApiV1Status(const QHttpServerRequest &request)
