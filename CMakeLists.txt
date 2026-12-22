@@ -775,6 +775,9 @@ elseif (WIN32)
     if (INNO_ARCH STREQUAL "AMD64")
         set(INNO_ARCH "x64")
     endif()
+    # The installers of all architectures end up in the same release directory, so the
+    # architecture has to be part of the file name.
+    string(TOLOWER "${INNO_ARCH}" INNO_FILE_ARCH)
 
     if (QT_HOST_PATH)
         set(WINDEPLOYQT_PATH "${QT_HOST_PATH}/${QT6_HOST_INFO_BINDIR}")
@@ -808,7 +811,8 @@ elseif (WIN32)
     add_custom_target(installer
         COMMAND "iscc.exe" "/DSOURCE_DIR=${CMAKE_CURRENT_BINARY_DIR}/bin" "/DARCH=${INNO_ARCH}"
                 "/O${CMAKE_CURRENT_BINARY_DIR}"
-                "/F${PROJECT_NAME}-${VERSION}" "${CMAKE_SOURCE_DIR}/windows/brickstore.iss"
+                "/F${PROJECT_NAME}-${VERSION}-${INNO_FILE_ARCH}"
+                "${CMAKE_SOURCE_DIR}/windows/brickstore.iss"
         COMMENT "Creating INNO Setup installer. Please wait..."
         DEPENDS deploy "${WIZARD_IMAGE}"
     )

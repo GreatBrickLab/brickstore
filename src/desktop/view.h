@@ -184,6 +184,9 @@ public:
     void setColorLock(bool locked, const BrickLink::Color *color = nullptr);
     bool isColorLockEnabled() const { return m_colorLockEnabled && m_lockedColor; }
     const BrickLink::Color *lockedColor() const { return m_lockedColor; }
+    // Recolors a lot that is about to be added, but isn't part of the document yet. This makes the
+    // locked color part of the add itself, instead of needing a second undo command.
+    void applyColorLockBeforeAdd(BrickLink::Lot *lot) const;
     void noteRecentColor(const BrickLink::Color *color);
     static QVector<uint> recentColorIds();
     void requestColorSearch();
@@ -367,13 +370,10 @@ private:
     bool                 m_remarkLockEnabled = false;
     bool                 m_autoApplyColorEnabled = false;
     bool                 m_colorLockEnabled = false;
-    bool                 m_applyingColorLock = false;
-    bool                 m_addingMinifigParts = false;
     QHash<BrickLink::Lot *, BrickLink::Lot *> m_minifigInsertAfter;
     QHash<BrickLink::Lot *, QVector<BrickLink::Lot *>> m_partOutAddedLots;
     const BrickLink::Color *m_lockedColor = nullptr;
     BrickLink::Lot *     m_lastPhoneScanLot = nullptr;
-    void applyColorLockToLot(BrickLink::Lot *lot);
     bool                 m_applyingAutoPrice = false;
     QSet<const BrickLink::Lot *> m_manualPriceLots;
     QHash<const BrickLink::Lot *, double> m_lastAutoPrices;

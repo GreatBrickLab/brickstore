@@ -13,6 +13,7 @@
 
 #include "bricklink/item.h"
 #include "bricklink/color.h"
+#include "desktop/databaseresetguard.h"
 
 QT_FORWARD_DECLARE_CLASS(QBoxLayout)
 QT_FORWARD_DECLARE_CLASS(QCheckBox)
@@ -370,6 +371,12 @@ private:
     void openMoreColorsMenu();
     QString typePluralLabel() const;
 
+    // Database updates: no Item or Color pointer may survive those
+    bool isDatabaseResetting() const;
+    void dropDatabasePointers();
+    void restoreDatabasePointers();
+    void updateColorSwatches();
+
     QLineEdit *m_searchEdit = nullptr;
     QTimer *m_searchTimer = nullptr;
     QButtonGroup *m_typeGroup = nullptr;
@@ -458,4 +465,14 @@ private:
     bool m_selectMode = false;
     QVector<ScannedEntry> m_recentScans;
     bool m_applyingTheme = false;
+
+    struct SavedState {
+        SavedColor selectedColor;
+        SavedItem jumpSourceItem;
+        SavedItem contextInventoryItem;
+        SavedItem exploredItem;
+        QVector<std::pair<SavedItem, SavedColor>> recentScans;
+    };
+    SavedState m_savedState;
+    DatabaseResetGuard *m_resetGuard = nullptr;
 };

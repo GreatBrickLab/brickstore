@@ -10,6 +10,7 @@
 #include <QVector>
 
 #include "bricklink/global.h"
+#include "desktop/databaseresetguard.h"
 
 QT_FORWARD_DECLARE_CLASS(QCheckBox)
 QT_FORWARD_DECLARE_CLASS(QComboBox)
@@ -175,6 +176,11 @@ private:
 #endif
     const BrickLink::Item *resolveCurrentInput();
 
+    // Database updates: no Item or Color pointer may survive those
+    bool isDatabaseResetting() const;
+    void dropDatabasePointers();
+    void restoreDatabasePointers();
+
     QPointer<View> m_view;
     const BrickLink::Item *m_currentItem = nullptr;
     uint m_lastColorId = 11; // Black default
@@ -218,6 +224,8 @@ private:
     BrickLink::Lot *m_lastAutoAddedLot = nullptr;
     QHash<uint, QImage> m_phoneScanImages;
     QVector<QMetaObject::Connection> m_modelConns;
+    SavedItem m_savedCurrentItem;
+    DatabaseResetGuard *m_resetGuard = nullptr;
 
 #if defined(BS_HAS_PHONE_CAMERA)
     Scanner::PhoneCameraServer *m_phoneCamera = nullptr;

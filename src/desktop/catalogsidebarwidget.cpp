@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include <QAction>
 #include <QApplication>
@@ -76,6 +77,12 @@ QIcon makeColorSwatchIcon(const QColor &c, int sz = 14)
 QHash<const BrickLink::Item *, int> &setCountCache()
 {
     static QHash<const BrickLink::Item *, int> cache;
+    static quint32 generation = BrickLink::Database::generation();
+    // The keys are pointers into the database, so none of them are valid after an update
+    if (const auto current = BrickLink::Database::generation(); current != generation) {
+        cache.clear();
+        generation = current;
+    }
     return cache;
 }
 
@@ -1254,25 +1261,22 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
 
     static constexpr uint kCommonColorIds[] = { 11, 1, 86, 85, 5, 7, 3, 88 };
     for (uint cid : kCommonColorIds) {
-        const auto *col = BrickLink::core()->color(cid);
-        if (!col)
-            continue;
         auto *sb = new QToolButton(m_colorBar);
         sb->setObjectName(u"CatalogSwatch_"_qs + QString::number(cid));
         sb->setProperty("catalogSwatch", true);
         sb->setProperty("colorId", cid);
         sb->setFixedSize(18, 18);
         sb->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-        sb->setIcon(makeColorSwatchIcon(col->color(), 14));
         sb->setIconSize(QSize(14, 14));
-        sb->setToolTip(col->name());
         sb->setCursor(Qt::PointingHandCursor);
-        connect(sb, &QToolButton::clicked, this, [this, col]() {
-            setSelectedColor(col);
+        connect(sb, &QToolButton::clicked, this, [this, cid]() {
+            if (const auto *col = BrickLink::core()->color(cid))
+                setSelectedColor(col);
         });
         m_swatchButtons.append(sb);
         colorLay->addWidget(sb, 0);
     }
+    updateColorSwatches();
 
     m_colorAnyBtn = new QToolButton(m_colorBar);
     m_colorAnyBtn->setObjectName(u"CatalogColorAnyBtn"_qs);
@@ -1599,8 +1603,89 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     footLay->addWidget(m_classicBtn, 0);
     m_mainLayout->addWidget(m_footerWidget, 0);
 
+    m_resetGuard = new DatabaseResetGuard(this, [this]() { dropDatabasePointers(); },
+                                          [this]() { restoreDatabasePointers(); });
+
     setGridMode(initGrid);
     applyTheme();
+    refreshResults();
+}
+
+bool CatalogSidebarWidget::isDatabaseResetting() const
+{
+    return m_resetGuard && m_resetGuard->isResetting();
+}
+
+void CatalogSidebarWidget::updateColorSwatches()
+{
+    // On the very first start, there are no colors until the database has been downloaded
+    for (auto *sb : std::as_const(m_swatchButtons)) {
+        const auto *col = BrickLink::core()->color(sb->property("colorId").toUInt());
+        sb->setVisible(col != nullptr);
+        sb->setIcon(col ? makeColorSwatchIcon(col->color(), 14) : QIcon());
+        sb->setToolTip(col ? detachedFromDatabase(col->name()) : QString());
+    }
+}
+
+void CatalogSidebarWidget::dropDatabasePointers()
+{
+    m_savedState = { };
+    m_savedState.selectedColor = SavedColor(m_selectedColor);
+    m_savedState.jumpSourceItem = SavedItem(m_jumpSourceItem);
+    m_savedState.contextInventoryItem = SavedItem(m_contextInventoryItem);
+    m_savedState.exploredItem = SavedItem(m_exploredItem);
+    for (const auto &e : std::as_const(m_recentScans))
+        m_savedState.recentScans.append({ SavedItem(e.item), SavedColor(e.color) });
+
+    m_searchTimer->stop();
+    m_selectedColor = nullptr;
+    m_jumpSourceItem = nullptr;
+    m_contextInventoryItem = nullptr;
+    m_exploredItem = nullptr;
+    m_recentScans.clear();
+    m_scanDragTargets.clear();
+    m_scanDragWidget.clear();
+
+    m_delegate->setColorOverride(nullptr);
+    m_delegate->setHighlightedItem(nullptr);
+    m_delegate->setHoveredIndex({ }, false);
+    m_listView->setColorOverride(nullptr);
+    m_model->setMatches({ });
+
+    setSelectMode(false);
+    rebuildQuickColorBar();
+    rebuildRecentScansUi();
+    rebuildPinnedScanUi();
+    updateScanSectionVisibility();
+    updateSetExplorerUi();
+    updateJumpBannerUi();
+}
+
+void CatalogSidebarWidget::restoreDatabasePointers()
+{
+    const SavedState saved = std::exchange(m_savedState, { });
+
+    m_selectedColor = saved.selectedColor.resolve();
+    m_jumpSourceItem = saved.jumpSourceItem.resolve();
+    m_contextInventoryItem = saved.contextInventoryItem.resolve();
+    m_exploredItem = saved.exploredItem.resolve();
+    m_recentScans.clear();
+    for (const auto &[item, color] : saved.recentScans) {
+        if (const auto *resolved = item.resolve())
+            m_recentScans.append({ resolved, color.resolve() });
+    }
+
+    m_delegate->setColorOverride(m_selectedColor);
+    m_delegate->setHighlightedItem(m_jumpSourceItem);
+    m_listView->setColorOverride(m_selectedColor);
+
+    updateColorSwatches();
+    rebuildQuickColorBar();
+    rebuildRecentScansUi();
+    rebuildPinnedScanUi();
+    updateScanSectionVisibility();
+    updateSetExplorerUi();
+    updateJumpBannerUi();
     refreshResults();
 }
 
@@ -1868,7 +1953,7 @@ void CatalogSidebarWidget::setScanMode(ScanMode mode)
 
 void CatalogSidebarWidget::notifyScannedPart(const BrickLink::Item *item, const BrickLink::Color *color)
 {
-    if (!item)
+    if (!item || isDatabaseResetting())
         return;
 
     // Deduplicate and prepend to recent scans (keep up to 6)
@@ -1919,7 +2004,9 @@ void CatalogSidebarWidget::rebuildRecentScansUi()
                 chip->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
             }
         }
-        connect(chip, &QToolButton::clicked, this, [this, item = e.item]() { jumpToItem(item); });
+        connect(chip, &QToolButton::clicked, this, [this, item = SavedItem(e.item)]() {
+            jumpToItem(item.resolve());
+        });
         m_scanDragTargets.insert(chip, e);
         chip->installEventFilter(this);
         m_recentScansLayout->addWidget(chip);
@@ -1961,7 +2048,7 @@ void CatalogSidebarWidget::updateScanSectionVisibility()
 
 void CatalogSidebarWidget::setSelectedColor(const BrickLink::Color *color, bool fromSync)
 {
-    if (m_selectedColor == color)
+    if (m_selectedColor == color || isDatabaseResetting())
         return;
     m_selectedColor = color;
     if (m_delegate)
@@ -2027,15 +2114,18 @@ void CatalogSidebarWidget::openMoreColorsMenu()
     const int limit = std::min<int>(int(cols.size()), 36);
     for (int i = 0; i < limit; ++i) {
         const auto *c = cols.at(i);
-        auto *a = menu.addAction(makeColorSwatchIcon(c->color(), 14), c->name());
-        connect(a, &QAction::triggered, this, [this, c]() { setSelectedColor(c, false); });
+        auto *a = menu.addAction(makeColorSwatchIcon(c->color(), 14), detachedFromDatabase(c->name()));
+        connect(a, &QAction::triggered, this, [this, col = SavedColor(c)]() {
+            if (const auto *resolved = col.resolve())
+                setSelectedColor(resolved, false);
+        });
     }
     menu.exec(m_activeColorBtn->mapToGlobal(QPoint(0, m_activeColorBtn->height())));
 }
 
 void CatalogSidebarWidget::jumpToItem(const BrickLink::Item *item)
 {
-    if (!item)
+    if (!item || isDatabaseResetting())
         return;
     m_jumpSourceItem = item;
     m_categoryFilter = item->category() ? item->category()->id() : 0u;
@@ -2215,7 +2305,7 @@ void CatalogSidebarWidget::updateCountLabel()
 
 void CatalogSidebarWidget::refreshResults()
 {
-    if (!m_model || !BrickLink::core())
+    if (!m_model || !BrickLink::core() || isDatabaseResetting())
         return;
     if (m_exploredItem) {
         refreshSetExplorerEntries();
@@ -2413,6 +2503,8 @@ QVector<CatalogSidebarModel::SetPartEntry> CatalogSidebarWidget::collectInventor
 
 void CatalogSidebarWidget::setContextItem(const BrickLink::Item *item)
 {
+    if (isDatabaseResetting())
+        return;
     if (item && !item->consistsOf().empty())
         m_contextInventoryItem = item;
     else
@@ -2422,7 +2514,7 @@ void CatalogSidebarWidget::setContextItem(const BrickLink::Item *item)
 
 void CatalogSidebarWidget::openSetExplorer(const BrickLink::Item *setOrFig)
 {
-    if (!setOrFig || setOrFig->consistsOf().empty())
+    if (!setOrFig || isDatabaseResetting() || setOrFig->consistsOf().empty())
         return;
     m_exploredItem = setOrFig;
     m_contextInventoryItem = setOrFig;

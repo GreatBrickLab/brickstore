@@ -132,6 +132,23 @@ private:
         return BrickLink::core()->item('P', QByteArray(id));
     }
 
+    static void clearModel(DocumentModel *model)
+    {
+        while (model->rowCount() > 0)
+            model->removeLot(model->lot(model->index(0, 0)));
+        model->undoStack()->clear();
+    }
+
+    // The remarks are needed to get past the empty drawer prompt
+    BrickLink::Lot *addToView(View *view, const char *partId, const BrickLink::Color *color)
+    {
+        auto *lot = new BrickLink::Lot(findPart(partId), color);
+        lot->setQuantity(1);
+        lot->setCondition(BrickLink::Condition::Used);
+        lot->setRemarks(u"L1"_qs);
+        return view->addLotWithDrawer(lot, false) ? view->lastAddedLot() : nullptr;
+    }
+
 private slots:
     void initTestCase()
     {
@@ -3739,7 +3756,8 @@ private slots:
         view->setColorLock(true, lbg);
         auto *lot = new BrickLink::Lot(p3001, BrickLink::core()->color(5));
         lot->setQuantity(1);
-        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        lot->setRemarks(u"L1"_qs);
+        QVERIFY(view->addLotWithDrawer(lot, false));
         waitMs(40);
         QVERIFY(model->rowCount() >= 1);
         QCOMPARE(model->lot(model->index(0, 0))->color()->id(), 86u);
@@ -7529,6 +7547,333 @@ private slots:
         mw->setSortingCockpitMode(false);
         server.close();
 #endif
+    }
+
+    // 2b-C1: with Color Lock on, deleting a row must not recolor any of the other rows
+    void testColorLockDeleteKeepsOtherRows()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+        auto *view = mw->activeView();
+        QVERIFY(view && view->model());
+        auto *model = view->model();
+        view->setColorLock(false);
+        clearModel(model);
+
+        const auto *red = BrickLink::core()->color(5);
+        const auto *blue = BrickLink::core()->color(7);
+        const auto *lbg = BrickLink::core()->color(86);
+        QVERIFY(red && blue && lbg);
+
+        auto *lotA = addToView(view, "3001", red);
+        auto *lotB = addToView(view, "3003", blue);
+        auto *lotC = addToView(view, "3020", red);
+        QVERIFY(lotA && lotB && lotC);
+        QCOMPARE(model->rowCount(), 3);
+        QCOMPARE(model->undoStack()->index(), 3);
+
+        view->setColorLock(true, lbg);
+        QVERIFY(view->deleteLotUndoable(lotB));
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 2);
+        QCOMPARE(lotA->color(), red);
+        QCOMPARE(lotC->color(), red);
+        QCOMPARE(model->undoStack()->index(), 4); // the delete, and nothing else
+
+        // The same for a delete that doesn't go through the View
+        model->removeLot(lotA);
+        waitMs(80);
+        QCOMPARE(lotC->color(), red);
+        QCOMPARE(model->undoStack()->index(), 5);
+
+        // Re-sorting also ends up in layoutChanged
+        model->sort(DocumentModel::PartNo, Qt::DescendingOrder);
+        waitMs(80);
+        QCOMPARE(lotC->color(), red);
+
+        view->setColorLock(false);
+        clearModel(model);
+        mw->setSortingCockpitMode(false);
+    }
+
+    // 2b-C2: undo and redo with Color Lock on must neither push commands nor change colors
+    void testColorLockUndoRedoDoesNotNestCommands()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+        auto *view = mw->activeView();
+        QVERIFY(view && view->model());
+        auto *model = view->model();
+        auto *undo = model->undoStack();
+        view->setColorLock(false);
+        clearModel(model);
+
+        const auto *red = BrickLink::core()->color(5);
+        const auto *lbg = BrickLink::core()->color(86);
+        QVERIFY(red && lbg);
+
+        // Add two lots with the lock off, undo both, lock, redo one by one
+        QVERIFY(addToView(view, "3001", red));
+        QVERIFY(addToView(view, "3003", red));
+        QCOMPARE(undo->count(), 2);
+        undo->undo();
+        undo->undo();
+        waitMs(40);
+        QCOMPARE(model->rowCount(), 0);
+
+        view->setColorLock(true, lbg);
+        undo->redo();
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(model->lots().constFirst()->color(), red);
+        QCOMPARE(undo->count(), 2);
+        QCOMPARE(undo->index(), 1);
+        QVERIFY(undo->canRedo());
+        undo->redo();
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 2);
+        for (const auto *lot : model->lots())
+            QCOMPARE(lot->color(), red);
+        QCOMPARE(undo->count(), 2);
+        QCOMPARE(undo->index(), 2);
+
+        // Delete with the lock off, lock, undo the delete
+        view->setColorLock(false);
+        QVERIFY(view->deleteLotUndoable(model->lots().constFirst()));
+        waitMs(40);
+        QCOMPARE(undo->count(), 3);
+        view->setColorLock(true, lbg);
+        undo->undo();
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 2);
+        for (const auto *lot : model->lots())
+            QCOMPARE(lot->color(), red);
+        QCOMPARE(undo->count(), 3);
+        QCOMPARE(undo->index(), 2);
+        QVERIFY(undo->canRedo());
+
+        // A new lot gets the locked color as part of the add: one undo step
+        clearModel(model);
+        auto *locked = addToView(view, "3001", red);
+        QVERIFY(locked);
+        waitMs(80);
+        QCOMPARE(locked->color(), lbg);
+        QCOMPARE(undo->count(), 1);
+        undo->undo();
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 0);
+        QVERIFY(!undo->canUndo());
+        undo->redo();
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(model->lots().constFirst()->color(), lbg);
+        QCOMPARE(undo->count(), 1);
+
+        // Merging matches on the locked color
+        auto *more = new BrickLink::Lot(findPart("3001"), red);
+        more->setQuantity(2);
+        more->setCondition(BrickLink::Condition::Used);
+        more->setRemarks(u"L1"_qs);
+        QVERIFY(view->addLotWithDrawer(more, true));
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(model->lots().constFirst()->quantity(), 3);
+        QCOMPARE(model->lots().constFirst()->color(), lbg);
+
+        view->setColorLock(false);
+        clearModel(model);
+        mw->setSortingCockpitMode(false);
+    }
+
+    // 2a-C1: the catalog built before the database was there has to be filled by the reset, and a
+    // failed update (no databaseReset signal at all) must not leave it empty.
+    void testDatabaseResetRefreshesCatalog()
+    {
+        auto *db = BrickLink::core()->database();
+        CatalogSidebarWidget catalog;
+        catalog.resize(360, 640);
+        catalog.setSearchQuery(u"3001"_qs);
+        catalog.refreshResults();
+        QVERIFY(catalog.resultCount() > 0);
+        catalog.setSelectedColor(BrickLink::core()->color(5));
+
+        emit db->databaseAboutToBeReset();
+        QCOMPARE(catalog.resultCount(), 0);
+        QVERIFY(!catalog.selectedColor());
+        QVERIFY(!catalog.listView()->colorOverride());
+        catalog.refreshResults(); // must not pick up old pointers again
+        catalog.jumpToItem(findPart("3001"));
+        catalog.notifyScannedPart(findPart("3001"));
+        catalog.grab();
+        QCOMPARE(catalog.resultCount(), 0);
+        QVERIFY(!catalog.jumpSourceItem());
+        QCOMPARE(catalog.recentScanCount(), 0);
+
+        emit db->databaseReset();
+        QVERIFY(catalog.resultCount() > 0);
+        QCOMPARE(catalog.selectedColor(), BrickLink::core()->color(5));
+
+        emit db->databaseAboutToBeReset();
+        QCOMPARE(catalog.resultCount(), 0);
+        emit db->updateFinished(false, u"test"_qs);
+        QVERIFY(catalog.resultCount() > 0);
+        QCOMPARE(catalog.selectedColor(), BrickLink::core()->color(5));
+        emit db->databaseReset(); // the BrickLink models are still waiting for this one
+    }
+
+    // 2a-C1: really replaces the database, so this has to stay the last test
+    void testDatabaseResetLeavesNoStalePointers()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::BottomShelfStudio);
+        waitMs(100);
+        auto *view = mw->activeView();
+        auto *qab = mw->quickAddBar();
+        auto *inspector = mw->cockpitInspector();
+        auto *shelf = mw->cockpitBottomShelfWidget();
+        auto *picker = mw->cockpitColorPickerWidget();
+        QVERIFY(view && qab && inspector && shelf && picker);
+        auto *catalog = inspector->catalogSidebar();
+        QVERIFY(catalog);
+
+        // Application::updateDatabase() closes all documents first, so there are no Lots or Views
+        // left when the database is replaced
+        clearModel(view->model());
+        // Normally done by Application::afterInit(), which isn't called for the tests. Without it,
+        // the group would keep a dangling pointer to the undo stack of the closed document.
+        Application::inst()->undoGroup()->addStack(view->model()->undoStack());
+        const QPointer<View> oldView = view;
+        view = nullptr;
+        m_doc->close();
+        m_doc = nullptr;
+        QTRY_VERIFY(!oldView);
+        waitMs(80);
+
+        auto *db = BrickLink::core()->database();
+        auto itemIsCurrent = [](const BrickLink::Item *item) {
+            const auto &items = BrickLink::core()->items();
+            return item && item >= &items.front() && item <= &items.back();
+        };
+        auto colorIsCurrent = [](const BrickLink::Color *color) {
+            return color && color == BrickLink::core()->color(color->id());
+        };
+
+        const auto *oldPart = findPart("3001");
+        const auto *oldRed = BrickLink::core()->color(5);
+        const BrickLink::Item *oldFig = nullptr;
+        for (const auto &it : BrickLink::core()->items()) {
+            if (it.itemTypeId() == 'M' && it.consistsOf().size() >= 3) {
+                oldFig = &it;
+                break;
+            }
+        }
+        QVERIFY(oldPart && oldRed && oldFig);
+        const QByteArray figId(oldFig->id().constData(), oldFig->id().size());
+
+        // Fill everything that caches Items and Colors
+        qab->setAutoAddOnScan(false);
+        qab->applyScannedCandidates({ { oldPart, oldRed, 0.9 }, { findPart("3003"), oldRed, 0.5 } });
+        qab->selectItem(oldPart);
+        qab->selectColor(oldRed);
+        catalog->setSearchQuery(QString());
+        catalog->clearJumpFilter();
+        catalog->setSelectedColor(oldRed);
+        catalog->notifyScannedPart(oldPart, oldRed);
+        const int catalogScans = catalog->recentScanCount();
+        QVERIFY(catalogScans > 0);
+        shelf->setContextItem(oldFig);
+        shelf->recordRecentScan({ oldPart, oldRed, QImage(), 0.9, nullptr });
+        const int shelfScans = shelf->recentScanCount();
+        QCOMPARE(shelf->setExplorerCatalog()->exploredItem(), oldFig);
+        waitMs(80);
+
+        emit db->databaseAboutToBeReset();
+        QVERIFY(!qab->currentItem());
+        QVERIFY(qab->lastCandidates().isEmpty());
+        QCOMPARE(qab->colorCombo()->count(), 0);
+        QCOMPARE(qab->completer()->model()->rowCount(), 0);
+        QCOMPARE(catalog->resultCount(), 0);
+        QVERIFY(!catalog->selectedColor());
+        QCOMPARE(catalog->recentScanCount(), 0);
+        QVERIFY(!shelf->setExplorerCatalog()->exploredItem());
+        QCOMPARE(shelf->recentScanCount(), 0);
+        QCOMPARE(shelf->colorChipCount(), 0);
+
+        // Using the UI while the update is running must not bring any pointers back
+        qab->selectItem(oldPart);
+        QVERIFY(!qab->currentItem());
+        shelf->setContextItem(oldFig);
+        QCOMPARE(shelf->colorChipCount(), 0);
+        catalog->refreshResults();
+        inspector->refreshScanTab();
+        picker->refreshSmartSections();
+        waitMs(120);
+        QCOMPARE(catalog->resultCount(), 0);
+
+        const auto generation = BrickLink::Database::generation();
+        db->read();
+        QVERIFY(BrickLink::Database::generation() != generation);
+        emit db->databaseReset();
+
+        const auto *newPart = findPart("3001");
+        const auto *newRed = BrickLink::core()->color(5);
+        QVERIFY(newPart && newRed);
+        QVERIFY(newPart != oldPart); // otherwise this test wouldn't prove anything
+        QVERIFY(newRed != oldRed);
+
+        QCOMPARE(qab->currentItem(), newPart);
+        QCOMPARE(qab->currentColor(), newRed);
+        QCOMPARE(catalog->selectedColor(), newRed);
+        QCOMPARE(catalog->recentScanCount(), catalogScans);
+        QVERIFY(catalog->resultCount() > 0);
+        for (auto *c : { catalog, shelf->setExplorerCatalog() }) {
+            for (int row = 0; row < c->model()->rowCount(); ++row) {
+                QVERIFY(itemIsCurrent(c->model()->itemAt(row)));
+                if (const auto *entry = c->model()->entryAt(row); entry && entry->color)
+                    QVERIFY(colorIsCurrent(entry->color));
+            }
+        }
+        QCOMPARE(shelf->setExplorerCatalog()->exploredItem(), BrickLink::core()->item('M', figId));
+        QVERIFY(shelf->setExplorerCatalog()->resultCount() > 0);
+        QCOMPARE(shelf->recentScanCount(), shelfScans);
+        QVERIFY(shelf->colorChipCount() > 0);
+
+        // Repaint and interact
+        waitMs(120);
+        for (QWidget *w : std::initializer_list<QWidget *> { qab, catalog, shelf, inspector, picker })
+            QVERIFY(!w->grab().isNull());
+        auto *swatch = catalog->findChild<QToolButton *>(u"CatalogSwatch_1"_qs);
+        QVERIFY(swatch);
+        swatch->click();
+        QCOMPARE(catalog->selectedColor(), BrickLink::core()->color(1));
+        catalog->jumpToItem(newPart);
+        QVERIFY(catalog->resultCount() > 0);
+        catalog->clearJumpFilter();
+
+        // ... and with a new document
+        m_doc = Document::create();
+        waitMs(200);
+        view = mw->activeView();
+        QVERIFY(view && view->model());
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+        auto *lot = addToView(view, "3001", newRed);
+        QVERIFY(lot);
+        view->selectLot(lot);
+        waitMs(120);
+        picker->setTarget(view, lot);
+        QVERIFY(!picker->grab().isNull());
+        QVERIFY(!inspector->grab().isNull());
+
+        clearModel(view->model());
+        // The layout is saved in the config, so the next run would start with it
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        waitMs(60);
+        mw->setSortingCockpitMode(false);
+        waitMs(80);
     }
 };
 

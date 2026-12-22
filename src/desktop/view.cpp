@@ -80,6 +80,7 @@
 #include "common/script.h"
 #include "utility/exception.h"
 #include "utility/utility.h"
+#include "databaseresetguard.h"
 #include "documentdelegate.h"
 #include "mainwindow.h"
 #include "headerview.h"
@@ -711,7 +712,6 @@ View::View(Document *document, QWidget *parent)
         if (m_cockpitMode && m_model) {
             for (int row = first; row <= last; ++row) {
                 if (auto *lot = m_model->lot(m_model->index(row, 0))) {
-                    applyColorLockToLot(lot);
                     if (m_autoPriceEnabled && qFuzzyIsNull(lot->price()) && !m_manualPriceLots.contains(lot)) {
                         QTimer::singleShot(0, this, [this, lot]() {
                             if (m_cockpitMode && m_autoPriceEnabled && m_model && m_model->index(lot).isValid()
@@ -760,12 +760,13 @@ View::View(Document *document, QWidget *parent)
             }
         }
     });
+    // This is also emitted from within QUndoCommand::redo() and undo(), so nothing in here may push
+    // an undo command. The color lock is applied by applyColorLockBeforeAdd() for that reason.
     connect(m_model, &QAbstractItemModel::layoutChanged, this, [this, scheduleRebuildGroups]() {
         QVector<BrickLink::Lot *> newlyAdded;
         if (m_cockpitMode && m_model) {
             for (BrickLink::Lot *lot : m_model->lots()) {
                 if (lot && !m_lotsBeforeLayoutChange.contains(lot)) {
-                    applyColorLockToLot(lot);
                     if (m_autoPriceEnabled && qFuzzyIsNull(lot->price()) && !m_manualPriceLots.contains(lot))
                         newlyAdded.append(lot);
                 }
@@ -916,6 +917,8 @@ QCoro::Task<> View::partOutItems()
                                                                condition, extraParts, partOutTraits,
                                                                status);
                     auto newLots = pr.takeLots();
+                    for (auto *newLot : std::as_const(newLots))
+                        applyColorLockBeforeAdd(newLot);
                     if (!newLots.isEmpty()) {
                         inplaceLots.append(newLots);
                         m_model->insertLotsAfter(lot, std::move(newLots));
@@ -1202,6 +1205,9 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
 
     if ((!m_cockpitMode || m_drawerModeEnabled) && lot->remarks().isEmpty() && !m_activeDrawer.isEmpty())
         lot->setRemarks(m_activeDrawer);
+
+    // This has to happen before the merge matching below, which depends on the final color
+    applyColorLockBeforeAdd(lot);
 
     const QString targetGroupKey = (m_groupBy != GroupBy::None) ? groupKeyForLot(lot) : QString();
     if (!targetGroupKey.isEmpty())
@@ -2479,6 +2485,19 @@ struct CockpitColorPickerWidget::Impl {
     QVector<const BrickLink::Color *> photoMatches;
 
     CockpitColorPickerWidget *q = nullptr;
+    DatabaseResetGuard *resetGuard = nullptr;
+
+    // Database updates: no Color or Lot pointer may survive those
+    bool isDatabaseResetting() const { return resetGuard && resetGuard->isResetting(); }
+
+    void reloadAllColors()
+    {
+        allColors.clear();
+        if (!isDatabaseResetting()) {
+            for (const BrickLink::Color &col : BrickLink::core()->colors())
+                allColors.append(&col);
+        }
+    }
 
     int setCountFor(const BrickLink::Color *col) const
     {
@@ -2588,6 +2607,8 @@ struct CockpitColorPickerWidget::Impl {
             delete li->widget();
             delete li;
         }
+        if (isDatabaseResetting())
+            return;
         auto *lbl = new QLabel(QObject::tr("Quick:"), quickStripHost);
         lbl->setStyleSheet(u"QLabel { color: #8b949e; font-size: 10px; font-weight: 700; }"_qs);
         quickStripLayout->addWidget(lbl);
@@ -2685,6 +2706,8 @@ struct CockpitColorPickerWidget::Impl {
             delete li->widget();
             delete li;
         }
+        if (isDatabaseResetting())
+            return;
         const QString filter = shorthandEdit ? shorthandEdit->text().trimmed().toLower() : QString();
         const BrickLink::Color *aliasCol = filter.isEmpty() ? nullptr : View::resolveColorShorthand(filter);
         QVector<const BrickLink::Color *> src = (showAll || knownWithSets.isEmpty()) ? allColors : knownWithSets;
@@ -2728,6 +2751,8 @@ struct CockpitColorPickerWidget::Impl {
         if (horizontalMode)
             rebuildHorizontalStrip();
         listWidget->clear();
+        if (isDatabaseResetting())
+            return;
         QString filter = searchEdit ? searchEdit->text().trimmed().toLower() : QString();
         if (const auto *alias = View::resolveColorShorthand(filter))
             filter = alias->name().toLower();
@@ -2817,8 +2842,17 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
         "QListWidget::item { padding: 4px 6px; border-radius: 4px; } "
         "QListWidget::item:selected, QListWidget::item:hover { background: #0b5b75; color: #ffffff; }"_qs);
 
-    for (const BrickLink::Color &col : BrickLink::core()->colors())
-        d->allColors.append(&col);
+    d->resetGuard = new DatabaseResetGuard(this,
+        [this]() { // drop
+            d->reloadAllColors();
+            setTarget(d->view, nullptr);
+            d->rebuildHorizontalStrip(); // still has its old buttons if it is hidden
+        },
+        [this]() { // restore
+            d->reloadAllColors();
+            setTarget(d->view, nullptr);
+        });
+    d->reloadAllColors();
 
     d->rootLayout = new QBoxLayout(QBoxLayout::TopToBottom, this);
     d->rootLayout->setContentsMargins(8, 6, 8, 6);
@@ -3250,6 +3284,8 @@ void CockpitColorPickerWidget::handleTypeToFilter(const QString &text)
 
 void CockpitColorPickerWidget::setTarget(View *view, BrickLink::Lot *lot)
 {
+    if (d->isDatabaseResetting())
+        lot = nullptr;
     d->view = view;
     d->lot = lot;
     if (QWidget *fw = QApplication::focusWidget(); fw && !fw->isVisible() && view && view->tableView())
@@ -4741,11 +4777,15 @@ void View::selectRowAfterDelete()
 
 void View::noteSelectionBeforeLayoutChange()
 {
-    if (!m_cockpitMode || !m_model || !m_table || !m_table->selectionModel() || (m_pendingDeleteRow >= 0))
+    if (!m_cockpitMode || !m_model || !m_table || !m_table->selectionModel())
         return;
+    // The layoutChanged handler treats every lot missing from this set as newly added, so it has to
+    // be current for every change, even if a delete already knows which row to select afterwards.
     m_lotsBeforeLayoutChange.clear();
     for (const auto *lot : m_model->lots())
         m_lotsBeforeLayoutChange.insert(lot);
+    if (m_pendingDeleteRow >= 0)
+        return;
     const auto rows = m_table->selectionModel()->selectedRows();
     int sel = -1;
     for (const auto &idx : rows)
@@ -5426,7 +5466,6 @@ BrickLink::Lot *View::addMinifigComponent(BrickLink::Lot *fig, const BrickLink::
     const QString drawer = activeDrawer();
     if (!drawer.isEmpty())
         lot->setRemarks(drawer);
-    m_addingMinifigParts = true;
     BrickLink::Lot *after = fig;
     if (fig) {
         if (auto *prev = m_minifigInsertAfter.value(fig, nullptr))
@@ -5437,7 +5476,6 @@ BrickLink::Lot *View::addMinifigComponent(BrickLink::Lot *fig, const BrickLink::
         m_model->insertLotsAfter(after, BrickLink::LotList { lot });
     else
         m_model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
-    m_addingMinifigParts = false;
     if (fig && m_model->index(lot).isValid())
         m_minifigInsertAfter.insert(fig, lot);
     if (!m_model->index(lot).isValid())
@@ -6026,19 +6064,13 @@ void View::setColorLock(bool locked, const BrickLink::Color *color)
     emit colorLockChanged(isColorLockEnabled(), m_lockedColor);
 }
 
-void View::applyColorLockToLot(BrickLink::Lot *lot)
+void View::applyColorLockBeforeAdd(BrickLink::Lot *lot) const
 {
-    if (m_addingMinifigParts)
+    if (!m_cockpitMode || !isColorLockEnabled() || !lot || !lot->item())
         return;
-    if (!m_cockpitMode || !isColorLockEnabled() || !lot || !m_model || !m_model->index(lot).isValid())
+    if (itemUsesNotApplicableColor(lot->item()))
         return;
-    if (lot->color() == m_lockedColor)
-        return;
-    m_applyingColorLock = true;
-    BrickLink::Lot updated(*lot);
-    updated.setColor(m_lockedColor);
-    m_model->changeLot(lot, updated);
-    m_applyingColorLock = false;
+    lot->setColor(m_lockedColor);
 }
 
 void View::requestColorSearch()
@@ -6224,7 +6256,7 @@ void CockpitColorPickerWidget::refreshSmartSections()
     }
     if (d->recentHost)
         d->recentHost->setVisible(showRecent);
-    if (showRecent && d->recentLayout) {
+    if (showRecent && d->recentLayout && !d->isDatabaseResetting()) {
         const auto ids = View::recentColorIds();
         for (uint id : ids) {
             const auto *col = BrickLink::core()->color(id);

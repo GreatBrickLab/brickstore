@@ -11,6 +11,7 @@
 #include "bricklink/item.h"
 #include "bricklink/color.h"
 #include "desktop/catalogsidebarwidget.h"
+#include "desktop/databaseresetguard.h"
 
 QT_FORWARD_DECLARE_CLASS(QButtonGroup)
 QT_FORWARD_DECLARE_CLASS(QHBoxLayout)
@@ -128,4 +129,19 @@ private:
     QWidget *m_colorsContainer = nullptr;
     QHBoxLayout *m_colorsLayout = nullptr;
     int m_colorChipCount = 0;
+
+    // Database updates: no Item, Color or Lot pointer may survive those
+    bool isDatabaseResetting() const;
+    void dropDatabasePointers();
+    void restoreDatabasePointers();
+
+    struct SavedScan {
+        SavedItem item;
+        SavedColor color;
+        RecentScanEntry entry;
+    };
+    SavedItem m_savedContextItem;
+    SavedColor m_savedContextColor;
+    QVector<SavedScan> m_savedScans;
+    DatabaseResetGuard *m_resetGuard = nullptr;
 };

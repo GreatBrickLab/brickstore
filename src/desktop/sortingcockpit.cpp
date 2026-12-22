@@ -2036,7 +2036,68 @@ CockpitInspectorWidget::CockpitInspectorWidget(QWidget *parent)
                 });
     }
 
+    m_resetGuard = new DatabaseResetGuard(this, [this]() { dropDatabasePointers(); },
+                                          [this]() { restoreDatabasePointers(); });
+
     applyTheme();
+}
+
+bool CockpitInspectorWidget::isDatabaseResetting() const
+{
+    return m_resetGuard && m_resetGuard->isResetting();
+}
+
+void CockpitInspectorWidget::dropDatabasePointers()
+{
+    m_savedMpParts.clear();
+    for (auto &entry : m_mpParts) {
+        SavedMultiPart saved { SavedItem(entry.item), SavedColor(entry.color), { } };
+        for (const auto &c : std::as_const(entry.candidates))
+            saved.candidates.append({ SavedItem(c.item), SavedColor(c.color), c.score });
+        m_savedMpParts.append(saved);
+        entry.item = nullptr;
+        entry.color = nullptr;
+        entry.candidates.clear();
+    }
+
+    m_stickyLot = nullptr;
+    m_previewVariant = nullptr;
+    m_variantCurrentItem = nullptr;
+    m_catSelectedItem = nullptr;
+    m_catResults.clear();
+    m_variantDragTile.clear();
+    m_variantTiles.clear();
+    clearLayout(m_candidatesLayout);
+    if (m_colorSwatchHost && m_colorSwatchHost->layout())
+        clearLayout(m_colorSwatchHost->layout());
+    clearLayout(m_mpCardsLayout);
+    if (m_pictureWidget)
+        m_pictureWidget->setItemAndColor(nullptr, nullptr);
+    if (m_swapPreviewBtn)
+        m_swapPreviewBtn->setVisible(false);
+    m_variantTitleLabel->clear();
+    m_variantSubLabel->clear();
+    if (m_variantCategoryChip)
+        m_variantCategoryChip->setVisible(false);
+}
+
+void CockpitInspectorWidget::restoreDatabasePointers()
+{
+    for (qsizetype i = 0; i < std::min(m_savedMpParts.size(), m_mpParts.size()); ++i) {
+        const auto &saved = m_savedMpParts.at(i);
+        auto &entry = m_mpParts[i];
+        entry.item = saved.item.resolve();
+        entry.color = saved.color.resolve();
+        for (const auto &c : saved.candidates) {
+            if (const auto *item = c.item.resolve())
+                entry.candidates.append(View::LotScanCandidate { item, c.color.resolve(), c.score });
+        }
+    }
+    m_savedMpParts.clear();
+
+    rebuildMultiPartCards();
+    refreshAnalytics();
+    refreshScanTab();
 }
 
 CockpitInspectorWidget::~CockpitInspectorWidget()
@@ -3073,6 +3134,9 @@ CockpitInspectorWidget::ScanSource CockpitInspectorWidget::scanSource() const
 
 void CockpitInspectorWidget::refreshAnalytics()
 {
+    if (isDatabaseResetting())
+        return;
+
     const QString activeDrawer = m_view ? m_view->activeDrawer() : QString();
     const QString ccode = m_model ? m_model->currencyCode() : u"USD"_qs;
     const auto stats = CockpitAnalytics::compute(m_model, activeDrawer);
@@ -3245,8 +3309,9 @@ bool CockpitInspectorWidget::eventFilter(QObject *watched, QEvent *event)
     if (tile && m_variantTiles.contains(tile)) {
         if (event->type() == QEvent::MouseButtonDblClick) {
             m_variantDragTile = nullptr;
-            const BrickLink::Item *alt = m_variantTiles.value(tile);
-            QTimer::singleShot(0, this, [this, alt]() { swapStickyToItem(alt); });
+            QTimer::singleShot(0, this, [this, alt = SavedItem(m_variantTiles.value(tile))]() {
+                swapStickyToItem(alt.resolve());
+            });
             return true;
         }
         if (event->type() == QEvent::MouseButtonPress) {
@@ -3279,6 +3344,8 @@ void CockpitInspectorWidget::refreshScanTab()
 {
     updatePhonePanel();
     fitScanSourceStack();
+    if (isDatabaseResetting())
+        return;
 
     const auto p = currentPalette();
     m_variantTiles.clear();
@@ -3364,7 +3431,8 @@ void CockpitInspectorWidget::refreshScanTab()
                 m_variantThumbLabel->setText(QString::fromLatin1(item->id()));
             }
             m_variantTitleLabel->setText(QString::fromLatin1(item->id()));
-            m_variantSubLabel->setText(item->name() + (color ? (u" · "_qs + color->name()) : QString()));
+            m_variantSubLabel->setText(detachedFromDatabase(item->name())
+                                       + (color ? (u" · "_qs + color->name()) : QString()));
             m_variantCurrentItem = item;
             if (m_variantCategoryChip) {
                 if (item->category()) {
@@ -3412,11 +3480,12 @@ void CockpitInspectorWidget::refreshScanTab()
                 tile->setStyleSheet(tile->styleSheet()
                     + QStringLiteral("QToolButton { border: 2px dashed #58a6ff; }"));
             }
-            connect(tile, &QToolButton::clicked, this, [this, alt]() {
+            connect(tile, &QToolButton::clicked, this, [this, saved = SavedItem(alt)]() {
                 BrickLink::Lot *lot = m_stickyLot;
                 if (!lot)
                     return;
-                m_previewVariant = (alt == lot->item()) ? nullptr : alt;
+                const auto *clickedItem = saved.resolve();
+                m_previewVariant = (clickedItem == lot->item()) ? nullptr : clickedItem;
                 QTimer::singleShot(0, this, &CockpitInspectorWidget::refreshScanTab);
             });
             tile->installEventFilter(this);
@@ -3462,7 +3531,9 @@ void CockpitInspectorWidget::refreshScanTab()
                 chip->setStyleSheet(QStringLiteral("QToolButton { border: %1px solid %2; border-radius: 5px; padding: 1px 5px; font-size: 10px; color: %3; background: %4; }")
                                         .arg(matches ? 2 : 1)
                                         .arg(p.gold, p.textPrimary, p.cardBg));
-                connect(chip, &QToolButton::clicked, this, [applyColor, suggested]() { applyColor(suggested); });
+                connect(chip, &QToolButton::clicked, this, [applyColor, saved = SavedColor(suggested)]() {
+                    applyColor(saved.resolve());
+                });
                 sl->addWidget(chip);
             }
 
@@ -3496,7 +3567,8 @@ void CockpitInspectorWidget::refreshScanTab()
                 auto *sw = new QToolButton(m_colorSwatchHost);
                 sw->setFixedSize(22, 22);
                 sw->setCursor(Qt::PointingHandCursor);
-                sw->setToolTip(pinned.contains(col->id()) ? tr("%1 (Pinned)").arg(col->name()) : col->name());
+                sw->setToolTip(pinned.contains(col->id()) ? tr("%1 (Pinned)").arg(col->name())
+                                                          : detachedFromDatabase(col->name()));
                 sw->setAccessibleName(tr("Set color %1").arg(col->name()));
                 sw->setIcon(QIcon(QPixmap::fromImage(col->sampleImage(16, 16))));
                 sw->setIconSize(QSize(16, 16));
@@ -3504,7 +3576,9 @@ void CockpitInspectorWidget::refreshScanTab()
                 sw->setStyleSheet(QStringLiteral("QToolButton { border: %1px solid %2; border-radius: 4px; background: %3; padding: 0; }")
                                       .arg(isCur ? 2 : 1)
                                       .arg(isCur ? p.gold : p.border, p.cardBg));
-                connect(sw, &QToolButton::clicked, this, [applyColor, col]() { applyColor(col); });
+                connect(sw, &QToolButton::clicked, this, [applyColor, saved = SavedColor(col)]() {
+                    applyColor(saved.resolve());
+                });
                 sl->addWidget(sw);
             }
             auto *allBtn = new QToolButton(m_colorSwatchHost);
@@ -3587,7 +3661,7 @@ void CockpitInspectorWidget::refreshScanTab()
                                          .arg(activeIdx + 1)
                                          .arg(QString::fromLatin1(activeCand.item->id()))
                                          .arg(aPct));
-        m_variantSubLabel->setText(activeCand.item->name());
+        m_variantSubLabel->setText(detachedFromDatabase(activeCand.item->name()));
     }
 
     for (int i = 0; i < cands.size(); ++i) {
@@ -3633,7 +3707,7 @@ void CockpitInspectorWidget::refreshScanTab()
         headLine->addStretch(1);
         headLine->addWidget(pctLbl);
 
-        auto *nameLbl = new QLabel(c.item->name(), row);
+        auto *nameLbl = new QLabel(detachedFromDatabase(c.item->name()), row);
         nameLbl->setWordWrap(true);
         nameLbl->setStyleSheet(QStringLiteral("border: none; background: transparent; color: %1; font-size: 11px;").arg(p.textMuted));
 
@@ -3704,6 +3778,7 @@ int CockpitInspectorWidget::processMultiPartImage(const QImage &image)
 
     m_mpSourcePhoto = image;
     m_mpParts.clear();
+    m_savedMpParts.clear();
 
     const auto seg = Scanner::MultiPartSegmenter::segment(image);
     const auto crops = Scanner::MultiPartSegmenter::cropParts(image, seg.parts);
@@ -3839,6 +3914,10 @@ void CockpitInspectorWidget::rebuildMultiPartCards()
 
 void CockpitInspectorWidget::onDetailedScanFinished(uint scanId, const Scanner::Core::DetailedScanResult &result)
 {
+    if (isDatabaseResetting()) {
+        onDetailedScanFailed(scanId, tr("Database update in progress — try again"));
+        return;
+    }
 #if defined(BS_HAS_QT_MULTIMEDIA)
     if (m_singleWebcamScans.contains(scanId)) {
         const QImage photo = m_singleWebcamScans.take(scanId);

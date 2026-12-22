@@ -181,7 +181,62 @@ CockpitBottomShelfWidget::CockpitBottomShelfWidget(QWidget *parent)
     // 5: Colors
     m_stack->addWidget(makeHorizontalStrip(u"BottomShelfColorsStrip"_qs, &m_colorsContainer, &m_colorsLayout));
 
+    // Has to be created after m_setCatalog: its own guard needs to run before this one
+    m_resetGuard = new DatabaseResetGuard(this, [this]() { dropDatabasePointers(); },
+                                          [this]() { restoreDatabasePointers(); });
+
     applyTheme();
+    refreshAll();
+}
+
+bool CockpitBottomShelfWidget::isDatabaseResetting() const
+{
+    return m_resetGuard && m_resetGuard->isResetting();
+}
+
+void CockpitBottomShelfWidget::dropDatabasePointers()
+{
+    m_savedContextItem = SavedItem(m_contextItem);
+    m_savedContextColor = SavedColor(m_contextColor);
+    m_savedScans.clear();
+    for (const auto &e : std::as_const(m_recentScans)) {
+        SavedScan saved { SavedItem(e.item), SavedColor(e.color), e };
+        saved.entry.item = nullptr;
+        saved.entry.color = nullptr;
+        saved.entry.lot = nullptr; // documents are closed for an update
+        m_savedScans.append(saved);
+    }
+
+    m_contextItem = nullptr;
+    m_contextColor = nullptr;
+    m_activeLot = nullptr;
+    m_recentScans.clear();
+
+    for (auto *lay : { m_figLayout, m_varLayout, m_scansLayout, m_drawersLayout, m_colorsLayout })
+        clearLayout(lay);
+    m_figCardCount = m_variantCardCount = m_drawerChipCount = m_colorChipCount = 0;
+    m_setSubStack->setCurrentIndex(0);
+    m_statusLabel->clear();
+}
+
+void CockpitBottomShelfWidget::restoreDatabasePointers()
+{
+    m_contextItem = std::exchange(m_savedContextItem, { }).resolve();
+    m_contextColor = m_contextItem ? m_savedContextColor.resolve() : nullptr;
+    m_savedContextColor = { };
+
+    m_recentScans.clear();
+    for (auto &saved : m_savedScans) {
+        saved.entry.item = saved.item.resolve();
+        saved.entry.color = saved.color.resolve();
+        if (saved.entry.item)
+            m_recentScans.append(saved.entry);
+    }
+    m_savedScans.clear();
+    if (!m_recentScans.isEmpty())
+        m_tabRecentScans->setText(tr("Recent Scans (%1)").arg(m_recentScans.size()));
+
+    m_setSubStack->setCurrentIndex(m_setCatalog->isSetExplorerActive() ? 1 : 0);
     refreshAll();
 }
 
@@ -246,6 +301,8 @@ void CockpitBottomShelfWidget::attachView(View *view)
 
 void CockpitBottomShelfWidget::setActiveLot(BrickLink::Lot *lot)
 {
+    if (isDatabaseResetting())
+        return;
     m_activeLot = lot;
     if (lot && lot->item()) {
         setContextItem(lot->item(), lot->color());
@@ -256,6 +313,8 @@ void CockpitBottomShelfWidget::setActiveLot(BrickLink::Lot *lot)
 
 void CockpitBottomShelfWidget::setContextItem(const BrickLink::Item *item, const BrickLink::Color *color)
 {
+    if (isDatabaseResetting())
+        return;
     m_contextItem = item;
     m_contextColor = color ? color : (item ? item->defaultColor() : nullptr);
 
@@ -272,7 +331,7 @@ void CockpitBottomShelfWidget::setContextItem(const BrickLink::Item *item, const
 
 void CockpitBottomShelfWidget::recordRecentScan(const RecentScanEntry &entry)
 {
-    if (!entry.item)
+    if (!entry.item || isDatabaseResetting())
         return;
     m_recentScans.prepend(entry);
     while (m_recentScans.size() > 15)
@@ -296,6 +355,8 @@ void CockpitBottomShelfWidget::setMode(Mode mode)
 
 void CockpitBottomShelfWidget::refreshAll()
 {
+    if (isDatabaseResetting())
+        return;
     if (m_activeLot && !(m_view && m_view->model() && m_view->model()->index(m_activeLot).isValid()))
         m_activeLot = nullptr;
     rebuildFigRebuilder();
@@ -371,7 +432,7 @@ void CockpitBottomShelfWidget::rebuildFigRebuilder()
         info->setSpacing(1);
         auto *idLbl = new QLabel(QString::fromLatin1(fig->id()), card);
         idLbl->setStyleSheet(u"font-weight: 700; font-size: 11px; color: #e6edf3; border: none;"_qs);
-        auto *nmLbl = new QLabel(fig->name(), card);
+        auto *nmLbl = new QLabel(detachedFromDatabase(fig->name()), card);
         nmLbl->setStyleSheet(u"font-size: 10px; color: #8b949e; border: none;"_qs);
         nmLbl->setWordWrap(false);
         info->addWidget(idLbl);
@@ -412,8 +473,9 @@ void CockpitBottomShelfWidget::rebuildFigRebuilder()
         addBtn->setStyleSheet(
             u"QToolButton { background: #EEAC28; color: #111827; border: none; border-radius: 5px; padding: 3px 8px; font-weight: 700; font-size: 10px; }"
             "QToolButton:hover { background: #f5bf49; }"_qs);
-        connect(addBtn, &QToolButton::clicked, this, [this, fig]() {
-            emit itemQuickAddRequested(fig, fig->defaultColor(), 1);
+        connect(addBtn, &QToolButton::clicked, this, [this, saved = SavedItem(fig)]() {
+            if (const auto *item = saved.resolve())
+                emit itemQuickAddRequested(item, item->defaultColor(), 1);
         });
 
         auto *expBtn = new QToolButton(card);
@@ -423,9 +485,10 @@ void CockpitBottomShelfWidget::rebuildFigRebuilder()
         expBtn->setStyleSheet(
             u"QToolButton { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 5px; padding: 3px 7px; font-size: 10px; }"
             "QToolButton:hover { border-color: #1a7f8a; }"_qs);
-        connect(expBtn, &QToolButton::clicked, this, [this, fig]() {
-            if (m_setCatalog && m_setSubStack) {
-                m_setCatalog->openSetExplorer(fig);
+        connect(expBtn, &QToolButton::clicked, this, [this, saved = SavedItem(fig)]() {
+            const auto *item = saved.resolve();
+            if (item && m_setCatalog && m_setSubStack) {
+                m_setCatalog->openSetExplorer(item);
                 m_setSubStack->setCurrentIndex(1);
                 setMode(ModeSetFig);
             }
@@ -492,11 +555,14 @@ void CockpitBottomShelfWidget::rebuildVariants()
             ? u"QToolButton { background: #2b2416; color: #EEAC28; border: 1.5px solid #EEAC28; border-radius: 8px; padding: 4px; font-weight: 700; font-size: 10px; }"_qs
             : u"QToolButton { background: #1c2128; color: #e6edf3; border: 1px solid #30363d; border-radius: 8px; padding: 4px; font-size: 10px; }"
               "QToolButton:hover { border-color: #1a7f8a; }"_qs);
-        connect(btn, &QToolButton::clicked, this, [this, v]() {
+        connect(btn, &QToolButton::clicked, this, [this, saved = SavedItem(v)]() {
+            const auto *item = saved.resolve();
+            if (!item)
+                return;
             if (m_activeLot)
-                emit variantSwapRequested(m_activeLot, v);
+                emit variantSwapRequested(m_activeLot, item);
             else
-                emit itemQuickAddRequested(v, m_contextColor ? m_contextColor : v->defaultColor(), 1);
+                emit itemQuickAddRequested(item, m_contextColor ? m_contextColor : item->defaultColor(), 1);
         });
         m_varLayout->addWidget(btn, 0);
         ++m_variantCardCount;
@@ -685,8 +751,8 @@ void CockpitBottomShelfWidget::rebuildColors()
         btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         btn->setIcon(swatchIcon(col->color(), 14));
         btn->setIconSize(QSize(14, 14));
-        btn->setText(View::colorShortName(col));
-        btn->setToolTip(col->name());
+        btn->setText(detachedFromDatabase(View::colorShortName(col)));
+        btn->setToolTip(detachedFromDatabase(col->name()));
         btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         btn->setCursor(Qt::PointingHandCursor);
         const bool isCur = (m_activeLot && m_activeLot->color() == col);
@@ -694,9 +760,10 @@ void CockpitBottomShelfWidget::rebuildColors()
             ? u"QToolButton { background: #12263a; color: #ffffff; border: 1.5px solid #EEAC28; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px; }"_qs
             : u"QToolButton { background: #1c2128; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 4px 8px; font-size: 11px; }"
               "QToolButton:hover { border-color: #1a7f8a; }"_qs);
-        connect(btn, &QToolButton::clicked, this, [this, col]() {
-            if (m_activeLot)
-                emit colorPickedForLot(m_activeLot, col);
+        connect(btn, &QToolButton::clicked, this, [this, saved = SavedColor(col)]() {
+            const auto *color = saved.resolve();
+            if (color && m_activeLot)
+                emit colorPickedForLot(m_activeLot, color);
         });
         m_colorsLayout->addWidget(btn, 0);
         ++m_colorChipCount;

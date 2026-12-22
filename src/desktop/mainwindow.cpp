@@ -1126,6 +1126,7 @@ void MainWindow::createCentralWidget()
             lot->setCondition(cond);
             if (!remarks.isEmpty())
                 lot->setRemarks(remarks);
+            m_activeView->applyColorLockBeforeAdd(lot);
             toAdd.append(lot);
         }
         if (!toAdd.isEmpty())
@@ -1146,6 +1147,7 @@ void MainWindow::createCentralWidget()
         lot->setCondition(cond);
         if (!remarks.isEmpty())
             lot->setRemarks(remarks);
+        m_activeView->applyColorLockBeforeAdd(lot);
         m_activeView->model()->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
     };
 

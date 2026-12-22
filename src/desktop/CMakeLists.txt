@@ -125,6 +125,7 @@ qt_add_library(desktop_module STATIC
     cockpitbottomshelf.h
     cockpithelp.cpp
     cockpithelp.h
+    databaseresetguard.h
     sortingcockpit.cpp
     sortingcockpit.h
     systeminfodialog.cpp

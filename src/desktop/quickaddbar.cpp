@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 #include <QAbstractItemView>
@@ -307,8 +308,39 @@ QuickAddBar::QuickAddBar(QWidget *parent)
     connect(m_addDockButton, &QToolButton::clicked, this, &QuickAddBar::toggleAddItemsRequested);
     connect(m_scanButton, &QToolButton::clicked, this, &QuickAddBar::multiPartScanRequested);
 
+    m_resetGuard = new DatabaseResetGuard(this, [this]() { dropDatabasePointers(); },
+                                          [this]() { restoreDatabasePointers(); });
+
     populateColorsForItem(nullptr);
     languageChange();
+    updateAddEnabled();
+}
+
+bool QuickAddBar::isDatabaseResetting() const
+{
+    return m_resetGuard && m_resetGuard->isResetting();
+}
+
+void QuickAddBar::dropDatabasePointers()
+{
+    m_savedCurrentItem = SavedItem(m_currentItem);
+
+    m_searchTimer->stop();
+    dismissSuggestions();
+    m_currentItem = nullptr;
+    m_completerModel->clear();
+    populateColorsForItem(nullptr); // only clears the combo box while resetting
+    clearScanCandidates();
+    updateAddEnabled();
+}
+
+void QuickAddBar::restoreDatabasePointers()
+{
+    const uint colorId = m_lastColorId;
+
+    m_currentItem = std::exchange(m_savedCurrentItem, { }).resolve();
+    populateColorsForItem(m_currentItem);
+    selectColor(BrickLink::core()->color(colorId));
     updateAddEnabled();
 }
 
@@ -428,6 +460,8 @@ const BrickLink::Color *QuickAddBar::currentColor() const
 
 void QuickAddBar::selectItem(const BrickLink::Item *item)
 {
+    if (isDatabaseResetting())
+        item = nullptr;
     m_currentItem = item;
     m_updatingSearchText = true;
     if (item)
@@ -733,7 +767,7 @@ void QuickAddBar::populateColorsForItem(const BrickLink::Item *item)
     m_colorCombo->blockSignals(true);
     m_colorCombo->clear();
 
-    if (!BrickLink::core() || BrickLink::core()->colors().empty()) {
+    if (!BrickLink::core() || BrickLink::core()->colors().empty() || isDatabaseResetting()) {
         m_colorCombo->setEnabled(false);
         m_colorCombo->blockSignals(false);
         return;
@@ -932,6 +966,8 @@ void QuickAddBar::updateSuggestions()
 {
     const QString text = m_searchEdit->text().trimmed();
     m_completerModel->clear();
+    if (isDatabaseResetting())
+        return;
 
     if (text.isEmpty()) {
         m_currentItem = nullptr;
@@ -981,6 +1017,8 @@ const BrickLink::Item *QuickAddBar::resolveCurrentInput()
 {
     if (m_currentItem)
         return m_currentItem;
+    if (isDatabaseResetting())
+        return nullptr;
 
     const QString text = m_searchEdit->text().trimmed();
     if (text.isEmpty())
@@ -1177,6 +1215,11 @@ void QuickAddBar::clearScanCandidates()
 
 void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidates, const QImage &photo)
 {
+    if (isDatabaseResetting()) {
+        showScanMessage(tr("Database update in progress — try again"), true);
+        return;
+    }
+
     QVector<ScanCandidate> valid;
     valid.reserve(candidates.size());
     for (const auto &c : candidates) {
@@ -1842,7 +1885,8 @@ void QuickAddBar::toggleRecentDropdown()
 
 void QuickAddBar::showQuickAddHistory(bool force)
 {
-    if (!m_searchEdit || (!force && !m_searchEdit->text().trimmed().isEmpty()) || !BrickLink::core())
+    if (!m_searchEdit || (!force && !m_searchEdit->text().trimmed().isEmpty()) || !BrickLink::core()
+            || isDatabaseResetting())
         return;
     if (force && m_searchTimer)
         m_searchTimer->stop();
@@ -1893,11 +1937,12 @@ void QuickAddBar::hideHoverPreview()
     if (m_hoverPreview)
         m_hoverPreview->hide();
     m_hoverItem = nullptr;
+    m_hoverColor = nullptr;
 }
 
 void QuickAddBar::showHoverPreview(const BrickLink::Item *item, const BrickLink::Color *color, const QPoint &globalPos)
 {
-    if (!item)
+    if (!item || isDatabaseResetting())
         return;
     if (!m_hoverPreview) {
         m_hoverPreview = new QFrame(nullptr, Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint

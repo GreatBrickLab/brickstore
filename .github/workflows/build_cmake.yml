@@ -830,7 +830,7 @@ jobs:
   # in the release job moves all of a channel's revisions at once.
 
   publish-snap:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.repository == 'rgriebl/brickstore' && startsWith(github.ref, 'refs/tags/v')
     name: "Publish Snap"
     needs: [ build-snap-flatpak ]
     runs-on: ubuntu-24.04
@@ -860,7 +860,7 @@ jobs:
         release: edge
 
   publish-playstore:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.repository == 'rgriebl/brickstore' && startsWith(github.ref, 'refs/tags/v')
     name: "Publish PlayStore"
     needs: [ build-android ]
     runs-on: ubuntu-24.04
@@ -889,7 +889,7 @@ jobs:
 
   # altool is macOS only, so this needs a macOS runner even though it only uploads
   publish-appstore:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.repository == 'rgriebl/brickstore' && startsWith(github.ref, 'refs/tags/v')
     name: "Publish AppStore"
     needs: [ build-ios ]
     runs-on: macos-26
@@ -921,7 +921,7 @@ jobs:
   # snap and the PlayStore builds do, and withdrawing a submission that is
   # already in certification is tedious. Drop the flag to publish outright.
   publish-msstore:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.repository == 'rgriebl/brickstore' && startsWith(github.ref, 'refs/tags/v')
     name: "Publish MSStore"
     needs: [ build-windows-msix ]
     runs-on: windows-2022
@@ -952,7 +952,7 @@ jobs:
       shell: pwsh
 
   publish-backend-docker:
-    if: inputs.publish_docker || startsWith(github.ref, 'refs/tags/v')
+    if: github.repository == 'rgriebl/brickstore' && (inputs.publish_docker || startsWith(github.ref, 'refs/tags/v'))
     name: "Publish Docker"
     needs: [ build-backend-docker ]
     runs-on: ubuntu-24.04
@@ -973,7 +973,7 @@ jobs:
         docker push "$DOCKER_USER/brickstore-backend:$BUILD_NUMBER"
 
   publish-docs:
-    if: inputs.publish_docs || startsWith(github.ref, 'refs/tags/v')
+    if: github.repository == 'rgriebl/brickstore' && (inputs.publish_docs || startsWith(github.ref, 'refs/tags/v'))
     name: "Publish Documentation"
     needs: [ build-backend ]
     runs-on: ubuntu-24.04
@@ -1000,7 +1000,7 @@ jobs:
   #################################################
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.repository == 'rgriebl/brickstore' && startsWith(github.ref, 'refs/tags/v')
     name: "Release"
     needs: [ build-windows, build-windows-installer, build-windows-msix, build-appimage, build-snap-flatpak,
              build-macos, build-android, build-ios, build-debian, build-backend,

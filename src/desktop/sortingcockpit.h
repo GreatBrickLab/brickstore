@@ -18,6 +18,7 @@
 
 #include "bricklink/global.h"
 #include "scanner/core.h"
+#include "desktop/databaseresetguard.h"
 #include "desktop/view.h"
 
 QT_FORWARD_DECLARE_CLASS(QBoxLayout)
@@ -423,6 +424,11 @@ private:
         bool handled = false;
     };
 
+    // Database updates: no Item, Color or Lot pointer may survive those
+    bool isDatabaseResetting() const;
+    void dropDatabasePointers();
+    void restoreDatabasePointers();
+
     void disconnectModel();
     QWidget *buildAnalyticsPage();
     QWidget *buildScanPage();
@@ -584,4 +590,17 @@ private:
     QPushButton *m_openClassicCatalogBtn = nullptr;
     const BrickLink::Item *m_catSelectedItem = nullptr;
     QVector<const BrickLink::Item *> m_catResults;
+
+    struct SavedCandidate {
+        SavedItem item;
+        SavedColor color;
+        double score = 0.0;
+    };
+    struct SavedMultiPart {
+        SavedItem item;
+        SavedColor color;
+        QVector<SavedCandidate> candidates;
+    };
+    QVector<SavedMultiPart> m_savedMpParts; // same indexes as m_mpParts
+    DatabaseResetGuard *m_resetGuard = nullptr;
 };
