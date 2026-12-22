@@ -306,7 +306,13 @@ void CockpitBottomShelfWidget::setActiveLot(BrickLink::Lot *lot)
     m_activeLot = lot;
     if (lot && lot->item()) {
         setContextItem(lot->item(), lot->color());
+        m_contextFromLot = true;
     } else {
+        // Without this, clicking on a variant would quick-add it, if no lot is selected
+        if (std::exchange(m_contextFromLot, false)) {
+            m_contextItem = nullptr;
+            m_contextColor = nullptr;
+        }
         refreshAll();
     }
 }
@@ -315,6 +321,7 @@ void CockpitBottomShelfWidget::setContextItem(const BrickLink::Item *item, const
 {
     if (isDatabaseResetting())
         return;
+    m_contextFromLot = false;
     m_contextItem = item;
     m_contextColor = color ? color : (item ? item->defaultColor() : nullptr);
 

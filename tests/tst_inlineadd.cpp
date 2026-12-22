@@ -4306,6 +4306,7 @@ private slots:
         lot->setRemarks(u"A1-05"_qs);
         model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
         view->setLatestRow(0);
+        view->selectLot(lot); // the colors dock only has a target, if a row is selected
         mw->cockpitColorsDock()->setVisible(true);
         waitMs(100);
         auto *picker = mw->cockpitColorPickerWidget();
@@ -4654,6 +4655,7 @@ private slots:
                 lot3003 = l;
         }
         QVERIFY(lot3003);
+        view->selectLot(lot3003); // the colors dock always switches back to the selected lot
         mw->cockpitColorsDock()->setVisible(true);
         waitMs(60);
         auto *picker = mw->cockpitColorPickerWidget();
@@ -4731,6 +4733,7 @@ private slots:
                 if (l->item() == p3003 && l->color() == white && l->remarks() == u"a0001-1a"_qs)
                     lot3003 = l;
             }
+            view->selectLot(lot3003);
             picker->setTarget(view, lot3003);
             View::refreshAllColorPickers();
             waitMs(60);
@@ -6705,7 +6708,10 @@ private slots:
 
         // Minifig Explorer + inline Part Out Fig with Replace Fig checked
         auto *figLot = new BrickLink::Lot(testFig, testFig->defaultColor());
+        figLot->setQuantity(1);
         model->addLots({ figLot }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(40);
+        view->selectLot(figLot); // only a selected lot is replaced
         waitMs(40);
         const int rowsWithFig = model->rowCount();
         cat->openSetExplorer(testFig);
@@ -7558,6 +7564,8 @@ private slots:
         auto *view = mw->activeView();
         QVERIFY(view && view->model());
         auto *model = view->model();
+        const bool autoPrice = view->isAutoPriceEnabled();
+        view->setAutoPriceEnabled(false); // auto-prices are undo commands as well
         view->setColorLock(false);
         clearModel(model);
 
@@ -7594,6 +7602,7 @@ private slots:
 
         view->setColorLock(false);
         clearModel(model);
+        view->setAutoPriceEnabled(autoPrice);
         mw->setSortingCockpitMode(false);
     }
 
@@ -7607,6 +7616,8 @@ private slots:
         QVERIFY(view && view->model());
         auto *model = view->model();
         auto *undo = model->undoStack();
+        const bool autoPrice = view->isAutoPriceEnabled();
+        view->setAutoPriceEnabled(false); // auto-prices are undo commands as well
         view->setColorLock(false);
         clearModel(model);
 
@@ -7684,7 +7695,699 @@ private slots:
 
         view->setColorLock(false);
         clearModel(model);
+        view->setAutoPriceEnabled(autoPrice);
         mw->setSortingCockpitMode(false);
+    }
+
+    // 2a-H1: changing the last scan must only affect the scanned pieces, if they were merged
+    void testMergedScanOnlyChangesScannedQuantity()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+        auto *view = mw->activeView();
+        auto *qab = mw->quickAddBar();
+        QVERIFY(view && view->model() && qab);
+        auto *model = view->model();
+        auto *undo = model->undoStack();
+        const bool autoPrice = view->isAutoPriceEnabled();
+        view->setAutoPriceEnabled(false); // only the scan itself should end up on the undo stack
+        const bool autoColor = view->isAutoApplyColorEnabled();
+        view->setAutoApplyColorEnabled(true); // the scan has to match the color of the existing lot
+        view->setColorLock(false);
+        clearModel(model);
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *lbg = BrickLink::core()->color(86);
+        QVERIFY(p3001 && p3003 && red && lbg);
+
+        qab->setActiveDrawer(u"L1"_qs);
+        QCOMPARE(view->activeDrawer(), u"L1"_qs);
+        auto *existing = new BrickLink::Lot(p3001, red);
+        existing->setQuantity(50);
+        existing->setCondition(BrickLink::Condition::Used);
+        existing->setRemarks(u"L1"_qs);
+        existing->setPrice(0.5);
+        model->addLots({ existing }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(40);
+
+        qab->setMergeEnabled(true);
+        qab->setCondition(BrickLink::Condition::Used);
+        qab->setQuantity(1);
+        qab->selectItem(p3001);
+        qab->selectColor(red);
+        qab->setAutoAddOnScan(true);
+        qab->applyScannedCandidates({ { p3001, red, 0.9 }, { p3003, red, 0.5 } });
+        waitMs(60);
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(existing->quantity(), 51);
+        QCOMPARE(view->lastPhoneScanLot(), existing);
+        const int merged = undo->index();
+
+        auto verifySplit = [&](const BrickLink::Item *item, const BrickLink::Color *color) {
+            QCOMPARE(model->rowCount(), 2);
+            QCOMPARE(undo->index(), merged + 1);
+            QCOMPARE(existing->item(), p3001);
+            QCOMPARE(existing->color(), red);
+            QCOMPARE(existing->quantity(), 50);
+            QCOMPARE(existing->price(), 0.5);
+            const auto *scanned = view->lastPhoneScanLot();
+            QVERIFY(scanned && (scanned != existing));
+            QCOMPARE(scanned->item(), item);
+            QCOMPARE(scanned->color(), color);
+            QCOMPARE(scanned->quantity(), 1);
+            QCOMPARE(scanned->remarks(), u"L1"_qs);
+        };
+        auto undoAndVerifyMerged = [&]() {
+            undo->undo();
+            waitMs(40);
+            QCOMPARE(model->rowCount(), 1);
+            QCOMPARE(existing->item(), p3001);
+            QCOMPARE(existing->color(), red);
+            QCOMPARE(existing->quantity(), 51);
+        };
+
+        // Swapping to the runner-up
+        QVERIFY(qab->cycleNextMatch());
+        waitMs(40);
+        verifySplit(p3003, red);
+        undoAndVerifyMerged();
+
+#if defined(BS_HAS_PHONE_CAMERA)
+        // The phone's color bar
+        QVERIFY(qab->startPhoneCameraServer());
+        QVERIFY(qab->phoneCameraServer());
+        emit qab->phoneCameraServer()->actionRequested(u"set_color"_qs, 86);
+        waitMs(40);
+        verifySplit(p3001, lbg);
+
+        // Another color changes the already split off lot, instead of splitting again
+        emit qab->phoneCameraServer()->actionRequested(u"set_color"_qs, 7);
+        waitMs(40);
+        QCOMPARE(model->rowCount(), 2);
+        QCOMPARE(existing->color(), red);
+        QCOMPARE(existing->quantity(), 50);
+        QCOMPARE(view->lastPhoneScanLot()->color(), BrickLink::core()->color(7));
+        undo->undo();
+        undoAndVerifyMerged();
+        qab->stopPhoneCamera();
+#endif
+
+        qab->setAutoAddOnScan(false);
+        qab->clearScanCandidates();
+        clearModel(model);
+        view->setAutoApplyColorEnabled(autoColor);
+        view->setAutoPriceEnabled(autoPrice);
+        mw->setSortingCockpitMode(false);
+    }
+
+    // 2a-H2: scans that arrive while the drawer prompt is open
+    void testScansDuringDrawerPrompt()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+        const QPointer<View> view = mw->activeView();
+        auto *qab = mw->quickAddBar();
+        auto *inspector = mw->cockpitInspector();
+        QVERIFY(view && view->model() && qab && inspector && Scanner::core());
+        auto *model = view->model();
+        const bool autoPrice = view->isAutoPriceEnabled();
+        view->setAutoPriceEnabled(false);
+        view->setColorLock(false);
+        clearModel(model);
+
+        const auto *p3001 = findPart("3001");
+        const auto *p3003 = findPart("3003");
+        const auto *p3004 = findPart("3004");
+        const auto *p3020 = findPart("3020");
+        const auto *red = BrickLink::core()->color(5);
+        const auto *blue = BrickLink::core()->color(7);
+        QVERIFY(p3001 && p3003 && p3004 && p3020 && red && blue);
+
+        auto resetDrawer = [&]() {
+            clearModel(model);
+            qab->setActiveDrawer(QString());
+            view->setActiveDrawer(QString());
+            view->setAllowEmptyDrawer(false);
+            view->setInteractiveEmptyDrawerPrompt(true);
+        };
+        int prompts = 0;
+        // Calls fn while the prompt is open, then either enters a drawer or cancels
+        auto duringPrompt = [&](const std::function<void()> &fn, bool accept) {
+            QTimer::singleShot(100, this, [&prompts, fn, accept]() {
+                if (!View::isDrawerPromptOpen())
+                    return;
+                const QPointer<QWidget> dlg = QApplication::activeModalWidget();
+                if (!dlg)
+                    return;
+                ++prompts;
+                if (fn)
+                    fn();
+                QCoreApplication::processEvents();
+                if (dlg != QApplication::activeModalWidget())
+                    prompts += 100; // a nested prompt
+                auto *edit = dlg->findChild<QLineEdit *>();
+                auto *buttons = dlg->findChild<QDialogButtonBox *>();
+                if (accept && edit) {
+                    edit->setText(u"P1"_qs);
+                    QTest::keyClick(edit, Qt::Key_Return);
+                } else if (buttons) {
+                    buttons->button(QDialogButtonBox::Cancel)->click();
+                }
+            });
+        };
+        auto lotFor = [&](const BrickLink::Item *item) -> BrickLink::Lot * {
+            for (auto *lot : model->lots()) {
+                if (lot->item() == item)
+                    return lot;
+            }
+            return nullptr;
+        };
+
+        // 1. A second scan has to wait, and both lots keep their own candidates
+        qab->setMergeEnabled(true);
+        qab->setQuantity(1);
+        qab->setAutoAddOnScan(true);
+        resetDrawer();
+        int rowsDuringPrompt = -1;
+        duringPrompt([&]() {
+            qab->applyScannedCandidates({ { p3003, blue, 0.8 }, { p3020, blue, 0.4 }, { p3004, blue, 0.3 } });
+            rowsDuringPrompt = model->rowCount();
+        }, true);
+        qab->applyScannedCandidates({ { p3001, red, 0.9 }, { p3004, red, 0.5 } });
+        waitMs(200);
+        QCOMPARE(prompts, 1);
+        QCOMPARE(rowsDuringPrompt, 0);
+        QCOMPARE(model->rowCount(), 2);
+        QVERIFY(lotFor(p3001) && lotFor(p3003));
+        QCOMPARE(lotFor(p3001)->remarks(), u"P1"_qs);
+        QCOMPARE(lotFor(p3003)->remarks(), u"P1"_qs);
+        const auto metaA = view->lotScanMeta(lotFor(p3001));
+        const auto metaB = view->lotScanMeta(lotFor(p3003));
+        QCOMPARE(metaA.candidates.size(), 2);
+        QCOMPARE(metaA.candidates.at(1).item, p3004);
+        QCOMPARE(metaB.candidates.size(), 3);
+        QCOMPARE(metaB.candidates.at(1).item, p3020);
+        QCOMPARE(qab->lastCandidates().constFirst().item, p3003);
+
+        // 2. A scan that was started for another document isn't added to this one
+        clearModel(model);
+        const View::ScanTarget target(view);
+        Document *doc2 = Document::create();
+        QVERIFY(doc2);
+        waitMs(150);
+        const QPointer<View> view2 = mw->activeView();
+        QVERIFY(view2 && (view2 != view));
+        view2->setAllowEmptyDrawer(true);
+        qab->applyScannedCandidates({ { p3001, red, 0.9 } }, { }, target);
+        waitMs(60);
+        QCOMPARE(view2->model()->rowCount(), 0);
+        QCOMPARE(model->rowCount(), 0);
+        qab->applyScannedCandidates({ { p3001, red, 0.9 } }, { }, View::ScanTarget(view2));
+        waitMs(60);
+        QCOMPARE(view2->model()->rowCount(), 1);
+        QCOMPARE(model->rowCount(), 0);
+        doc2->close(true);
+        QTRY_VERIFY(!view2);
+        QTRY_COMPARE(mw->activeView(), view.data());
+        QVERIFY(!View::ScanTarget(target).matches(nullptr));
+
+        // 3. The Multi-Part Mat
+        QImage mat(400, 300, QImage::Format_RGB32);
+        mat.fill(QColor(240, 240, 240));
+        for (int y = 60; y < 140; ++y) {
+            for (int x = 50; x < 140; ++x)
+                mat.setPixelColor(x, y, QColor(200, 30, 30));
+        }
+        for (int y = 160; y < 260; ++y) {
+            for (int x = 230; x < 340; ++x)
+                mat.setPixelColor(x, y, QColor(20, 70, 200));
+        }
+        Scanner::Core::DetailedScanResult result;
+        result.items.append({ p3001, 0.95, { }, { }, { } });
+        result.items.append({ p3004, 0.40, { }, { }, { } });
+        result.colors.append({ red, 0.9, { }, { } });
+        // The ids of the scans are not public, but results for unknown ids are ignored
+        auto finishAllScans = [&result]() {
+            for (uint id = 1; id < 1000; ++id)
+                emit Scanner::core()->detailedScanFinished(id, result);
+        };
+
+        // The second part has to wait for the prompt of the first one, and is merged after that
+        resetDrawer();
+        prompts = 0;
+        QCOMPARE(inspector->processMultiPartImage(mat), 2);
+        duringPrompt({ }, true);
+        finishAllScans();
+        waitMs(200);
+        QCOMPARE(prompts, 1);
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(model->lots().constFirst()->quantity(), 2);
+        QCOMPARE(view->lotScanMeta(model->lots().constFirst()).candidates.size(), 2);
+
+        // A new photo replaces all the parts while the prompt is open
+        resetDrawer();
+        prompts = 0;
+        QCOMPARE(inspector->processMultiPartImage(mat), 2);
+        QImage empty(400, 300, QImage::Format_RGB32);
+        empty.fill(QColor(240, 240, 240));
+        duringPrompt([&]() { inspector->processMultiPartImage(empty); }, true);
+        finishAllScans();
+        waitMs(200);
+        QCOMPARE(prompts, 1);
+        QCOMPARE(inspector->multiPartDetectedCount(), 0);
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(model->lots().constFirst()->quantity(), 1);
+
+        qab->setAutoAddOnScan(false);
+        qab->clearScanCandidates();
+        clearModel(model);
+        qab->setActiveDrawer(u"L1"_qs);
+        view->setAutoPriceEnabled(autoPrice);
+        mw->setSortingCockpitMode(false);
+    }
+
+    // 2a-H3: no alternates, multiplied by the quantity of the set, only the selected set is replaced
+    void testPartOutSetQuantitiesAndReplace()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+        auto *view = mw->activeView();
+        QVERIFY(view && view->model() && mw->cockpitInspector());
+        auto *catalog = mw->cockpitInspector()->catalogSidebar();
+        QVERIFY(catalog);
+        auto *model = view->model();
+        auto *undo = model->undoStack();
+        const bool autoPrice = view->isAutoPriceEnabled();
+        view->setAutoPriceEnabled(false);
+        view->setColorLock(false);
+        clearModel(model);
+
+        const BrickLink::Item *set = nullptr;
+        for (const auto &it : BrickLink::core()->items()) {
+            if ((it.itemTypeId() != 'S') || (it.consistsOf().size() > 200))
+                continue;
+            bool alternate = false, extra = false, counterPart = false;
+            for (const auto &co : it.consistsOf()) {
+                alternate = alternate || co.isAlternate();
+                counterPart = counterPart || co.isCounterPart();
+                extra = extra || (co.isExtra() && !co.isAlternate() && !co.isCounterPart());
+            }
+            if (alternate && counterPart && extra) {
+                set = &it;
+                break;
+            }
+        }
+        QVERIFY2(set, "The database needs a set with alternates, counterparts and extras");
+
+        using Key = std::tuple<const BrickLink::Item *, const BrickLink::Color *, bool>;
+        auto expected = [set](bool withExtras, int multiplier) {
+            QMap<Key, int> parts;
+            for (const auto &co : set->consistsOf()) {
+                if (co.item() && !co.isAlternate() && !co.isCounterPart() && (withExtras || !co.isExtra()))
+                    parts[{ co.item(), co.color(), co.isExtra() }] += co.quantity() * multiplier;
+            }
+            return parts;
+        };
+        for (bool withExtras : { true, false }) {
+            QMap<Key, int> collected;
+            for (const auto &e : CatalogSidebarWidget::collectInventory(set, withExtras, false))
+                collected[{ e.item, e.color, e.isExtra }] += e.quantity;
+            QVERIFY(collected == expected(withExtras, 1));
+        }
+
+        // The same set twice: the first one isn't selected
+        auto addSet = [&](int quantity) {
+            auto *lot = new BrickLink::Lot(set, set->defaultColor());
+            lot->setQuantity(quantity);
+            model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+            return lot;
+        };
+        auto *otherLot = addSet(1);
+        auto *selectedLot = addSet(3);
+        view->selectLot(selectedLot);
+        waitMs(80);
+        QCOMPARE(view->selectedLots(), BrickLink::LotList { selectedLot });
+        const int before = undo->index();
+
+        catalog->openSetExplorer(set);
+        catalog->setPartOutIncludeExtras(true);
+        catalog->setPartOutReplaceSet(true);
+        catalog->triggerPartOutSet();
+        waitMs(80);
+        QCOMPARE(undo->index(), before + 1);
+        QVERIFY(model->lots().contains(otherLot));
+        QVERIFY(!model->lots().contains(selectedLot));
+        QMap<Key, int> added;
+        for (const auto *lot : model->lots()) {
+            if (lot != otherLot)
+                added[{ lot->item(), lot->color(), lot->status() == BrickLink::Status::Extra }] += lot->quantity();
+        }
+        QVERIFY(added == expected(true, 3));
+
+        undo->undo();
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 2);
+        QVERIFY(model->lots().contains(otherLot));
+        QVERIFY(model->lots().contains(selectedLot));
+        QCOMPARE(selectedLot->quantity(), 3);
+
+        // Nothing selected: nothing is removed
+        view->document()->selectNone();
+        waitMs(40);
+        catalog->openSetExplorer(set);
+        catalog->triggerPartOutSet();
+        waitMs(80);
+        QVERIFY(model->lots().contains(otherLot));
+        QVERIFY(model->lots().contains(selectedLot));
+        QVERIFY(model->rowCount() > 2);
+
+        catalog->setPartOutReplaceSet(false);
+        catalog->exitSetExplorer();
+        clearModel(model);
+        view->setAutoPriceEnabled(autoPrice);
+        mw->setSortingCockpitMode(false);
+    }
+
+    // 2a-H4: without a selection, color and variant clicks must not change (or add) anything
+    void testColorAndVariantClicksNeedSelection()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::BottomShelfStudio);
+        waitMs(100);
+        auto *view = mw->activeView();
+        auto *shelf = mw->cockpitBottomShelfWidget();
+        QVERIFY(view && view->model() && shelf);
+        auto *model = view->model();
+        auto *undo = model->undoStack();
+        const bool autoPrice = view->isAutoPriceEnabled();
+        view->setAutoPriceEnabled(false);
+        view->setColorLock(false);
+        clearModel(model);
+
+        const auto *red = BrickLink::core()->color(5);
+        const auto *blue = BrickLink::core()->color(7);
+        auto *first = addToView(view, "3001", red);
+        auto *second = addToView(view, "3002", red);
+        QVERIFY(first && second);
+
+        auto clickColor = [&]() {
+            shelf->setMode(CockpitBottomShelfWidget::ModeColors);
+            waitMs(40);
+            if (auto *chip = shelf->findChild<QToolButton *>(u"BottomShelfColorChip_7"_qs))
+                chip->click();
+            waitMs(40);
+        };
+
+        view->selectLot(second);
+        waitMs(80);
+        clickColor();
+        QCOMPARE(second->color(), blue);
+        QCOMPARE(first->color(), red);
+        shelf->setMode(CockpitBottomShelfWidget::ModeVariants);
+        waitMs(40);
+        QVERIFY(shelf->variantCardCount() > 0);
+
+        const int before = undo->index();
+        view->document()->selectNone();
+        waitMs(80);
+        QVERIFY(view->selectedLots().isEmpty());
+        clickColor();
+        shelf->setMode(CockpitBottomShelfWidget::ModeVariants);
+        waitMs(40);
+        QCOMPARE(shelf->variantCardCount(), 0);
+        QCOMPARE(undo->index(), before);
+        QCOMPARE(model->rowCount(), 2);
+        QCOMPARE(first->color(), red);
+        QCOMPARE(second->color(), blue);
+
+        clearModel(model);
+        view->setAutoPriceEnabled(autoPrice);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        waitMs(60);
+        mw->setSortingCockpitMode(false);
+    }
+
+    // 2b-H1: auto-prices are normal, undoable changes. 2b-H2: only for the lots that were changed
+    void testAutoPriceUndoAndScope()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+        auto *view = mw->activeView();
+        QVERIFY(view && view->model());
+        auto *model = view->model();
+        auto *undo = model->undoStack();
+        const bool autoPrice = view->isAutoPriceEnabled();
+        view->setColorLock(false);
+        clearModel(model);
+        view->setAutoPriceEnabled(true);
+
+        const auto *red = BrickLink::core()->color(5);
+        const auto *blue = BrickLink::core()->color(7);
+        double price = 0;
+        view->setAutoPriceResolverForTesting([&price](const BrickLink::Item *, const BrickLink::Color *,
+                                                      BrickLink::Condition) { return price; });
+
+        QVector<BrickLink::Lot *> lots;
+        for (const char *id : { "3001", "3002", "3003", "3004", "3020" })
+            lots.append(addToView(view, id, red));
+        QVERIFY(!lots.contains(nullptr));
+        waitMs(60);
+        for (const auto *lot : std::as_const(lots))
+            QCOMPARE(lot->price(), 0.);
+
+        auto setColor = [&](BrickLink::Lot *lot, const BrickLink::Color *color) {
+            BrickLink::Lot updated(*lot);
+            updated.setColor(color);
+            model->changeLot(lot, updated);
+        };
+
+        // The document is modified by an auto-price, and undo restores the saved state
+        price = 0.25;
+        model->unsetModified();
+        QVERIFY(!model->isModified());
+        int index = undo->index();
+        view->requestAutoPriceForLot(lots.at(0));
+        waitMs(60);
+        QCOMPARE(lots.at(0)->price(), 0.25);
+        QCOMPARE(undo->index(), index + 1);
+        QVERIFY(model->isModified());
+        undo->undo();
+        waitMs(80);
+        QCOMPARE(lots.at(0)->price(), 0.); // and it stays that way
+        QVERIFY(undo->canRedo());
+        QVERIFY(!model->isModified());
+        undo->redo();
+        waitMs(60);
+        QCOMPARE(lots.at(0)->price(), 0.25);
+        QVERIFY(!view->isLotManuallyPriced(lots.at(0)));
+
+        // Changing the first and the last row is reported as one big range
+        setColor(lots.at(0), blue);
+        setColor(lots.at(4), blue);
+        waitMs(80);
+        QCOMPARE(lots.at(4)->price(), 0.25);
+        for (int i = 1; i <= 3; ++i) {
+            QCOMPARE(lots.at(i)->price(), 0.);
+            QVERIFY(!view->isLotManuallyPriced(lots.at(i)));
+        }
+
+        // The price belongs to the edit that asked for it: a single undo step for both
+        undo->undo();
+        waitMs(80);
+        QCOMPARE(lots.at(4)->color(), red);
+        QCOMPARE(lots.at(4)->price(), 0.);
+        undo->redo();
+        waitMs(80);
+        QCOMPARE(lots.at(4)->color(), blue);
+        QCOMPARE(lots.at(4)->price(), 0.25);
+        QVERIFY(!undo->canRedo());
+
+        // Changes of the whole model, like toggling the error indicators
+        index = undo->index();
+        model->setLotFlagsMask({ 0, 0 });
+        waitMs(60);
+        model->setLotFlagsMask({ ~quint64(0), ~quint64(0) });
+        waitMs(60);
+        QCOMPARE(undo->index(), index);
+        for (int i = 1; i <= 3; ++i) {
+            QCOMPARE(lots.at(i)->price(), 0.);
+            QVERIFY(!view->isLotManuallyPriced(lots.at(i)));
+        }
+
+        // Prices wait for the end of a macro ...
+        model->beginMacro();
+        setColor(lots.at(1), blue);
+        view->requestAutoPriceForLot(lots.at(2));
+        waitMs(80);
+        QCOMPARE(lots.at(1)->price(), 0.);
+        QCOMPARE(lots.at(2)->price(), 0.);
+        model->endMacro(u"Test"_qs);
+        waitMs(80);
+        QCOMPARE(lots.at(1)->price(), 0.25);
+        QCOMPARE(lots.at(2)->price(), 0.25);
+
+        // ... and never throw away the commands that can be redone
+        setColor(lots.at(4), red);
+        undo->undo();
+        QVERIFY(undo->canRedo());
+        const int count = undo->count();
+        view->requestAutoPriceForLot(lots.at(3));
+        waitMs(80);
+        QCOMPARE(lots.at(3)->price(), 0.);
+        QCOMPARE(undo->count(), count);
+        undo->redo();
+        waitMs(80);
+        QCOMPARE(lots.at(4)->color(), red);
+        QCOMPARE(lots.at(3)->price(), 0.25);
+
+        // The same for an added lot, ...
+        index = undo->index();
+        auto *added = addToView(view, "3005", red);
+        QVERIFY(added);
+        waitMs(80);
+        QCOMPARE(added->price(), 0.25);
+        QCOMPARE(undo->index(), index + 1);
+        undo->undo();
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 5);
+        QCOMPARE(undo->index(), index);
+        undo->redo();
+        waitMs(80);
+        QCOMPARE(added->price(), 0.25);
+
+        // ... and for a scan that is split off from the lot it was merged into (a macro)
+        auto *scan = new BrickLink::Lot(findPart("3005"), red);
+        scan->setQuantity(1);
+        scan->setCondition(BrickLink::Condition::Used);
+        scan->setRemarks(u"L1"_qs);
+        QVERIFY(view->addLotWithDrawer(scan, true));
+        waitMs(80);
+        QCOMPARE(added->quantity(), 2);
+        index = undo->index();
+        view->setLastPhoneScanLot(view->lastAddedLot(), view->lastAddMergedQuantity());
+        QVERIFY(view->changeLastPhoneScanLot(findPart("3010"), red));
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 7);
+        QCOMPARE(view->lastPhoneScanLot()->price(), 0.25);
+        QCOMPARE(undo->index(), index + 1);
+        undo->undo();
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 6);
+        QCOMPARE(added->quantity(), 2);
+        QCOMPARE(added->item(), findPart("3005"));
+
+        view->setAutoPriceResolverForTesting(nullptr);
+        clearModel(model);
+        view->setAutoPriceEnabled(autoPrice);
+        mw->setSortingCockpitMode(false);
+    }
+
+    // 2b-H3: Select All and everything that works on the selection must skip the hidden rows
+    void testBulkActionsSkipHiddenRows()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+        auto *view = mw->activeView();
+        QVERIFY(view && view->model());
+        auto *model = view->model();
+        const bool autoPrice = view->isAutoPriceEnabled();
+        view->setAutoPriceEnabled(false);
+        view->setRemarkLockEnabled(false);
+        view->setColorLock(false);
+        clearModel(model);
+
+        const auto *red = BrickLink::core()->color(5);
+        QVector<BrickLink::Lot *> lots;
+        for (const char *id : { "3001", "3002", "3003", "3004" }) {
+            auto *lot = new BrickLink::Lot(findPart(id), red);
+            lot->setQuantity(1);
+            lot->setRemarks((lots.size() % 2) ? u"D2"_qs : u"D1"_qs);
+            model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+            lots.append(lot);
+        }
+        waitMs(60);
+        auto isSelectionD1 = [&]() {
+            const auto sel = view->selectedLots();
+            return (sel.size() == 2) && sel.contains(lots.at(0)) && sel.contains(lots.at(2));
+        };
+
+        // Without a filter, everything is selected. Filtering then reduces the selection.
+        view->document()->selectAll();
+        waitMs(60);
+        QCOMPARE(view->selectedLots().size(), 4);
+        view->setDrawerFilter(u"D1"_qs);
+        waitMs(60);
+        QVERIFY(isSelectionD1());
+
+        view->document()->selectNone();
+        waitMs(40);
+        view->document()->selectAll();
+        waitMs(60);
+        QVERIFY(isSelectionD1());
+
+        QVERIFY(view->softDeleteSelectedLots());
+        waitMs(60);
+        for (int i = 0; i < 4; ++i)
+            QCOMPARE(lots.at(i)->status() == BrickLink::Status::Exclude, (i % 2) == 0);
+        model->undoStack()->undo();
+        waitMs(60);
+        QCOMPARE(lots.at(0)->status(), BrickLink::Status::Include);
+
+        view->document()->selectAll();
+        waitMs(40);
+        view->setActiveDrawer(u"D3"_qs);
+        QVERIFY(view->assignActiveDrawerToSelectedLots());
+        waitMs(60);
+        for (int i = 0; i < 4; ++i)
+            QCOMPARE(lots.at(i)->remarks(), (i % 2) ? u"D2"_qs : u"D3"_qs);
+        model->undoStack()->undo();
+        waitMs(60);
+        QCOMPARE(lots.at(0)->remarks(), u"D1"_qs);
+
+        // A real delete
+        view->setDrawerFilter(u"D1"_qs);
+        view->document()->selectAll();
+        waitMs(60);
+        view->document()->remove();
+        waitMs(60);
+        QCOMPARE(model->rowCount(), 2);
+        QVERIFY(model->lots().contains(lots.at(1)) && model->lots().contains(lots.at(3)));
+        model->undoStack()->undo();
+        waitMs(60);
+        QCOMPARE(model->rowCount(), 4);
+        view->clearDrawerFilter();
+
+        // The same for collapsed groups
+        view->document()->selectNone();
+        view->setGroupBy(View::GroupBy::Remarks);
+        view->setGroupCollapsed(u"D2"_qs, true);
+        waitMs(60);
+        view->document()->selectAll();
+        waitMs(60);
+        QVERIFY(isSelectionD1());
+        view->setGroupCollapsed(u"D2"_qs, false);
+        view->setGroupBy(View::GroupBy::None);
+
+        clearModel(model);
+        view->setAutoPriceEnabled(autoPrice);
+        mw->setSortingCockpitMode(false);
+    }
+
+    // 2b-H6: updates come from the fork, but the data is still provided by upstream
+    void testUpdateAndDataUrls()
+    {
+        const auto *app = Application::inst();
+        QCOMPARE(app->gitHubUrl(), u"github.com/GreatBrickLab/brickstore"_qs);
+        QCOMPARE(app->databaseUrl(), u"github.com/rgriebl/brickstore-database/releases/latest/download"_qs);
+        QCOMPARE(app->ldrawUrl(), u"github.com/rgriebl/brickstore-ldraw/releases/latest/download"_qs);
     }
 
     // 2a-C1: the catalog built before the database was there has to be filled by the reset, and a

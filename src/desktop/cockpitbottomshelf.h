@@ -93,6 +93,7 @@ private:
     BrickLink::Lot *m_activeLot = nullptr;
     const BrickLink::Item *m_contextItem = nullptr;
     const BrickLink::Color *m_contextColor = nullptr;
+    bool m_contextFromLot = false; // the context has to go away with the selection
     Mode m_mode = ModeSetFig;
     bool m_applyingTheme = false;
 

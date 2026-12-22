@@ -360,9 +360,9 @@ void QuickAddBar::attach(View *view)
         disconnect(m_view, &View::activeDrawerChanged, this, nullptr);
 
     m_view = view;
-    m_lastAutoAddedLot = nullptr;
+    m_lastScanWasAutoAdded = false;
     if (m_view && m_view->model()) {
-        auto clearLot = [this]() { m_lastAutoAddedLot = nullptr; };
+        auto clearLot = [this]() { m_lastScanWasAutoAdded = false; };
         m_modelConns.append(connect(m_view->model(), &QAbstractItemModel::rowsRemoved, this, clearLot));
         m_modelConns.append(connect(m_view->model(), &QAbstractItemModel::modelReset, this, clearLot));
     }
@@ -1060,12 +1060,14 @@ bool QuickAddBar::addCurrentItem()
     if ((!m_view || m_view->isDrawerModeEnabled()) && !m_drawerEdit->text().trimmed().isEmpty())
         lot->setRemarks(m_drawerEdit->text().trimmed());
 
-    if (!m_view->addLotWithDrawer(lot, m_mergeCheck->isChecked()))
+    // This may open the drawer prompt: anything can happen in there, including a change of m_view
+    const QPointer<View> view = m_view;
+    if (!view->addLotWithDrawer(lot, m_mergeCheck->isChecked()) || !view)
         return false; // cancelled by the Cockpit empty-drawer guard
 
     // Preserve Brickognize scan candidates & recommended color even when Auto-Add is OFF
     if (!m_lastCandidates.isEmpty()) {
-        if (auto *addedLot = m_view->lastAddedLot()) {
+        if (auto *addedLot = view->lastAddedLot()) {
             bool matchesScan = false;
             for (const auto &c : std::as_const(m_lastCandidates)) {
                 if (c.item == item) {
@@ -1078,7 +1080,7 @@ bool QuickAddBar::addCurrentItem()
                 viewCands.reserve(m_lastCandidates.size());
                 for (const auto &c : std::as_const(m_lastCandidates))
                     viewCands.append(View::LotScanCandidate { c.item, c.color, c.score });
-                m_view->setLotScanCandidates(addedLot, viewCands, m_lastScanPhoto);
+                view->setLotScanCandidates(addedLot, viewCands, m_lastScanPhoto);
             }
         }
     }
@@ -1152,10 +1154,14 @@ void QuickAddBar::setAutoAddOnScan(bool enabled)
         m_phoneCamera->setAutoAddEnabled(enabled);
 }
 
+BrickLink::Lot *QuickAddBar::lastAutoAddedLot() const
+{
+    return (m_view && m_lastScanWasAutoAdded) ? m_view->lastPhoneScanLot() : nullptr;
+}
+
 bool QuickAddBar::hasAutoAddedLot() const
 {
-    return m_view && m_view->model() && m_lastAutoAddedLot
-            && m_view->model()->index(m_lastAutoAddedLot).isValid();
+    return lastAutoAddedLot() != nullptr;
 }
 
 void QuickAddBar::setCompactCockpitMode(bool compact)
@@ -1209,14 +1215,29 @@ void QuickAddBar::clearScanCandidates()
     m_lastCandidates.clear();
     m_lastScanPhoto = QImage();
     m_activeCandidateIndex = -1;
-    m_lastAutoAddedLot = nullptr;
+    m_lastScanWasAutoAdded = false;
     emit scanCandidatesChanged();
 }
 
-void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidates, const QImage &photo)
+void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidates, const QImage &photo,
+                                         const View::ScanTarget &target)
 {
     if (isDatabaseResetting()) {
         showScanMessage(tr("Database update in progress — try again"), true);
+        return;
+    }
+
+    if (View::isDrawerPromptOpen()) {
+        const auto waitFor = target.isBound() ? target : View::ScanTarget(m_view);
+        const auto generation = BrickLink::Database::generation();
+        View::runAfterDrawerPrompt(this, [=, this]() {
+            if (generation == BrickLink::Database::generation()) // otherwise the pointers are stale
+                applyScannedCandidates(candidates, photo, waitFor);
+        });
+        return;
+    }
+    if (!target.matches(m_view)) {
+        showScanMessage(tr("The scan was for another document — scan again"), true);
         return;
     }
 
@@ -1230,7 +1251,7 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
     if (valid.isEmpty()) {
         m_lastCandidates.clear();
         m_activeCandidateIndex = -1;
-        m_lastAutoAddedLot = nullptr;
+        m_lastScanWasAutoAdded = false;
         showScanMessage(tr("No match — try again"), true);
         if (m_view && m_view->isCockpitMode())
             View::playFeedbackTone(View::FeedbackTone::NotRecognized);
@@ -1242,9 +1263,12 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
     if (!photo.isNull())
         m_lastScanPhoto = photo;
     m_activeCandidateIndex = 0;
-    m_lastAutoAddedLot = nullptr;
+    m_lastScanWasAutoAdded = false;
 
-    const auto &best = m_lastCandidates.constFirst();
+    // Copies, because m_lastCandidates can change while the drawer prompt is open
+    const ScanCandidate best = valid.constFirst();
+    const QImage scanPhoto = m_lastScanPhoto;
+    const QPointer<View> view = m_view;
     selectItem(best.item);
     emit partScanned(best.item, best.color);
 
@@ -1270,24 +1294,27 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
     const auto *col = currentColor();
 
     if (m_autoAddOnScan && m_view && m_view->model()) {
-        if (addCurrentItem()) {
-            m_lastAutoAddedLot = m_view->lastAddedLot();
-            if (m_view)
-                m_view->setLastPhoneScanLot(m_lastAutoAddedLot);
-            if (m_lastAutoAddedLot) {
+        const bool added = addCurrentItem();
+        if (!view || (view != m_view))
+            return; // the document was switched or closed while the drawer prompt was open
+        if (added) {
+            BrickLink::Lot *addedLot = view->lastAddedLot();
+            m_lastScanWasAutoAdded = (addedLot != nullptr);
+            view->setLastPhoneScanLot(addedLot, view->lastAddMergedQuantity());
+            if (addedLot) {
                 QVector<View::LotScanCandidate> viewCands;
-                viewCands.reserve(m_lastCandidates.size());
-                for (const auto &c : std::as_const(m_lastCandidates))
+                viewCands.reserve(valid.size());
+                for (const auto &c : std::as_const(valid))
                     viewCands.append(View::LotScanCandidate { c.item, c.color, c.score });
-                m_view->setLotScanCandidates(m_lastAutoAddedLot, viewCands, m_lastScanPhoto);
-                const double secondScore = (m_lastCandidates.size() >= 2) ? m_lastCandidates.at(1).score : 0.0;
-                if (m_view->isCockpitMode()) {
-                    if (m_view->shouldPlayVariantOrLowConfidenceCue(m_lastAutoAddedLot, best.score, secondScore)) {
+                view->setLotScanCandidates(addedLot, viewCands, scanPhoto);
+                const double secondScore = (valid.size() >= 2) ? valid.at(1).score : 0.0;
+                if (view->isCockpitMode()) {
+                    if (view->shouldPlayVariantOrLowConfidenceCue(addedLot, best.score, secondScore)) {
                         View::playFeedbackTone(View::FeedbackTone::VariantOrLowConfidence);
-                    } else if (const auto *it = m_lastAutoAddedLot->item()) {
-                        const auto *c = m_view->suggestedColorForLot(m_lastAutoAddedLot);
+                    } else if (const auto *it = addedLot->item()) {
+                        const auto *c = view->suggestedColorForLot(addedLot);
                         if (!c)
-                            c = m_lastAutoAddedLot->color();
+                            c = addedLot->color();
                         if (c && c->id() != 0) {
                             const int setCnt = static_cast<int>(it->appearsIn().value(c).size());
                             if (setCnt >= 1 && setCnt <= 5)
@@ -1296,8 +1323,8 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
                     }
                 }
                 if (m_phoneCamera) {
-                    const bool isVar = m_view->shouldPlayVariantOrLowConfidenceCue(m_lastAutoAddedLot, best.score, secondScore);
-                    const auto *lotCol = m_lastAutoAddedLot->color();
+                    const bool isVar = view->shouldPlayVariantOrLowConfidenceCue(addedLot, best.score, secondScore);
+                    const auto *lotCol = addedLot->color();
                     pushPhoneFeedback({
                         { u"status"_qs, isVar ? u"variant"_qs : u"matched"_qs },
                         { u"itemId"_qs, QString::fromLatin1(best.item->id()) },
@@ -1305,8 +1332,8 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
                         { u"colorName"_qs, lotCol ? lotCol->name() : QString() },
                         { u"colorHex"_qs, lotCol ? lotCol->color().name() : u"#475569"_qs },
                         { u"confidence"_qs, best.score },
-                        { u"qty"_qs, m_lastAutoAddedLot->quantity() },
-                        { u"activeDrawer"_qs, m_view->activeDrawer() },
+                        { u"qty"_qs, addedLot->quantity() },
+                        { u"activeDrawer"_qs, view->activeDrawer() },
                     });
                     publishPhoneColorSync();
                 }
@@ -1343,7 +1370,7 @@ bool QuickAddBar::swapLastAddedToCandidate(int index)
     if (index < 0 || index >= m_lastCandidates.size())
         return false;
 
-    const auto &cand = m_lastCandidates.at(index);
+    const ScanCandidate cand = m_lastCandidates.at(index);
     if (!cand.item)
         return false;
 
@@ -1359,15 +1386,14 @@ bool QuickAddBar::swapLastAddedToCandidate(int index)
     }
 
     const QString itemId = QString::fromLatin1(cand.item->id());
-    if (hasAutoAddedLot()) {
-        BrickLink::Lot updated(*m_lastAutoAddedLot);
-        updated.setItem(cand.item);
+    if (const auto *addedLot = lastAutoAddedLot()) {
+        const BrickLink::Color *color = addedLot->color();
         if (!hasColors)
-            updated.setColor(BrickLink::core()->color(0));
+            color = BrickLink::core()->color(0);
         else if (cand.color && (cand.color->id() != 0))
-            updated.setColor(cand.color);
-        // Preserve active drawer (Remarks), Qty, Condition, and Price in-place!
-        m_view->model()->changeLot(m_lastAutoAddedLot, updated);
+            color = cand.color;
+        // Only affects the scanned pieces, even if they were merged into an existing lot
+        m_view->changeLastPhoneScanLot(cand.item, color);
         m_statusIsError = false;
         showStatus(tr("Swapped in-place → %1 (#%2)").arg(itemId).arg(index + 1), 8000);
     } else {
@@ -1519,14 +1545,11 @@ void QuickAddBar::handlePhoneAction(const QString &action, int colorId)
     if (!m_view)
         return;
     if (action == u"set_color"_qs) {
-        BrickLink::Lot *lot = nullptr;
-        if (hasAutoAddedLot())
-            lot = m_lastAutoAddedLot;
-        else if (m_view->lastPhoneScanLot() && m_view->model()
-                 && m_view->model()->index(m_view->lastPhoneScanLot()).isValid())
-            lot = m_view->lastPhoneScanLot();
+        const BrickLink::Lot *lot = m_view->lastPhoneScanLot();
         const auto *col = (colorId >= 0) ? BrickLink::core()->color(uint(colorId)) : nullptr;
-        const bool applied = lot && col && m_view->applyColorToLot(lot, col);
+        const bool applied = lot && col && m_view->changeLastPhoneScanLot(lot->item(), col);
+        if (applied)
+            m_view->noteRecentColor(col);
         QString banner;
         if (applied && col)
             banner = tr("Color set: %1").arg(col->name());
@@ -1623,6 +1646,7 @@ bool QuickAddBar::startPhoneCameraServer()
             if (!m_phoneScanIds.remove(scanId))
                 return;
             const QImage scannedPhoto = m_phoneScanImages.take(scanId);
+            const View::ScanTarget target = m_phoneScanTargets.take(scanId);
             if (result.items.isEmpty() || !result.items.constFirst().item) {
                 setPhoneStatus(tr("No matching item found - try again."), true);
                 showScanMessage(tr("No match — try again"), true);
@@ -1645,9 +1669,12 @@ bool QuickAddBar::startPhoneCameraServer()
                 if (result.items.at(i).item)
                     candidates.append(ScanCandidate { result.items.at(i).item, color, result.items.at(i).score });
             }
-            applyScannedCandidates(candidates, Scanner::Core::cropPhotoToBoundingBox(scannedPhoto, result.boundingBox));
+            applyScannedCandidates(candidates, Scanner::Core::cropPhotoToBoundingBox(scannedPhoto, result.boundingBox),
+                                   target);
             setPhoneStatus(tr("Last scan: %1 (%2)").arg(best.item->name(),
                                                        QString::fromLatin1(best.item->id())));
+            if (View::isDrawerPromptOpen())
+                return; // don't steal the focus from the prompt
             if (window())
                 window()->activateWindow();
             m_searchEdit->setFocus(Qt::OtherFocusReason);
@@ -1657,6 +1684,7 @@ bool QuickAddBar::startPhoneCameraServer()
             if (!m_phoneScanIds.remove(scanId))
                 return;
             m_phoneScanImages.remove(scanId);
+            m_phoneScanTargets.remove(scanId);
             setPhoneStatus(tr("An error occurred:") + u' ' + error, true);
             showScanMessage(tr("Scan failed"), true);
             if (m_view && m_view->isCockpitMode())
@@ -1727,6 +1755,7 @@ void QuickAddBar::stopPhoneCamera()
 #endif
     m_phoneScanIds.clear();
     m_phoneScanImages.clear();
+    m_phoneScanTargets.clear();
     m_phoneConnected = false;
     m_phoneStatus.clear();
     m_phoneStatusError = false;
@@ -1752,6 +1781,7 @@ void QuickAddBar::scanPhoneImage(const QImage &image)
     }
     m_phoneScanIds.insert(scanId);
     m_phoneScanImages.insert(scanId, image);
+    m_phoneScanTargets.insert(scanId, View::ScanTarget(m_view));
     emit phonePhotoReceived(image);
     setPhoneStatus(tr("Identifying part..."));
     showScanMessage(tr("Identifying part..."));
@@ -1803,12 +1833,7 @@ void QuickAddBar::publishPhoneColorSync(bool ok, const QString &bannerText)
         return;
     QJsonObject sync;
     sync.insert(u"ok"_qs, ok);
-    BrickLink::Lot *lot = nullptr;
-    if (hasAutoAddedLot())
-        lot = m_lastAutoAddedLot;
-    else if (m_view && m_view->lastPhoneScanLot() && m_view->model()
-             && m_view->model()->index(m_view->lastPhoneScanLot()).isValid())
-        lot = m_view->lastPhoneScanLot();
+    const BrickLink::Lot *lot = m_view ? m_view->lastPhoneScanLot() : nullptr;
 
     QJsonArray tops;
     if (lot && lot->item()) {

@@ -1094,9 +1094,7 @@ void MainWindow::createCentralWidget()
         const QString remarks = drawerOn ? m_activeView->activeDrawer() : QString();
         const auto cond = m_tableActionStrip ? m_tableActionStrip->stickyCondition() : BrickLink::Condition::Used;
 
-        model->beginMacro(sourceSet
-                              ? tr("Part out %1").arg(QString::fromLatin1(sourceSet->id()))
-                              : tr("Add selected parts"));
+        // Only ever replace a selected set lot: other lots of the same set are not ours to remove
         BrickLink::Lot *lotToRemove = nullptr;
         if (replaceSelectedSet && sourceSet) {
             const auto sel = m_activeView->selectedLots();
@@ -1106,15 +1104,21 @@ void MainWindow::createCentralWidget()
                     break;
                 }
             }
-            if (!lotToRemove) {
-                for (auto *l : model->lots()) {
-                    if (l && l->item() == sourceSet) {
-                        lotToRemove = l;
-                        break;
-                    }
-                }
-            }
+            if (!lotToRemove && m_quickAddBar)
+                m_quickAddBar->showScanMessage(tr("%1 is not selected in the document — nothing was replaced")
+                                                   .arg(QString::fromLatin1(sourceSet->id())));
         }
+        const int multiplier = lotToRemove ? lotToRemove->quantity() : 1;
+        if (multiplier <= 0) {
+            if (m_quickAddBar)
+                m_quickAddBar->showScanMessage(tr("The quantity of %1 is 0 — nothing to part out")
+                                                   .arg(QString::fromLatin1(sourceSet->id())));
+            return;
+        }
+
+        model->beginMacro(sourceSet
+                              ? tr("Part out %1").arg(QString::fromLatin1(sourceSet->id()))
+                              : tr("Add selected parts"));
         BrickLink::LotList toAdd;
         toAdd.reserve(entries.size());
         for (const auto &e : entries) {
@@ -1122,8 +1126,10 @@ void MainWindow::createCentralWidget()
                 continue;
             const auto *col = e.color ? e.color : e.item->defaultColor();
             auto *lot = new BrickLink::Lot(e.item, col);
-            lot->setQuantity(std::max(1, e.quantity));
+            lot->setQuantity(std::max(1, e.quantity) * multiplier);
             lot->setCondition(cond);
+            if (e.isExtra)
+                lot->setStatus(BrickLink::Status::Extra);
             if (!remarks.isEmpty())
                 lot->setRemarks(remarks);
             m_activeView->applyColorLockBeforeAdd(lot);
@@ -3014,9 +3020,7 @@ void MainWindow::connectView(View *view)
             if (m_activeView) {
                 const auto sel = m_activeView->selectedLots();
                 if (!sel.isEmpty())
-                    target = sel.constFirst();
-                else if (m_activeView->model() && m_activeView->model()->rowCount() > 0)
-                    target = m_activeView->model()->lot(m_activeView->model()->index(0, 0));
+                    target = sel.constFirst(); // no selection -> no target: clicks must not change row 0
             }
             m_colorPickerWidget->setTarget(m_activeView, target);
             if (m_bottomShelf) {

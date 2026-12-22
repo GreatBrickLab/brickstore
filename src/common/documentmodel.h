@@ -263,7 +263,9 @@ public:
     void changeLot(Lot *lot, const Lot &value, DocumentModel::Field hint = DocumentModel::FieldCount);
     void changeLots(const std::vector<std::pair<Lot *, Lot>> &changes,
                      DocumentModel::Field hint = DocumentModel::FieldCount);
-    void setLotPriceDirect(BrickLink::Lot *lot, double price);
+    // Makes these changes a part of the last undo command, for automatic follow-ups to an edit.
+    // Returns false without changing anything, if that isn't possible: use changeLots() instead.
+    bool amendLastCommand(const std::vector<std::pair<Lot *, Lot>> &changes);
 
     DocumentStatistics statistics(const LotList &list, bool ignoreExcluded,
                                   bool ignorePriceAndQuantityErrors = false) const;

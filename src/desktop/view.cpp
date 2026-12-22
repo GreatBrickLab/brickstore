@@ -361,6 +361,7 @@ void View::setActive(bool active)
             m_table->scrollTo(idx, centerItem ? QAbstractItemView::PositionAtCenter
                                              : QAbstractItemView::EnsureVisible);
         });
+        deselectHiddenRows(); // the selection is shared with the other views on this document
 
     } else {
         delete m_actionConnectionContext;
@@ -533,7 +534,12 @@ View::View(Document *document, QWidget *parent)
     m_table->setModel(m_model);
     m_table->setSelectionModel(document->selectionModel());
     connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged,
-            this, [this]() { emit lotSelectionChanged(); });
+            this, [this]() {
+        // Select All and range selections don't know about rows hidden by the drawer filter or by
+        // collapsed groups, but all the bulk actions rely on the selection.
+        deselectHiddenRows();
+        emit lotSelectionChanged();
+    });
 
     connect(m_header, &HeaderView::isSortedChanged,
             this, [this](bool b) {
@@ -725,40 +731,9 @@ View::View(Document *document, QWidget *parent)
         }
     });
     connect(m_model, &QAbstractItemModel::rowsRemoved, this, scheduleRebuildGroups);
-    connect(m_model, &QAbstractItemModel::dataChanged, this, [this, scheduleRebuildGroups](const QModelIndex &topLeft, const QModelIndex &bottomRight) {
+    connect(m_model, &QAbstractItemModel::dataChanged, this, [this, scheduleRebuildGroups]() {
         scheduleRebuildGroups();
-        if (m_applyingAutoPrice || !m_model || !topLeft.isValid() || !bottomRight.isValid())
-            return;
-        const int c0 = topLeft.column();
-        const int c1 = bottomRight.column();
-        const bool priceCol = (c0 <= DocumentModel::Price && DocumentModel::Price <= c1);
-        const bool keyCol = (c0 <= DocumentModel::Color && DocumentModel::Color <= c1)
-            || (c0 <= DocumentModel::Condition && DocumentModel::Condition <= c1)
-            || (c0 <= DocumentModel::PartNo && DocumentModel::PartNo <= c1)
-            || (c0 <= DocumentModel::Description && DocumentModel::Description <= c1);
-        for (int row = topLeft.row(); row <= bottomRight.row(); ++row) {
-            auto *lot = m_model->lot(m_model->index(row, 0));
-            if (!lot)
-                continue;
-            if (priceCol) {
-                if (qFuzzyIsNull(lot->price())) {
-                    m_manualPriceLots.remove(lot);
-                    m_lastAutoPrices.remove(lot);
-                } else {
-                    const double lastAuto = m_lastAutoPrices.value(lot, -1.0);
-                    if (lastAuto < 0.0 || qAbs(lot->price() - lastAuto) >= 0.0005)
-                        m_manualPriceLots.insert(lot);
-                }
-            }
-            if (keyCol && m_cockpitMode && m_autoPriceEnabled && !m_manualPriceLots.contains(lot)) {
-                QTimer::singleShot(0, this, [this, lot]() {
-                    if (m_cockpitMode && m_autoPriceEnabled && m_model && m_model->index(lot).isValid()
-                        && !m_manualPriceLots.contains(lot)) {
-                        requestAutoPriceForLot(lot, true);
-                    }
-                });
-            }
-        }
+        trackPriceChanges();
     });
     // This is also emitted from within QUndoCommand::redo() and undo(), so nothing in here may push
     // an undo command. The color lock is applied by applyColorLockBeforeAdd() for that reason.
@@ -783,6 +758,17 @@ View::View(Document *document, QWidget *parent)
         }
     });
     connect(m_model, &QAbstractItemModel::modelReset, this, scheduleRebuildGroups);
+
+    m_autoPriceTimer = new QTimer(this);
+    m_autoPriceTimer->setSingleShot(true);
+    m_autoPriceTimer->setInterval(0);
+    connect(m_autoPriceTimer, &QTimer::timeout, this, &View::pushResolvedAutoPrices);
+    connect(m_model->undoStack(), &QUndoStack::indexChanged, this, [this]() {
+        if (!m_resolvedAutoPrices.isEmpty())
+            m_autoPriceTimer->start();
+    });
+    m_priceStatesCurrency = m_model->currencyCode();
+    pruneLotScanMeta(); // also records the initial price states
 
     autoRestoreActiveDrawerFromModel();
     updateCaption();
@@ -1197,6 +1183,8 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
     if (!lot || !m_model)
         return false;
 
+    m_lastAddMergedQuantity = 0;
+
     if (m_cockpitMode && m_drawerModeEnabled && m_activeDrawer.isEmpty() && lot->remarks().isEmpty()
         && !confirmDrawerBeforeAdd()) {
         delete lot;
@@ -1227,6 +1215,7 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
                 m_model->changeLot(existing, updated);
                 delete lot;
                 m_lastAddedLot = existing;
+                m_lastAddMergedQuantity = addedQty;
                 emit lotAdded(existing);
                 const QModelIndex idx = m_model->index(existing);
                 if (idx.isValid())
@@ -1267,6 +1256,17 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
     const auto mode = merge ? DocumentModel::AddLotMode::ConsolidateWithExisting
                             : DocumentModel::AddLotMode::AddAsNew;
     m_lastAddedLot = (mode == DocumentModel::AddLotMode::AddAsNew) ? lot : nullptr;
+    if (merge) {
+        // addLots() doesn't report merges, so look for the lot that it is going to pick
+        const auto &sortedLots = m_model->sortedLots();
+        const auto it = std::find_if(sortedLots.crbegin(), sortedLots.crend(), [lot](const auto *other) {
+            return DocumentModel::canLotsBeMerged(*lot, *other);
+        });
+        if (it != sortedLots.crend()) {
+            m_lastAddedLot = *it;
+            m_lastAddMergedQuantity = lot->quantity();
+        }
+    }
     m_model->addLots({ lot }, mode)
         .then([view = QPointer<View>(this)](int lastAddedRow) {
             if (view && lastAddedRow >= 0) {
@@ -3489,11 +3489,16 @@ void View::pruneLotScanMeta()
         else
             ++it;
     }
-    for (auto it = m_lastAutoPrices.begin(); it != m_lastAutoPrices.end(); ) {
-        if (!live.contains(it.key()))
-            it = m_lastAutoPrices.erase(it);
-        else
-            ++it;
+    m_autoPrices.removeIf([&live](const auto &it) { return !live.contains(it.key()); });
+    m_resolvedAutoPrices.removeIf([&live](const auto &it) { return !live.contains(it.key()); });
+    m_priceStates.removeIf([&live](const auto &it) { return !live.contains(it.key()); });
+    for (const BrickLink::Lot *lot : lots) {
+        if (lot && !m_priceStates.contains(lot)) {
+            auto state = priceStateOf(lot);
+            // This is called from within the command, which gets the current index when it is done
+            state.changedBy = m_model->undoStack()->index();
+            m_priceStates.insert(lot, state);
+        }
     }
     m_pendingAutoPrice.removeIf([&live](const PendingAutoPrice &p) {
         return !p.lot || !live.contains(p.lot);
@@ -4321,6 +4326,32 @@ void View::applyGroupRowVisibility()
         }
         m_table->setRowHidden(r, hide);
     }
+    deselectHiddenRows();
+}
+
+void View::deselectHiddenRows()
+{
+    // Only the active view may do this, as other views on this document share the selection
+    if (!m_table || !m_model || !m_actionConnectionContext
+            || ((m_groupBy == GroupBy::None) && !m_drawerFilter.has_value())) {
+        return;
+    }
+    QItemSelection hidden;
+    const int lastColumn = m_model->columnCount() - 1;
+    const auto selection = m_table->selectionModel()->selection();
+    for (const auto &range : selection) {
+        for (int first = range.top(); first <= range.bottom(); ++first) {
+            if (!m_table->isRowHidden(first))
+                continue;
+            int last = first;
+            while ((last < range.bottom()) && m_table->isRowHidden(last + 1))
+                ++last;
+            hidden.append(QItemSelectionRange(m_model->index(first, 0), m_model->index(last, lastColumn)));
+            first = last;
+        }
+    }
+    if (!hidden.isEmpty())
+        m_table->selectionModel()->select(hidden, QItemSelectionModel::Deselect);
 }
 
 void View::repositionBlockOverlay()
@@ -4591,6 +4622,32 @@ bool View::printPages(QPrinter *prt, const LotList &lots, const QList<uint> &pag
 #include "moc_view.cpp"
 #include "moc_view_p.cpp"
 
+namespace {
+
+struct AfterDrawerPrompt
+{
+    QPointer<QObject> context;
+    std::function<void()> fn;
+};
+
+int s_openDrawerPrompts = 0;
+QVector<AfterDrawerPrompt> s_afterDrawerPrompt;
+
+} // namespace
+
+bool View::isDrawerPromptOpen()
+{
+    return s_openDrawerPrompts != 0;
+}
+
+void View::runAfterDrawerPrompt(QObject *context, const std::function<void()> &fn)
+{
+    if (isDrawerPromptOpen())
+        s_afterDrawerPrompt.append(AfterDrawerPrompt { context, fn });
+    else
+        QTimer::singleShot(0, context, fn);
+}
+
 bool View::confirmDrawerBeforeAdd()
 {
     if (!m_cockpitMode || !m_activeDrawer.isEmpty() || m_allowEmptyDrawer)
@@ -4637,8 +4694,18 @@ bool View::confirmDrawerBeforeAdd()
         }
     });
     edit->setFocus();
+    ++s_openDrawerPrompts;
     dlg.exec();
+    --s_openDrawerPrompts;
     disconnect(extConn);
+
+    if (!isDrawerPromptOpen()) {
+        const auto waiting = std::exchange(s_afterDrawerPrompt, { });
+        for (const auto &w : waiting) {
+            if (w.context)
+                QTimer::singleShot(0, w.context.data(), w.fn);
+        }
+    }
 
     if (choice == 3)
         return !m_activeDrawer.isEmpty();
@@ -4995,10 +5062,127 @@ void View::applyResolvedAutoPrice(BrickLink::Lot *lot, double unitPrice, bool al
     if (qAbs(lot->price() - unitPrice) < 0.0005)
         return;
 
-    m_applyingAutoPrice = true;
-    m_lastAutoPrices.insert(lot, unitPrice);
-    m_model->setLotPriceDirect(lot, unitPrice);
-    m_applyingAutoPrice = false;
+    m_resolvedAutoPrices.insert(lot, ResolvedAutoPrice { priceStateOf(lot), m_model->currencyCode(),
+                                                         unitPrice, allowOverwriteAuto });
+    m_autoPriceTimer->start();
+}
+
+View::PriceState View::priceStateOf(const BrickLink::Lot *lot)
+{
+    return PriceState { lot->item(), lot->color(), lot->condition(), lot->price() };
+}
+
+bool View::isAutoPrice(const BrickLink::Lot *lot, double price) const
+{
+    const auto prices = m_autoPrices.value(lot);
+    return std::any_of(prices.cbegin(), prices.cend(), [price](double autoPrice) {
+        return qAbs(price - autoPrice) < 0.0005;
+    });
+}
+
+void View::trackPriceChanges()
+{
+    // dataChanged() is delayed, merged into one big rectangle and also used for simple repaints:
+    // the only way to find the lots that were really edited is to compare them.
+    if (!m_model)
+        return;
+
+    const QString currency = m_model->currencyCode();
+    const bool currencyChanged = (std::exchange(m_priceStatesCurrency, currency) != currency);
+
+    for (BrickLink::Lot *lot : m_model->lots()) {
+        const auto it = m_priceStates.find(lot);
+        if (it == m_priceStates.end())
+            continue;
+
+        const PriceState before = std::exchange(*it, priceStateOf(lot));
+        const bool priceChanged = (qAbs(before.price - it->price) >= 0.0005);
+        const bool keyChanged = !before.hasSameKey(*it);
+        it->changedBy = before.changedBy;
+        if (!priceChanged && !keyChanged)
+            continue;
+
+        const bool hasPrice = !qFuzzyIsNull(it->price);
+        if (keyChanged || !hasPrice) {
+            const auto *undo = m_model->undoStack();
+            const bool isMacro = (undo->index() < undo->count()) && !undo->canRedo();
+            it->changedBy = isMacro ? undo->index() : (undo->index() - 1);
+        }
+        if (currencyChanged && hasPrice && isAutoPrice(lot, before.price))
+            m_autoPrices[lot].append(it->price); // still the same price, just converted
+
+        if (hasPrice && !isAutoPrice(lot, it->price))
+            m_manualPriceLots.insert(lot);
+        else
+            m_manualPriceLots.remove(lot);
+
+        // Clearing a price is a request for a new one, but undoing an auto-price is not
+        const bool priceCleared = priceChanged && !hasPrice && !m_model->undoStack()->canRedo();
+        if ((keyChanged || priceCleared) && m_cockpitMode && m_autoPriceEnabled
+                && !m_manualPriceLots.contains(lot)) {
+            QTimer::singleShot(0, this, [this, lot]() {
+                if (m_cockpitMode && m_autoPriceEnabled && m_model && m_model->index(lot).isValid()
+                        && !m_manualPriceLots.contains(lot)) {
+                    requestAutoPriceForLot(lot, true);
+                }
+            });
+        }
+    }
+}
+
+void View::pushResolvedAutoPrices()
+{
+    if (m_resolvedAutoPrices.isEmpty() || !m_model)
+        return;
+
+    // The index is only at the end if there is no macro being recorded and if there is nothing to
+    // redo, which would be lost by pushing now. QUndoStack::indexChanged() starts another attempt.
+    const auto *undo = m_model->undoStack();
+    if (undo->index() < undo->count()) {
+        if (undo->canRedo()) { // the next command will replace the one that asked for the price
+            for (auto it = m_resolvedAutoPrices.cbegin(); it != m_resolvedAutoPrices.cend(); ++it) {
+                if (auto state = m_priceStates.find(it.key()); state != m_priceStates.end())
+                    state->changedBy = -1;
+            }
+        }
+        return;
+    }
+
+    const auto resolved = std::exchange(m_resolvedAutoPrices, { });
+    // A price belongs to the edit that asked for it, if that is still the last one: a single undo
+    // reverts both. All other prices get their own undo step.
+    std::vector<std::pair<BrickLink::Lot *, BrickLink::Lot>> amendments;
+    std::vector<std::pair<BrickLink::Lot *, BrickLink::Lot>> changes;
+    for (auto it = resolved.cbegin(); it != resolved.cend(); ++it) {
+        BrickLink::Lot *lot = it.key();
+        if (!m_model->index(lot).isValid() || !it->pricedFor.hasSameKey(priceStateOf(lot)))
+            continue;
+        if (it->currency != m_model->currencyCode()) {
+            requestAutoPriceForLot(lot, it->allowOverwriteAuto);
+            continue;
+        }
+        if (!qFuzzyIsNull(lot->price())
+                && (!it->allowOverwriteAuto || !isAutoPrice(lot, lot->price()))) {
+            continue;
+        }
+        if (qAbs(lot->price() - it->unitPrice) < 0.0005)
+            continue;
+
+        BrickLink::Lot updated(*lot);
+        updated.setPrice(it->unitPrice);
+        const bool isLastEdit = (m_priceStates.value(lot).changedBy == (undo->index() - 1));
+        (isLastEdit ? amendments : changes).emplace_back(lot, updated);
+        m_autoPrices[lot].append(it->unitPrice);
+    }
+    if (!m_model->amendLastCommand(amendments))
+        changes.insert(changes.end(), amendments.cbegin(), amendments.cend());
+    if (changes.empty())
+        return;
+
+    const int count = int(changes.size());
+    m_model->beginMacro();
+    m_model->changeLots(changes, DocumentModel::Price);
+    m_model->endMacro(tr("Auto-priced %n item(s)", nullptr, count));
 }
 
 bool View::applyAutoPriceFromGuide(BrickLink::Lot *lot, const BrickLink::PriceGuide *pg,
@@ -6017,6 +6201,73 @@ bool View::applyColorToLot(BrickLink::Lot *lot, const BrickLink::Color *color)
     updated.setColor(color);
     m_model->changeLot(lot, updated);
     noteRecentColor(color);
+    return true;
+}
+
+void View::setLastPhoneScanLot(BrickLink::Lot *lot, int mergedQuantity)
+{
+    m_lastPhoneScan = { };
+    if (lot && (mergedQuantity > 0) && (lot->quantity() > mergedQuantity)) {
+        m_lastPhoneScan.mergedInto = lot;
+        m_lastPhoneScan.mergedQuantity = mergedQuantity;
+        m_lastPhoneScan.mergedTotal = lot->quantity();
+    } else {
+        m_lastPhoneScan.lot = lot;
+    }
+}
+
+BrickLink::Lot *View::lastPhoneScanLot() const
+{
+    if (!m_model)
+        return nullptr;
+    const auto &scan = m_lastPhoneScan;
+    if (scan.lot && m_model->index(scan.lot).isValid())
+        return scan.lot;
+    // A lower quantity means that the scanned pieces are not in there anymore
+    if (scan.mergedInto && m_model->index(scan.mergedInto).isValid()
+            && (scan.mergedInto->quantity() >= scan.mergedTotal)) {
+        return scan.mergedInto;
+    }
+    return nullptr;
+}
+
+bool View::changeLastPhoneScanLot(const BrickLink::Item *item, const BrickLink::Color *color)
+{
+    BrickLink::Lot *lot = lastPhoneScanLot();
+    if (!lot || !item || !color)
+        return false;
+    if ((lot->item() == item) && (lot->color() == color))
+        return true;
+
+    if (lot != m_lastPhoneScan.mergedInto) {
+        BrickLink::Lot updated(*lot);
+        updated.setItem(item);
+        updated.setColor(color);
+        m_model->changeLot(lot, updated);
+        return true;
+    }
+
+    // The scan only contributed its quantity to the merged lot, so the price, the lot id, etc.
+    // belong to the pieces that were already there.
+    auto *scanned = new BrickLink::Lot(item, color);
+    scanned->setQuantity(m_lastPhoneScan.mergedQuantity);
+    scanned->setCondition(lot->condition());
+    scanned->setSubCondition(lot->subCondition());
+    scanned->setStatus(lot->status());
+    scanned->setRemarks(lot->remarks());
+    scanned->setDateAdded(QDateTime::currentDateTimeUtc());
+    BrickLink::Lot remaining(*lot);
+    remaining.setQuantity(lot->quantity() - m_lastPhoneScan.mergedQuantity);
+    const LotScanMeta meta = m_lotScanMeta.value(lot);
+
+    m_model->beginMacro();
+    m_model->changeLot(lot, remaining);
+    m_model->insertLotsAfter(lot, BrickLink::LotList { scanned });
+    m_model->endMacro(tr("Changed the last scan"));
+
+    m_lastPhoneScan.lot = scanned;
+    m_lastAddedLot = scanned;
+    setLotScanCandidates(scanned, meta.candidates, meta.capturedPhoto);
     return true;
 }
 

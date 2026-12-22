@@ -2310,7 +2310,7 @@ QWidget *CockpitInspectorWidget::buildScanPage()
                     } else if (Scanner::core()) {
                         const uint sid = Scanner::core()->scanDetailed(img, nullptr, true);
                         if (sid) {
-                            m_singleWebcamScans.insert(sid, img);
+                            m_singleWebcamScans.insert(sid, { img, View::ScanTarget(m_view) });
                             m_webcamStatusLabel->setText(tr("Identifying snapped part..."));
                         }
                     }
@@ -3765,7 +3765,7 @@ void CockpitInspectorWidget::loadPhotoFromDisk()
         const uint sid = Scanner::core()->scanDetailed(img, nullptr, true);
         if (sid) {
 #if defined(BS_HAS_QT_MULTIMEDIA)
-            m_singleWebcamScans.insert(sid, img);
+            m_singleWebcamScans.insert(sid, { img, View::ScanTarget(m_view) });
 #endif
         }
     }
@@ -3785,6 +3785,8 @@ int CockpitInspectorWidget::processMultiPartImage(const QImage &image)
 
     for (int i = 0; i < seg.parts.size() && i < crops.size(); ++i) {
         MultiPartEntry entry;
+        entry.id = ++m_lastMpEntryId;
+        entry.target = View::ScanTarget(m_view);
         entry.box = seg.parts.at(i).boundingBox;
         entry.crop = crops.at(i);
         if (Scanner::core())
@@ -3867,33 +3869,20 @@ void CockpitInspectorWidget::rebuildMultiPartCards()
         addBtn->setText(tr("Add"));
         addBtn->setCursor(Qt::PointingHandCursor);
         addBtn->setObjectName(u"CockpitSmallBtn"_qs);
-        connect(addBtn, &QToolButton::clicked, this, [this, i]() {
-            if (i < 0 || i >= m_mpParts.size() || !m_view || !m_view->model())
-                return;
-            auto &entry = m_mpParts[i];
-            if (entry.item && !entry.handled) {
-                auto *lot = new BrickLink::Lot(entry.item, entry.color ? entry.color : BrickLink::core()->color(0));
-                lot->setQuantity(1);
-                lot->setCondition(BrickLink::Condition::Used);
-                m_view->addLotWithDrawer(lot, true);
-                if (auto *added = m_view->lastAddedLot(); added && !entry.candidates.isEmpty())
-                    m_view->setLotScanCandidates(added, entry.candidates,
-                                                 entry.crop);
-                entry.handled = true;
-                entry.autoAdded = true;
-                QTimer::singleShot(0, this, &CockpitInspectorWidget::rebuildMultiPartCards);
-                updateMultiPartPreview();
-            }
+        connect(addBtn, &QToolButton::clicked, this, [this, id = e.id]() {
+            addMultiPartEntry(id, false);
         });
 
         auto *skipBtn = new QToolButton(card);
         skipBtn->setText(u"×"_qs);
         skipBtn->setCursor(Qt::PointingHandCursor);
         skipBtn->setObjectName(u"CockpitSmallBtn"_qs);
-        connect(skipBtn, &QToolButton::clicked, this, [this, i]() {
-            if (i >= 0 && i < m_mpParts.size()) {
-                m_mpParts[i].handled = true;
-                QTimer::singleShot(0, this, &CockpitInspectorWidget::rebuildMultiPartCards);
+        connect(skipBtn, &QToolButton::clicked, this, [this, id = e.id]() {
+            for (auto &entry : m_mpParts) {
+                if (entry.id == id) {
+                    entry.handled = true;
+                    QTimer::singleShot(0, this, &CockpitInspectorWidget::rebuildMultiPartCards);
+                }
             }
         });
 
@@ -3912,6 +3901,48 @@ void CockpitInspectorWidget::rebuildMultiPartCards()
     }
 }
 
+void CockpitInspectorWidget::addMultiPartEntry(uint entryId, bool isAutoAdd)
+{
+    if (View::isDrawerPromptOpen()) {
+        View::runAfterDrawerPrompt(this, [this, entryId, isAutoAdd]() {
+            addMultiPartEntry(entryId, isAutoAdd);
+        });
+        return;
+    }
+
+    auto findEntry = [this, entryId]() {
+        return std::find_if(m_mpParts.begin(), m_mpParts.end(), [entryId](const auto &e) {
+            return e.id == entryId;
+        });
+    };
+
+    auto it = findEntry();
+    if (it == m_mpParts.end() || !it->item || it->handled || !m_view || !m_view->model())
+        return;
+    if (isAutoAdd && !it->target.matches(m_view))
+        return; // the document was switched: leave this part up for review
+
+    // Copies, because a new mat photo can replace m_mpParts while the drawer prompt is open
+    const MultiPartEntry entry = *it;
+    const QPointer<View> view = m_view;
+
+    auto *lot = new BrickLink::Lot(entry.item, entry.color ? entry.color : BrickLink::core()->color(0));
+    lot->setQuantity(1);
+    lot->setCondition(BrickLink::Condition::Used);
+    if (!view->addLotWithDrawer(lot, true) || !view)
+        return; // cancelled: leave this part up for review
+    if (auto *added = view->lastAddedLot(); added && !entry.candidates.isEmpty())
+        view->setLotScanCandidates(added, entry.candidates, entry.crop);
+
+    it = findEntry();
+    if (it != m_mpParts.end()) {
+        it->handled = true;
+        it->autoAdded = true;
+    }
+    updateMultiPartPreview();
+    QTimer::singleShot(0, this, &CockpitInspectorWidget::rebuildMultiPartCards);
+}
+
 void CockpitInspectorWidget::onDetailedScanFinished(uint scanId, const Scanner::Core::DetailedScanResult &result)
 {
     if (isDatabaseResetting()) {
@@ -3920,7 +3951,7 @@ void CockpitInspectorWidget::onDetailedScanFinished(uint scanId, const Scanner::
     }
 #if defined(BS_HAS_QT_MULTIMEDIA)
     if (m_singleWebcamScans.contains(scanId)) {
-        const QImage photo = m_singleWebcamScans.take(scanId);
+        const SingleScan scan = m_singleWebcamScans.take(scanId);
         if (!m_quickAddBar)
             return;
         QVector<QuickAddBar::ScanCandidate> cands;
@@ -3930,7 +3961,8 @@ void CockpitInspectorWidget::onDetailedScanFinished(uint scanId, const Scanner::
             if (result.items.at(i).item)
                 cands.append(QuickAddBar::ScanCandidate { result.items.at(i).item, color, result.items.at(i).score });
         }
-        m_quickAddBar->applyScannedCandidates(cands, Scanner::Core::cropPhotoToBoundingBox(photo, result.boundingBox));
+        m_quickAddBar->applyScannedCandidates(cands, Scanner::Core::cropPhotoToBoundingBox(scan.photo, result.boundingBox),
+                                              scan.target);
         if (m_webcamStatusLabel) {
             m_webcamStatusLabel->setText(cands.isEmpty()
                 ? (View::playFeedbackTone(View::FeedbackTone::NotRecognized),
@@ -3959,16 +3991,9 @@ void CockpitInspectorWidget::onDetailedScanFinished(uint scanId, const Scanner::
                     entry.candidates.append(View::LotScanCandidate { result.items.at(ci).item, entry.color, result.items.at(ci).score });
             }
 
-            if (entry.score >= MultiPartAutoAddThreshold && m_view && m_view->model()) {
-                auto *lot = new BrickLink::Lot(entry.item, entry.color);
-                lot->setQuantity(1);
-                lot->setCondition(BrickLink::Condition::Used);
-                m_view->addLotWithDrawer(lot, true);
-                if (auto *added = m_view->lastAddedLot(); added && !entry.candidates.isEmpty())
-                    m_view->setLotScanCandidates(added, entry.candidates, entry.crop);
-                entry.autoAdded = true;
-                entry.handled = true;
-            }
+            // This can replace m_mpParts, so entry must not be used anymore afterwards
+            if (entry.score >= MultiPartAutoAddThreshold)
+                addMultiPartEntry(entry.id, true);
         }
         updateMultiPartPreview();
         QTimer::singleShot(0, this, &CockpitInspectorWidget::rebuildMultiPartCards);

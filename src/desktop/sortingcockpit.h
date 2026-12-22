@@ -413,6 +413,8 @@ protected:
 private:
     void swapStickyToItem(const BrickLink::Item *alt);
     struct MultiPartEntry {
+        uint id = 0; // unique, because the indexes change with each new photo
+        View::ScanTarget target;
         QRect box;
         QImage crop;
         uint scanId = 0;
@@ -445,6 +447,7 @@ private:
     void loadPhotoFromDisk();
     void updateMultiPartPreview();
     void rebuildMultiPartCards();
+    void addMultiPartEntry(uint entryId, bool isAutoAdd);
     void onDetailedScanFinished(uint scanId, const Scanner::Core::DetailedScanResult &result);
     void onDetailedScanFailed(uint scanId, const QString &error);
 #if defined(BS_HAS_QT_MULTIMEDIA)
@@ -512,7 +515,11 @@ private:
     QImageCapture *m_imageCapture = nullptr;
     std::unique_ptr<QCamera> m_camera;
     bool m_nextCaptureIsMultiPart = false;
-    QHash<uint, QImage> m_singleWebcamScans;
+    struct SingleScan {
+        QImage photo;
+        View::ScanTarget target;
+    };
+    QHash<uint, SingleScan> m_singleWebcamScans;
 #endif
 
     // Scan -> Phone
@@ -541,6 +548,7 @@ private:
     // Scan -> Multi-Part Mat
     QImage m_mpSourcePhoto;
     QVector<MultiPartEntry> m_mpParts;
+    uint m_lastMpEntryId = 0;
     QLabel *m_mpPreviewLabel = nullptr;
     QLabel *m_mpStatusLabel = nullptr;
     QWidget *m_mpCardsHost = nullptr;

@@ -36,7 +36,9 @@
 
 #include "bricklink/category.h"
 #include "bricklink/core.h"
+#include "bricklink/io.h"
 #include "bricklink/itemtype.h"
+#include "bricklink/lot.h"
 #include "bricklink/picture.h"
 #include "bricklink/relationship.h"
 #include "common/config.h"
@@ -2463,40 +2465,42 @@ QVector<CatalogSidebarModel::SetPartEntry> CatalogSidebarWidget::collectInventor
     if (!setOrFig)
         return out;
 
-    const auto inv = setOrFig->consistsOf();
-    for (const auto &co : inv) {
-        const BrickLink::Item *sub = co.item();
-        if (!sub)
-            continue;
-        if (co.isExtra() && !includeExtras)
-            continue;
-        if (expandMinifigs && sub->itemTypeId() == 'M' && !sub->consistsOf().empty()) {
-            const int figQty = std::max(1, co.quantity());
-            for (const auto &fco : sub->consistsOf()) {
-                const BrickLink::Item *fsub = fco.item();
-                if (!fsub)
-                    continue;
-                if (fco.isExtra() && !includeExtras)
-                    continue;
-                CatalogSidebarModel::SetPartEntry e;
-                e.item = fsub;
-                e.color = fco.color() ? fco.color() : fsub->defaultColor();
-                e.quantity = std::max(1, fco.quantity()) * figQty;
-                e.isExtra = co.isExtra() || fco.isExtra();
-                e.setCount = setCountForItem(fsub);
-                e.isRare = (e.setCount >= 1 && e.setCount <= 3);
-                out.append(e);
+    // This uses the same rules as a normal part-out: no alternates and no counterparts
+    const auto extraParts = includeExtras ? BrickLink::Status::Extra : BrickLink::Status::Exclude;
+    auto partOut = [extraParts](const BrickLink::Item *item, const BrickLink::Color *color, int quantity) {
+        return BrickLink::IO::fromPartInventory(item, color, quantity, BrickLink::Condition::Used, extraParts);
+    };
+
+    auto addEntry = [&out](const BrickLink::Lot *lot, bool isExtra) {
+        const auto *item = lot->item();
+        const auto *color = lot->color() ? lot->color() : item->defaultColor();
+        for (auto &e : out) {
+            if (e.item == item && e.color == color && e.isExtra == isExtra) {
+                e.quantity += lot->quantity();
+                return;
             }
-            continue;
         }
         CatalogSidebarModel::SetPartEntry e;
-        e.item = sub;
-        e.color = co.color() ? co.color() : sub->defaultColor();
-        e.quantity = std::max(1, co.quantity());
-        e.isExtra = co.isExtra();
-        e.setCount = setCountForItem(sub);
+        e.item = item;
+        e.color = color;
+        e.quantity = lot->quantity();
+        e.isExtra = isExtra;
+        e.setCount = setCountForItem(item);
         e.isRare = (e.setCount >= 1 && e.setCount <= 3);
         out.append(e);
+    };
+
+    const auto parts = partOut(setOrFig, nullptr, 1);
+    for (const auto *lot : parts.lots()) {
+        const bool isExtra = (lot->status() == BrickLink::Status::Extra);
+        // PartOutTrait::Minifigs would lose figs without an inventory and the status of extra figs
+        if (expandMinifigs && lot->itemTypeId() == 'M' && !lot->item()->consistsOf().empty()) {
+            const auto figParts = partOut(lot->item(), lot->color(), lot->quantity());
+            for (const auto *figLot : figParts.lots())
+                addEntry(figLot, isExtra || (figLot->status() == BrickLink::Status::Extra));
+        } else {
+            addEntry(lot, isExtra);
+        }
     }
     return out;
 }

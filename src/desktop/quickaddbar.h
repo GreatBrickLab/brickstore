@@ -11,6 +11,7 @@
 
 #include "bricklink/global.h"
 #include "desktop/databaseresetguard.h"
+#include "desktop/view.h"
 
 QT_FORWARD_DECLARE_CLASS(QCheckBox)
 QT_FORWARD_DECLARE_CLASS(QComboBox)
@@ -23,7 +24,6 @@ QT_FORWARD_DECLARE_CLASS(QStandardItemModel)
 QT_FORWARD_DECLARE_CLASS(QTimer)
 QT_FORWARD_DECLARE_CLASS(QToolButton)
 
-class View;
 #if defined(BS_HAS_PHONE_CAMERA)
 class PhoneCameraDialog;
 namespace Scanner {
@@ -73,7 +73,9 @@ public:
     bool isAutoAddOnScan() const { return m_autoAddOnScan; }
     void setAutoAddOnScan(bool enabled);
 
-    void applyScannedCandidates(const QVector<ScanCandidate> &candidates, const QImage &photo = QImage());
+    // Waits if a drawer prompt is still open. The target defaults to the current view.
+    void applyScannedCandidates(const QVector<ScanCandidate> &candidates, const QImage &photo = QImage(),
+                                const View::ScanTarget &target = View::ScanTarget());
     QImage lastScanPhoto() const { return m_lastScanPhoto; }
     bool swapLastAddedToCandidate(int index);
     bool cycleNextMatch();
@@ -81,7 +83,8 @@ public:
 
     const QVector<ScanCandidate> &lastCandidates() const { return m_lastCandidates; }
     int activeCandidateIndex() const { return m_activeCandidateIndex; }
-    BrickLink::Lot *lastAutoAddedLot() const { return m_lastAutoAddedLot; }
+    // This is the existing lot, if the scan was merged: use View::changeLastPhoneScanLot() to edit it.
+    BrickLink::Lot *lastAutoAddedLot() const;
     bool hasAutoAddedLot() const;
 
     // Compact Cockpit mode hides controls that Sorting Cockpit's own chrome provides
@@ -221,8 +224,9 @@ private:
     QVector<ScanCandidate> m_lastCandidates;
     QImage m_lastScanPhoto;
     int m_activeCandidateIndex = -1;
-    BrickLink::Lot *m_lastAutoAddedLot = nullptr;
+    bool m_lastScanWasAutoAdded = false; // View::lastPhoneScanLot() has the lot
     QHash<uint, QImage> m_phoneScanImages;
+    QHash<uint, View::ScanTarget> m_phoneScanTargets;
     QVector<QMetaObject::Connection> m_modelConns;
     SavedItem m_savedCurrentItem;
     DatabaseResetGuard *m_resetGuard = nullptr;

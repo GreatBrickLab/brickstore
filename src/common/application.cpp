@@ -662,7 +662,8 @@ QString Application::gitHubUrl() const
 
 QString Application::gitHubPagesUrl() const
 {
-    const QStringList sections = QString::fromLatin1(BRICKSTORE_GITHUB_URL).split(u'/');
+    // the extension documentation is only published by upstream
+    const QStringList sections = QString::fromLatin1(BRICKSTORE_UPSTREAM_GITHUB_URL).split(u'/');
     Q_ASSERT(sections.count() == 3);
     return sections[1] + u".github.io/" + sections[2];
 }
@@ -729,7 +730,8 @@ QCoro::Task<bool> Application::updateDatabase()
 Announcements *Application::announcements()
 {
     if (!m_announcements) {
-        m_announcements = new Announcements(gitHubUrl(), this);
+        // announcements are signed and published by upstream
+        m_announcements = new Announcements(u"" BRICKSTORE_UPSTREAM_GITHUB_URL ""_qs, this);
         m_announcements->check();
         auto checkTimer = new QTimer(this);
         checkTimer->callOnTimeout(this, [this]() { m_announcements->check(); });

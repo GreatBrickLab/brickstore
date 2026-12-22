@@ -25,6 +25,8 @@ public:
 
     static QString genDesc(bool is_add, int count);
 
+    bool hasAdded(const Lot *lot) const { return (m_type == Remove) && m_lots.contains(lot); }
+
 private:
     QPointer<DocumentModel> m_model;
     QVector<int>       m_positions;
@@ -40,9 +42,10 @@ class ChangeCmd : public QUndoCommand
 {
 public:
     ChangeCmd(DocumentModel *model, const std::vector<std::pair<Lot *, Lot>> &changes,
-              DocumentModel::Field hint = DocumentModel::FieldCount);
+              DocumentModel::Field hint = DocumentModel::FieldCount, QUndoCommand *parent = nullptr);
     int id() const override;
     bool mergeWith(const QUndoCommand *other) override;
+    void amend(std::vector<std::pair<Lot *, Lot>> changes);
 
     void redo() override;
     void undo() override;

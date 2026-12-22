@@ -10,6 +10,7 @@
 #include <QHash>
 #include <QImage>
 #include <QElapsedTimer>
+#include <QPointer>
 #include <QSet>
 #include <QStringList>
 #include <QTimer>
@@ -74,12 +75,34 @@ public:
                                   BrickLink::Condition condition,
                                   const QString &targetDrawer = QString());
     BrickLink::Lot *lastAddedLot() const { return m_lastAddedLot; }
+    // The quantity that the last addLotWithDrawer() merged into an existing lot, or 0 for a new lot.
+    int lastAddMergedQuantity() const { return m_lastAddMergedQuantity; }
 
     // Cockpit "Empty Drawer" guardrail: asks once per document before adding with no drawer.
     bool allowEmptyDrawer() const { return m_allowEmptyDrawer; }
     void setAllowEmptyDrawer(bool allow) { m_allowEmptyDrawer = allow; }
     void setInteractiveEmptyDrawerPrompt(bool on) { m_interactiveEmptyDrawerPrompt = on; }
     bool confirmDrawerBeforeAdd();
+
+    // The drawer prompt runs a nested event loop, so scans can finish while it is open. Those have
+    // to wait: fn is called from the main event loop, once the prompt (of any View) is closed.
+    static bool isDrawerPromptOpen();
+    static void runAfterDrawerPrompt(QObject *context, const std::function<void()> &fn);
+
+    // Remembers which View a scan was started for, so that a late result never ends up in the
+    // document that happens to be active by then. Without a View, any document will do.
+    class ScanTarget
+    {
+    public:
+        ScanTarget() = default;
+        explicit ScanTarget(View *view) : m_view(view), m_bound(view != nullptr) { }
+        bool isBound() const { return m_bound; }
+        bool matches(const View *view) const { return !m_bound || (m_view && (m_view.data() == view)); }
+
+    private:
+        QPointer<View> m_view;
+        bool m_bound = false;
+    };
 
     TableView *tableView() const { return m_table; }
     void selectLot(BrickLink::Lot *lot);
@@ -190,8 +213,13 @@ public:
     void noteRecentColor(const BrickLink::Color *color);
     static QVector<uint> recentColorIds();
     void requestColorSearch();
-    BrickLink::Lot *lastPhoneScanLot() const { return m_lastPhoneScanLot; }
-    void setLastPhoneScanLot(BrickLink::Lot *lot) { m_lastPhoneScanLot = lot; }
+    // The lot that holds the pieces of the last scan, or nullptr if they are gone (e.g. undone).
+    // mergedQuantity is the scanned quantity, if the scan was merged into an already existing lot.
+    BrickLink::Lot *lastPhoneScanLot() const;
+    void setLastPhoneScanLot(BrickLink::Lot *lot, int mergedQuantity = 0);
+    // Changes only the pieces of the last scan: if they were merged into an existing lot, they are
+    // split off into a new lot first. This is always a single undo step.
+    bool changeLastPhoneScanLot(const BrickLink::Item *item, const BrickLink::Color *color);
     bool applyColorToLot(BrickLink::Lot *lot, const BrickLink::Color *color);
 
     // v2.5 locally observed (unrecorded) part-color discoveries
@@ -323,6 +351,7 @@ private:
     void pruneLotScanMeta();
     void rebuildGroups();
     void applyGroupRowVisibility();
+    void deselectHiddenRows();
     QString groupKeyForLot(const BrickLink::Lot *lot) const;
     QString groupDisplayTitle(const QString &groupKey) const;
     QCoro::Task<> partOutItems();
@@ -373,10 +402,43 @@ private:
     QHash<BrickLink::Lot *, BrickLink::Lot *> m_minifigInsertAfter;
     QHash<BrickLink::Lot *, QVector<BrickLink::Lot *>> m_partOutAddedLots;
     const BrickLink::Color *m_lockedColor = nullptr;
-    BrickLink::Lot *     m_lastPhoneScanLot = nullptr;
-    bool                 m_applyingAutoPrice = false;
+    struct LastPhoneScan {
+        BrickLink::Lot *lot = nullptr;        // the new lot, or the one that was split off later
+        BrickLink::Lot *mergedInto = nullptr; // the existing lot, if the scan was merged
+        int mergedQuantity = 0;               // scanned pieces in mergedInto
+        int mergedTotal = 0;                  // quantity of mergedInto right after the scan
+    };
+    LastPhoneScan        m_lastPhoneScan;
     QSet<const BrickLink::Lot *> m_manualPriceLots;
-    QHash<const BrickLink::Lot *, double> m_lastAutoPrices;
+    // All prices that were set automatically: undo and redo can bring back an older one
+    QHash<const BrickLink::Lot *, QVector<double>> m_autoPrices;
+    // The last known state of each lot, because dataChanged() doesn't tell which ones really changed
+    struct PriceState {
+        const BrickLink::Item *item = nullptr;
+        const BrickLink::Color *color = nullptr;
+        BrickLink::Condition condition = BrickLink::Condition::New;
+        double price = 0;
+        int changedBy = -1; // position of the undo command that asked for a (new) price
+
+        bool hasSameKey(const PriceState &other) const
+        {
+            return (item == other.item) && (color == other.color) && (condition == other.condition);
+        }
+    };
+    QHash<const BrickLink::Lot *, PriceState> m_priceStates;
+    QString              m_priceStatesCurrency;
+    struct ResolvedAutoPrice {
+        PriceState pricedFor;
+        QString currency;
+        double unitPrice = 0;
+        bool allowOverwriteAuto = false;
+    };
+    QHash<BrickLink::Lot *, ResolvedAutoPrice> m_resolvedAutoPrices;
+    QTimer *             m_autoPriceTimer = nullptr;
+    static PriceState priceStateOf(const BrickLink::Lot *lot);
+    bool isAutoPrice(const BrickLink::Lot *lot, double price) const;
+    void trackPriceChanges();
+    void pushResolvedAutoPrices();
     struct PendingAutoPrice {
         std::shared_ptr<BrickLink::PriceGuide> pg;
         BrickLink::Lot *lot = nullptr;
@@ -405,6 +467,7 @@ private:
     int m_pendingDeleteRowCandidate = -1;
     void selectRowAfterDelete();
     BrickLink::Lot *     m_lastAddedLot = nullptr;
+    int                  m_lastAddMergedQuantity = 0;
     bool                 m_allowEmptyDrawer = false;
     bool                 m_interactiveEmptyDrawerPrompt = true;
     GroupBy              m_groupBy = GroupBy::None;

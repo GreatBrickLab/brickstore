@@ -221,8 +221,9 @@ QString AddRemoveCmd::genDesc(bool is_add, int count)
 
 QTimer *ChangeCmd::s_eventLoopCounter = nullptr;
 
-ChangeCmd::ChangeCmd(DocumentModel *model, const std::vector<std::pair<Lot *, Lot>> &changes, DocumentModel::Field hint)
-    : QUndoCommand()
+ChangeCmd::ChangeCmd(DocumentModel *model, const std::vector<std::pair<Lot *, Lot>> &changes, DocumentModel::Field hint,
+                     QUndoCommand *parent)
+    : QUndoCommand(parent)
     , m_model(model)
     , m_hint(hint)
     , m_changes(changes)
@@ -281,6 +282,23 @@ bool ChangeCmd::mergeWith(const QUndoCommand *other)
         }
     }
     return false;
+}
+
+void ChangeCmd::amend(std::vector<std::pair<Lot *, Lot>> changes)
+{
+    m_model->changeLotsDirect(changes); // changes has the old values now
+
+    // For the lots that are already part of this command, m_changes has the even older values
+    for (const auto &change : changes) {
+        if (std::none_of(m_changes.cbegin(), m_changes.cend(),
+                         [&change](const auto &c) { return c.first == change.first; })) {
+            m_changes.push_back(change);
+        }
+    }
+    std::sort(m_changes.begin(), m_changes.end(), [](const auto &a, const auto &b) {
+        return a.first < b.first;
+    });
+    updateText();
 }
 
 void ChangeCmd::redo()
@@ -1190,14 +1208,34 @@ void DocumentModel::changeLots(const std::vector<std::pair<Lot *, Lot>> &changes
         m_undo->push(new ChangeCmd(this, changes, hint));
 }
 
-void DocumentModel::setLotPriceDirect(Lot *lot, double price)
+bool DocumentModel::amendLastCommand(const std::vector<std::pair<Lot *, Lot>> &changes)
 {
-    if (!lot || !index(lot).isValid())
-        return;
-    Lot updated(*lot);
-    updated.setPrice(price);
-    std::vector<std::pair<Lot *, Lot>> changes { { lot, updated } };
-    changeLotsDirect(changes);
+    // Not while recording a macro, with a redo pending, or if the last command is already saved
+    const int index = m_undo->index();
+    if (changes.empty() || (index <= 0) || (index < m_undo->count()) || (index == m_undo->cleanIndex()))
+        return false;
+
+    // Just like UndoStack::endMacro(): there is no non-const access to the commands in Qt
+    auto *last = const_cast<QUndoCommand *>(m_undo->command(index - 1));
+
+    if (last->id() == CID_Change) {
+        static_cast<ChangeCmd *>(last)->amend(changes);
+    } else if (last->id() == CID_AddRemove) {
+        const auto *add = static_cast<const AddRemoveCmd *>(last);
+        if (!std::all_of(changes.cbegin(), changes.cend(),
+                         [add](const auto &change) { return add->hasAdded(change.first); })) {
+            return false;
+        }
+        // The command owns these lots after an undo and re-adds them as they are on a redo
+        auto applied = changes;
+        changeLotsDirect(applied);
+    } else if ((last->id() == -1) && (last->childCount() > 0)) { // a macro
+        (new ChangeCmd(this, changes, FieldCount, last))->redo();
+    } else {
+        return false;
+    }
+    emit m_undo->indexChanged(index); // the same as if QUndoStack had merged a command
+    return true;
 }
 
 void DocumentModel::setLotsDirect(const LotList &lots)
