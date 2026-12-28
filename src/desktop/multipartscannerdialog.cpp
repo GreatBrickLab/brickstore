@@ -844,11 +844,11 @@ void MultiPartScannerDialog::runSegmentation(bool dispatchScans)
     ++m_scanGeneration;
     m_scanIdToPartIdx.clear();
     m_inFlightCount = 0;
-    m_parts.clear();
     clearReviewList();
+    m_parts.clear();
     m_autoAddedList->clear();
 
-    if (m_sourcePhoto.isNull() || isDatabaseResetting()) {
+    if(m_sourcePhoto.isNull() || isDatabaseResetting()) {
         updateSummaryAndOverlay();
         return;
     }

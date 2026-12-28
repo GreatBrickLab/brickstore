@@ -9059,6 +9059,36 @@ private slots:
         endReviewTest(view);
     }
 
+    void testReviewR7NewPhotoDropsOldReviewRows()
+    {
+        View *view = beginReviewTest();
+        QScopedPointer<MultiPartScannerDialog> dlg(new MultiPartScannerDialog);
+        dlg->attach(view);
+        dlg->show();
+
+        auto reviewRows = [&dlg]() {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            const auto frames = dlg->findChildren<QFrame *>();
+            return std::count_if(frames.cbegin(), frames.cend(), [](const QFrame *f) {
+                return f->inherits("ReviewRowWidget");
+            });
+        };
+
+        dlg->loadPhoto(testMat(1));
+        finishScans(scanResultFor("3001", 0.5));
+        QCOMPARE(reviewRows(), 1);
+
+        dlg->loadPhoto(testMat(2), false);
+        auto *db = BrickLink::core()->database();
+        emit db->databaseAboutToBeReset();
+        QCOMPARE(reviewRows(), 0);
+        emit db->databaseReset();
+        waitMs(80);
+
+        dlg.reset();
+        endReviewTest(view);
+    }
+
 #if defined(BS_HAS_PHONE_CAMERA)
     void testReviewR8MatPhotoIsOnlyScannedOnce()
     {
