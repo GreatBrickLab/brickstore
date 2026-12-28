@@ -184,7 +184,8 @@ CockpitBottomShelfWidget::CockpitBottomShelfWidget(QWidget *parent)
     auto *pickHost = new QWidget(pickScroll);
     m_setPickLayout = new QHBoxLayout(pickHost);
     m_setPickLayout->setContentsMargins(2, 2, 2, 2);
-    m_setPickLayout->setSpacing(6);
+    m_setPickLayout->setSpacing(10);
+    m_setPickLayout->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     pickScroll->setWidget(pickHost);
     pickOuter->addWidget(pickScroll, 1);
 
@@ -520,10 +521,13 @@ void CockpitBottomShelfWidget::rebuildSetPicks()
         const BrickLink::Item *parentItem = parents.at(i);
         auto *btn = new QToolButton(m_setPickLayout->parentWidget());
         btn->setObjectName(u"BottomShelfSetPick_%1"_qs.arg(QString::fromLatin1(parentItem->id())));
-        btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        btn->setIcon(QIcon(itemThumb(parentItem, parentItem->defaultColor(), 36)));
-        btn->setIconSize(QSize(36, 36));
+        btn->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        btn->setIcon(QIcon(itemThumb(parentItem, parentItem->defaultColor(), 72)));
+        btn->setIconSize(QSize(72, 72));
         btn->setText(QString::fromLatin1(parentItem->id()));
+        btn->setFixedSize(108, 112);
+        btn->setStyleSheet(u"QToolButton { background: #1c2128; color: #e6edf3; border: 1px solid #30363d; border-radius: 8px; padding: 6px; font-size: 12px; font-weight: 700; }"
+                           "QToolButton:hover { border-color: #EEAC28; color: #ffffff; }"_qs);
         btn->setToolTip(detachedFromDatabase(parentItem->name()));
         btn->setCursor(Qt::PointingHandCursor);
         btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -577,7 +581,7 @@ void CockpitBottomShelfWidget::rebuildFigRebuilder()
         const BrickLink::Item *fig = figs.at(i);
         auto *card = new QFrame(m_figContainer);
         card->setObjectName(u"BottomShelfFigCard_%1"_qs.arg(QString::fromLatin1(fig->id())));
-        card->setFixedWidth(220);
+        card->setFixedWidth(248);
         card->setStyleSheet(
             u"QFrame { background: #1c2128; border: 1px solid #30363d; border-radius: 8px; }"
             "QFrame:hover { border-color: #EEAC28; }"_qs);
@@ -588,17 +592,17 @@ void CockpitBottomShelfWidget::rebuildFigRebuilder()
         auto *top = new QHBoxLayout();
         top->setSpacing(6);
         auto *pic = new QLabel(card);
-        pic->setFixedSize(44, 44);
+        pic->setFixedSize(88, 88);
         pic->setAlignment(Qt::AlignCenter);
-        pic->setPixmap(itemThumb(fig, fig->defaultColor(), 42));
+        pic->setPixmap(itemThumb(fig, fig->defaultColor(), 84));
         top->addWidget(pic, 0);
 
         auto *info = new QVBoxLayout();
         info->setSpacing(1);
         auto *idLbl = new QLabel(QString::fromLatin1(fig->id()), card);
-        idLbl->setStyleSheet(u"font-weight: 700; font-size: 11px; color: #e6edf3; border: none;"_qs);
+        idLbl->setStyleSheet(u"font-weight: 700; font-size: 13px; color: #e6edf3; border: none;"_qs);
         auto *nmLbl = new QLabel(detachedFromDatabase(fig->name()), card);
-        nmLbl->setStyleSheet(u"font-size: 10px; color: #8b949e; border: none;"_qs);
+        nmLbl->setStyleSheet(u"font-size: 12px; color: #c9d1d9; border: none;"_qs);
         nmLbl->setWordWrap(false);
         info->addWidget(idLbl);
         info->addWidget(nmLbl);
@@ -614,9 +618,9 @@ void CockpitBottomShelfWidget::rebuildFigRebuilder()
             if (!sub || sibCount >= 6)
                 continue;
             auto *st = new QLabel(card);
-            st->setFixedSize(24, 24);
+            st->setFixedSize(36, 36);
             st->setAlignment(Qt::AlignCenter);
-            st->setPixmap(itemThumb(sub, co.color() ? co.color() : sub->defaultColor(), 22));
+            st->setPixmap(itemThumb(sub, co.color() ? co.color() : sub->defaultColor(), 34));
             st->setToolTip(QStringLiteral("%1 — %2").arg(QString::fromLatin1(sub->id()), sub->name()));
             const bool isCurrent = (sub == m_contextItem);
             st->setStyleSheet(isCurrent
@@ -1197,16 +1201,16 @@ void CockpitFigRebuilderPanel::rebuild()
         cv->setContentsMargins(6, 5, 6, 5);
         auto *top = new QHBoxLayout();
         auto *pic = new QLabel(card);
-        pic->setFixedSize(44, 44);
+        pic->setFixedSize(88, 88);
         pic->setAlignment(Qt::AlignCenter);
-        pic->setPixmap(panelThumb(fig, fig->defaultColor(), 42));
+        pic->setPixmap(panelThumb(fig, fig->defaultColor(), 84));
         top->addWidget(pic);
         auto *info = new QVBoxLayout();
         auto *idLbl = new QLabel(QString::fromLatin1(fig->id()), card);
-        idLbl->setStyleSheet(u"QLabel { font-weight: 700; font-size: 11px; color: #1f2328; border: none; background: transparent; }"_qs);
+        idLbl->setStyleSheet(u"QLabel { font-weight: 700; font-size: 13px; color: #1f2328; border: none; background: transparent; }"_qs);
         auto *nmLbl = new QLabel(fig->name(), card);
         nmLbl->setWordWrap(true);
-        nmLbl->setStyleSheet(u"QLabel { font-size: 10px; color: #57606a; border: none; background: transparent; }"_qs);
+        nmLbl->setStyleSheet(u"QLabel { font-size: 12px; color: #1f2328; border: none; background: transparent; }"_qs);
         info->addWidget(idLbl);
         info->addWidget(nmLbl);
         top->addLayout(info, 1);
@@ -1336,8 +1340,8 @@ void CockpitSetFigPanel::rebuildPicks()
         const BrickLink::Item *parentItem = parents.at(i);
         auto *btn = new QToolButton(m_pickHost);
         btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        btn->setIcon(QIcon(panelThumb(parentItem, parentItem->defaultColor(), 36)));
-        btn->setIconSize(QSize(36, 36));
+        btn->setIcon(QIcon(panelThumb(parentItem, parentItem->defaultColor(), 72)));
+        btn->setIconSize(QSize(72, 72));
         btn->setText(QString::fromLatin1(parentItem->id()));
         btn->setToolTip(parentItem->name());
         btn->setCursor(Qt::PointingHandCursor);

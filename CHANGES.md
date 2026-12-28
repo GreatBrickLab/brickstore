@@ -136,3 +136,33 @@ BrickStore is a desktop app, so there is no asset version query string to bump.
 - Built successfully.
 - Ad-hoc signed `Desktop/BrickStore-r7-2.9-shelf.app`. `codesign --verify --deep --strict` passed.
 - Not opened on screen, so the Catalog scroll and tab order were not visually checked.
+
+
+# BrickStore latest code pushed for Claude color redesign
+
+December 28, 2026, 12:29 PM CT. Not deployed. Not merged.
+
+- The latest Mac working copy was committed and pushed to branch `v2.9-mac-latest` on GreatBrickLab/brickstore.
+- A separate branch, `v2.9-color-selector-redesign`, was created from that code for Claude's color selector redesign.
+- The redesign is for Chris to evaluate. It is not merged and not deployed.
+
+
+# BrickStore 2.9 larger Set/Fig and Fig Rebuilder images
+
+December 28, 2026, 12:31 PM CT. Not deployed.
+
+BrickStore is a desktop app, so there is no asset version query string to bump.
+
+## Changed files
+
+- `src/desktop/cockpitbottomshelf.cpp`
+  - Bottom shelf Set/Fig picks now use 72 px thumbnails, with the id under the picture, larger label text, and more space between cards. The row starts at the top left instead of sitting in the middle.
+  - Bottom shelf Fig Rebuilder cards now use an 88 px fig picture, larger id and name text, and 36 px sibling pictures. The card is a bit wider.
+  - The separate Fig Rebuilder panel uses the same 88 px fig picture and larger labels.
+  - The separate Set/Fig panel uses the same 72 px thumbnails.
+
+## Checks
+
+- Built successfully.
+- Ad-hoc signed `Desktop/BrickStore-r7-2.9-images.app`. `codesign --verify --deep --strict` passed.
+- Not opened on screen, so the larger images were not visually checked.
