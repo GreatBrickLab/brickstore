@@ -42,6 +42,9 @@ class CockpitColorPickerWidget;
 QT_FORWARD_DECLARE_CLASS(QShortcut)
 class CockpitHelpController;
 class CockpitBottomShelfWidget;
+class CockpitRecentScansPanel;
+class CockpitFigRebuilderPanel;
+class CockpitSetFigPanel;
 class CockpitInspectorWidget;
 class CockpitTableActionStrip;
 class ScriptManager;
@@ -225,6 +228,12 @@ private:
     QDockWidget *m_dockShutter = nullptr;
     QDockWidget *m_dockBottomShelf = nullptr;
     CockpitBottomShelfWidget *m_bottomShelf = nullptr;
+    CockpitRecentScansPanel *m_recentScansPanel = nullptr;
+    QDockWidget *m_dockRecentScans = nullptr;
+    CockpitFigRebuilderPanel *m_figRebuilderPanel = nullptr;
+    QDockWidget *m_dockFigRebuilder = nullptr;
+    CockpitSetFigPanel *m_setFigPanel = nullptr;
+    QDockWidget *m_dockSetFig = nullptr;
     QDockWidget *m_dockViewer3D = nullptr;
     QDockWidget *m_dockVariants = nullptr;
     QDockWidget *m_dockAnalytics = nullptr;
@@ -238,7 +247,12 @@ private:
     QVector<QMetaObject::Connection> m_colorPickerViewConns;
     QVector<QDockWidget *> m_cockpitDocks;
     QMenu *m_cockpitPanelsMenu = nullptr;
+    QAction *m_cockpitDrawerModeAct = nullptr;
+    QAction *m_cockpitRemarkLockAct = nullptr;
+    QAction *m_cockpitAutoColorAct = nullptr;
+    QAction *m_cockpitSoundsAct = nullptr;
     QMenu *m_cockpitLayoutsMenu = nullptr;
+    QMenu *m_cockpitOptionsMenu = nullptr;
     CockpitHelpController *m_cockpitHelp = nullptr;
     QShortcut *m_shutterShortcut = nullptr;
     void updateCockpitDockOrientation(QDockWidget *dock);

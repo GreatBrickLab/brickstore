@@ -146,6 +146,9 @@ signals:
     void autoAddOnScanChanged(bool enabled);
     void scanCandidatesChanged();
     void partScanned(const BrickLink::Item *item, const BrickLink::Color *color);
+    void manualRecentAdded(const BrickLink::Item *item, const BrickLink::Color *color);
+    void cameraScanRecorded(const BrickLink::Item *item, const BrickLink::Color *color,
+                            const QImage &photo, double confidence, BrickLink::Lot *lot);
     void phoneCameraStateChanged(bool running, bool connected, const QString &status, bool error);
     void phoneRelayStateChanged();
     // A receiver sets handled, if it takes care of the photo itself (e.g. the Multi-Part Mat)

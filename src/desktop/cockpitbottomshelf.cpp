@@ -20,7 +20,9 @@
 #include "bricklink/model.h"
 #include "bricklink/picture.h"
 #include "desktop/cockpitbottomshelf.h"
+#include "desktop/flowlayout.h"
 #include "desktop/view.h"
+#include "common/config.h"
 
 namespace {
 
@@ -130,12 +132,12 @@ CockpitBottomShelfWidget::CockpitBottomShelfWidget(QWidget *parent)
                                 tr("Horizontal known-color swatches for the selected row"));
 
     m_tabSetFig->setChecked(true);
-    bar->addWidget(m_tabSetFig);
-    bar->addWidget(m_tabFigRebuilder);
-    bar->addWidget(m_tabVariants);
-    bar->addWidget(m_tabRecentScans);
-    bar->addWidget(m_tabDrawers);
     bar->addWidget(m_tabColors);
+    bar->addWidget(m_tabDrawers);
+    bar->addWidget(m_tabFigRebuilder);
+    bar->addWidget(m_tabRecentScans);
+    bar->addWidget(m_tabSetFig);
+    bar->addWidget(m_tabVariants);
 
     m_statusLabel = new QLabel(this);
     m_statusLabel->setObjectName(u"BottomShelfStatusLabel"_qs);
@@ -160,13 +162,33 @@ CockpitBottomShelfWidget::CockpitBottomShelfWidget(QWidget *parent)
 
     m_setCatalog = new CatalogSidebarWidget(this);
     m_setCatalog->setObjectName(u"BottomShelfSetCatalog"_qs);
-    m_setCatalog->setHorizontalMode(true);
+    m_setCatalog->updateScrollModeForSize();
     connect(m_setCatalog, &CatalogSidebarWidget::itemQuickAddWithQtyRequested,
             this, &CockpitBottomShelfWidget::itemQuickAddRequested);
     connect(m_setCatalog, &CatalogSidebarWidget::addInventoryEntriesRequested,
             this, &CockpitBottomShelfWidget::addInventoryEntriesRequested);
 
-    m_setSubStack->addWidget(m_setEmptyLabel);
+    m_setPickPage = new QWidget(this);
+    m_setPickPage->setObjectName(u"BottomShelfSetPickPage"_qs);
+    auto *pickOuter = new QVBoxLayout(m_setPickPage);
+    pickOuter->setContentsMargins(4, 4, 4, 4);
+    pickOuter->setSpacing(4);
+    m_setEmptyLabel->setParent(m_setPickPage);
+    pickOuter->addWidget(m_setEmptyLabel);
+    auto *pickScroll = new QScrollArea(m_setPickPage);
+    pickScroll->setObjectName(u"BottomShelfSetPickStrip"_qs);
+    pickScroll->setWidgetResizable(true);
+    pickScroll->setFrameShape(QFrame::NoFrame);
+    pickScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    pickScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *pickHost = new QWidget(pickScroll);
+    m_setPickLayout = new QHBoxLayout(pickHost);
+    m_setPickLayout->setContentsMargins(2, 2, 2, 2);
+    m_setPickLayout->setSpacing(6);
+    pickScroll->setWidget(pickHost);
+    pickOuter->addWidget(pickScroll, 1);
+
+    m_setSubStack->addWidget(m_setPickPage);
     m_setSubStack->addWidget(m_setCatalog);
     m_stack->addWidget(m_setSubStack);
 
@@ -178,8 +200,21 @@ CockpitBottomShelfWidget::CockpitBottomShelfWidget(QWidget *parent)
     m_stack->addWidget(makeHorizontalStrip(u"BottomShelfRecentScansStrip"_qs, &m_scansContainer, &m_scansLayout));
     // 4: Drawers
     m_stack->addWidget(makeHorizontalStrip(u"BottomShelfDrawersStrip"_qs, &m_drawersContainer, &m_drawersLayout));
-    // 5: Colors
-    m_stack->addWidget(makeHorizontalStrip(u"BottomShelfColorsStrip"_qs, &m_colorsContainer, &m_colorsLayout));
+    // 5: Colors — multi-row wrapping grid filling the bottom shelf
+    {
+        auto *scroll = new QScrollArea(this);
+        scroll->setObjectName(u"BottomShelfColorsStrip"_qs);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        scroll->setStyleSheet(u"QScrollArea { background: transparent; }"_qs);
+        m_colorsContainer = new QWidget(scroll);
+        m_colorsContainer->setStyleSheet(u"background: transparent;"_qs);
+        m_colorsLayout = new FlowLayout(m_colorsContainer, FlowLayout::HorizontalFirst, 4, 6, 6);
+        scroll->setWidget(m_colorsContainer);
+        m_stack->addWidget(scroll);
+    }
 
     // Has to be created after m_setCatalog: its own guard needs to run before this one
     m_resetGuard = new DatabaseResetGuard(this, [this]() { dropDatabasePointers(); },
@@ -211,8 +246,10 @@ void CockpitBottomShelfWidget::dropDatabasePointers()
     m_contextColor = nullptr;
     m_activeLot = nullptr;
     m_recentScans.clear();
+    emit contextChanged();
+    emit recentScansChanged();
 
-    for (auto *lay : { m_figLayout, m_varLayout, m_scansLayout, m_drawersLayout, m_colorsLayout })
+    for (QLayout *lay : std::initializer_list<QLayout *>{ m_figLayout, m_varLayout, m_scansLayout, m_drawersLayout, m_colorsLayout })
         clearLayout(lay);
     m_figCardCount = m_variantCardCount = m_drawerChipCount = m_colorChipCount = 0;
     m_setSubStack->setCurrentIndex(0);
@@ -238,6 +275,8 @@ void CockpitBottomShelfWidget::restoreDatabasePointers()
 
     m_setSubStack->setCurrentIndex(m_setCatalog->isSetExplorerActive() ? 1 : 0);
     refreshAll();
+    emit recentScansChanged();
+    emit contextChanged();
 }
 
 QScrollArea *CockpitBottomShelfWidget::makeHorizontalStrip(const QString &objName,
@@ -261,7 +300,7 @@ QScrollArea *CockpitBottomShelfWidget::makeHorizontalStrip(const QString &objNam
     return sc;
 }
 
-void CockpitBottomShelfWidget::clearLayout(QHBoxLayout *lay)
+void CockpitBottomShelfWidget::clearLayout(QLayout *lay)
 {
     if (!lay)
         return;
@@ -297,6 +336,7 @@ void CockpitBottomShelfWidget::attachView(View *view)
         m_contextColor = nullptr;
     }
     refreshAll();
+    emit contextChanged();
 }
 
 void CockpitBottomShelfWidget::setActiveLot(BrickLink::Lot *lot)
@@ -314,6 +354,7 @@ void CockpitBottomShelfWidget::setActiveLot(BrickLink::Lot *lot)
             m_contextColor = nullptr;
         }
         refreshAll();
+        emit contextChanged();
     }
 }
 
@@ -329,23 +370,70 @@ void CockpitBottomShelfWidget::setContextItem(const BrickLink::Item *item, const
         if (item && !item->consistsOf().empty()) {
             m_setCatalog->openSetExplorer(item);
             m_setSubStack->setCurrentIndex(1);
-        } else if (!m_setCatalog->isSetExplorerActive()) {
+        } else {
             m_setSubStack->setCurrentIndex(0);
         }
     }
     refreshAll();
+    emit contextChanged();
+}
+
+
+void CockpitBottomShelfWidget::recordManualRecent(const BrickLink::Item *item, const BrickLink::Color *color)
+{
+    if (!item || isDatabaseResetting())
+        return;
+    RecentScanEntry stored;
+    stored.item = item;
+    stored.color = color;
+    stored.fromCamera = false;
+    for (int i = m_recentScans.size() - 1; i >= 0; --i) {
+        if (m_recentScans.at(i).item == stored.item && m_recentScans.at(i).color == stored.color)
+            m_recentScans.removeAt(i);
+    }
+    m_recentScans.prepend(stored);
+    while (m_recentScans.size() > 20)
+        m_recentScans.removeLast();
+    if (m_tabRecentScans)
+        m_tabRecentScans->setText(tr("Recent Scans (%1)").arg(m_recentScans.size()));
+    rebuildRecentScans();
+    emit recentScansChanged();
+}
+
+void CockpitBottomShelfWidget::loadManualRecentHistory()
+{
+    if (!BrickLink::core())
+        return;
+    const QStringList hist = Config::inst()->value(u"MainWindow/SortingCockpit/QuickAddHistory"_qs).toStringList();
+    for (int i = hist.size() - 1; i >= 0; --i) {
+        const QStringList parts = hist.at(i).split(u':');
+        if (parts.size() != 3 || parts.at(0).isEmpty())
+            continue;
+        const auto *item = BrickLink::core()->item(parts.at(0).at(0).toLatin1(), parts.at(1).toLatin1());
+        if (!item)
+            continue;
+        const auto *color = BrickLink::core()->color(parts.at(2).toUInt());
+        recordManualRecent(item, color);
+    }
 }
 
 void CockpitBottomShelfWidget::recordRecentScan(const RecentScanEntry &entry)
 {
     if (!entry.item || isDatabaseResetting())
         return;
-    m_recentScans.prepend(entry);
-    while (m_recentScans.size() > 15)
+    RecentScanEntry stored = entry;
+    stored.fromCamera = true;
+    for (int i = m_recentScans.size() - 1; i >= 0; --i) {
+        if (m_recentScans.at(i).item == stored.item && m_recentScans.at(i).color == stored.color)
+            m_recentScans.removeAt(i);
+    }
+    m_recentScans.prepend(stored);
+    while (m_recentScans.size() > 20)
         m_recentScans.removeLast();
     if (m_tabRecentScans)
         m_tabRecentScans->setText(tr("Recent Scans (%1)").arg(m_recentScans.size()));
     rebuildRecentScans();
+    emit recentScansChanged();
 }
 
 void CockpitBottomShelfWidget::setMode(Mode mode)
@@ -371,6 +459,7 @@ void CockpitBottomShelfWidget::refreshAll()
     rebuildRecentScans();
     rebuildDrawers();
     rebuildColors();
+    rebuildSetPicks();
 
     if (m_statusLabel) {
         if (m_contextItem) {
@@ -380,6 +469,75 @@ void CockpitBottomShelfWidget::refreshAll()
             m_statusLabel->clear();
         }
     }
+}
+
+
+void CockpitBottomShelfWidget::rebuildSetPicks()
+{
+    if (!m_setPickLayout)
+        return;
+    clearLayout(m_setPickLayout);
+    if (isDatabaseResetting())
+        return;
+
+    QVector<const BrickLink::Item *> parents;
+    if (m_contextItem && m_contextItem->consistsOf().empty()) {
+        const auto app = m_contextItem->appearsIn(m_contextColor);
+        auto collectFrom = [&](const BrickLink::AppearsIn &ai) {
+            for (auto it = ai.cbegin(); it != ai.cend(); ++it) {
+                for (const auto &pair : it.value()) {
+                    const BrickLink::Item *parentItem = pair.second;
+                    if (!parentItem || parents.contains(parentItem))
+                        continue;
+                    const char t = parentItem->itemTypeId();
+                    if (t == 'S' || t == 'M')
+                        parents.append(parentItem);
+                }
+            }
+        };
+        collectFrom(app);
+        if (parents.isEmpty() && m_contextColor)
+            collectFrom(m_contextItem->appearsIn(nullptr));
+    }
+
+    if (m_setEmptyLabel) {
+        if (!m_contextItem) {
+            m_setEmptyLabel->setText(tr("Select a Set or Minifig to explore every piece inside it in exact colors, filter Rare/Extras, or Part Out in 1 click."));
+            m_setEmptyLabel->setVisible(true);
+        } else if (m_contextItem->consistsOf().empty() && parents.isEmpty()) {
+            m_setEmptyLabel->setText(tr("This part is not listed inside a set or minifig."));
+            m_setEmptyLabel->setVisible(true);
+        } else if (m_contextItem->consistsOf().empty()) {
+            m_setEmptyLabel->setText(tr("Sets and minifigs that include this part. Click one to see every piece inside it."));
+            m_setEmptyLabel->setVisible(true);
+        } else {
+            m_setEmptyLabel->setVisible(false);
+        }
+    }
+
+    const int limit = std::min<int>(int(parents.size()), 30);
+    for (int i = 0; i < limit; ++i) {
+        const BrickLink::Item *parentItem = parents.at(i);
+        auto *btn = new QToolButton(m_setPickLayout->parentWidget());
+        btn->setObjectName(u"BottomShelfSetPick_%1"_qs.arg(QString::fromLatin1(parentItem->id())));
+        btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        btn->setIcon(QIcon(itemThumb(parentItem, parentItem->defaultColor(), 36)));
+        btn->setIconSize(QSize(36, 36));
+        btn->setText(QString::fromLatin1(parentItem->id()));
+        btn->setToolTip(detachedFromDatabase(parentItem->name()));
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        connect(btn, &QToolButton::clicked, this, [this, saved = SavedItem(parentItem)]() {
+            const auto *item = saved.resolve();
+            if (item && m_setCatalog && m_setSubStack) {
+                m_setCatalog->openSetExplorer(item);
+                m_setSubStack->setCurrentIndex(1);
+                setMode(ModeSetFig);
+            }
+        });
+        m_setPickLayout->addWidget(btn, 0);
+    }
+    m_setPickLayout->addStretch(1);
 }
 
 void CockpitBottomShelfWidget::rebuildFigRebuilder()
@@ -583,16 +741,34 @@ void CockpitBottomShelfWidget::rebuildRecentScans()
     if (!m_scansLayout || !m_scansContainer)
         return;
 
-    if (m_recentScans.isEmpty()) {
-        auto *lbl = new QLabel(tr("Recent camera snaps (up to 15) appear here as a visual audit strip with 1-click Select, Undo, and Delete."), m_scansContainer);
-        lbl->setStyleSheet(u"color: #8b949e; font-size: 12px; padding: 8px;"_qs);
-        m_scansLayout->addWidget(lbl);
-        m_scansLayout->addStretch(1);
-        return;
-    }
+    auto addFilter = [this](const QString &text, int filter) {
+        auto *b = new QToolButton(m_scansContainer);
+        b->setText(text);
+        b->setCheckable(true);
+        b->setChecked(m_recentFilter == filter);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setStyleSheet(u"QToolButton { background: #ffffff; color: #1f2328; border: 1px solid #8c959f; border-radius: 4px; padding: 2px 7px; font-size: 11px; }"
+                         "QToolButton:checked { background: #033D4F; color: #ffffff; border-color: #033D4F; }"_qs);
+        connect(b, &QToolButton::clicked, this, [this, filter]() {
+            m_recentFilter = filter;
+            rebuildRecentScans();
+        });
+        m_scansLayout->addWidget(b, 0);
+    };
+    addFilter(tr("All"), 0);
+    addFilter(tr("Camera"), 1);
+    addFilter(tr("Added"), 2);
 
+    int shown = 0;
     for (int i = 0; i < m_recentScans.size(); ++i) {
         const auto &e = m_recentScans.at(i);
+        if (!e.item)
+            continue;
+        if (m_recentFilter == 1 && !e.fromCamera)
+            continue;
+        if (m_recentFilter == 2 && e.fromCamera)
+            continue;
+        ++shown;
         auto *card = new QFrame(m_scansContainer);
         card->setObjectName(u"BottomShelfRecentScanCard_%1"_qs.arg(i));
         card->setFixedWidth(134);
@@ -613,7 +789,8 @@ void CockpitBottomShelfWidget::rebuildRecentScans()
         cv->addWidget(pic);
 
         const QString pct = (e.confidence > 0.0) ? u" · %1%"_qs.arg(qRound(e.confidence * 100.0)) : QString();
-        auto *idLbl = new QLabel(QString::fromLatin1(e.item->id()) + pct, card);
+        const QString src = e.fromCamera ? tr("Camera") : tr("Added");
+        auto *idLbl = new QLabel(QString::fromLatin1(e.item->id()) + pct + u"\n"_qs + src, card);
         idLbl->setStyleSheet(u"font-weight: 700; font-size: 10px; color: #e6edf3; border: none;"_qs);
         cv->addWidget(idLbl);
 
@@ -650,6 +827,11 @@ void CockpitBottomShelfWidget::rebuildRecentScans()
 
         m_scansLayout->addWidget(card, 0);
     }
+    if (shown == 0) {
+        auto *lbl = new QLabel(tr("No recent items in this view yet."), m_scansContainer);
+        lbl->setStyleSheet(u"color: #57606a; font-size: 12px; padding: 8px;"_qs);
+        m_scansLayout->addWidget(lbl);
+    }
     m_scansLayout->addStretch(1);
 }
 
@@ -685,6 +867,13 @@ void CockpitBottomShelfWidget::rebuildDrawers()
                     stats.append({ d, 0, l->item(), l->color() });
                 }
                 stats[idx].lots += 1;
+            }
+        }
+        for (const QString &known : m_view->knownDrawers()) {
+            const QString k = known.trimmed();
+            if (!k.isEmpty() && !idxMap.contains(k)) {
+                idxMap.insert(k, int(stats.size()));
+                stats.append({ k, 0, nullptr, nullptr });
             }
         }
         if (!activeDrawer.isEmpty() && !idxMap.contains(activeDrawer))
@@ -750,7 +939,7 @@ void CockpitBottomShelfWidget::rebuildColors()
         });
     }
 
-    const int limit = std::min<int>(int(cols.size()), 40);
+    const int limit = std::min<int>(int(cols.size()), 80);
     for (int i = 0; i < limit; ++i) {
         const BrickLink::Color *col = cols.at(i);
         auto *btn = new QToolButton(m_colorsContainer);
@@ -764,18 +953,18 @@ void CockpitBottomShelfWidget::rebuildColors()
         btn->setCursor(Qt::PointingHandCursor);
         const bool isCur = (m_activeLot && m_activeLot->color() == col);
         btn->setStyleSheet(isCur
-            ? u"QToolButton { background: #12263a; color: #ffffff; border: 1.5px solid #EEAC28; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px; }"_qs
-            : u"QToolButton { background: #1c2128; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 4px 8px; font-size: 11px; }"
-              "QToolButton:hover { border-color: #1a7f8a; }"_qs);
+            ? u"QToolButton { background: #12263a; color: #ffffff; border: 1.5px solid #EEAC28; border-radius: 6px; padding: 4px 8px; font-weight: 700; font-size: 11px; }"
+              "QToolButton:hover { background: #12263a; color: #ffffff; }"_qs
+            : u"QToolButton { background: #ffffff; color: #1f2328; border: 1px solid #8c959f; border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600; }"
+              "QToolButton:hover { background: #eaeef2; color: #1f2328; border-color: #1a7f8a; }"_qs);
         connect(btn, &QToolButton::clicked, this, [this, saved = SavedColor(col)]() {
             const auto *color = saved.resolve();
             if (color && m_activeLot)
                 emit colorPickedForLot(m_activeLot, color);
         });
-        m_colorsLayout->addWidget(btn, 0);
+        m_colorsLayout->addWidget(btn);
         ++m_colorChipCount;
     }
-    m_colorsLayout->addStretch(1);
 }
 
 void CockpitBottomShelfWidget::changeEvent(QEvent *e)
@@ -809,4 +998,356 @@ void CockpitBottomShelfWidget::applyTheme()
     if (m_setCatalog)
         m_setCatalog->applyTheme();
     m_applyingTheme = false;
+}
+
+CockpitRecentScansPanel::CockpitRecentScansPanel(QWidget *parent)
+    : QFrame(parent)
+{
+    setObjectName(u"CockpitRecentScansPanel"_qs);
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(6, 6, 6, 6);
+    outer->setSpacing(6);
+    auto *filterHost = new QWidget(this);
+    m_filters = new QHBoxLayout(filterHost);
+    m_filters->setContentsMargins(0, 0, 0, 0);
+    m_filters->setSpacing(4);
+    outer->addWidget(filterHost);
+    auto *scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_container = new QWidget(scroll);
+    m_list = new QVBoxLayout(m_container);
+    m_list->setContentsMargins(0, 0, 0, 0);
+    m_list->setSpacing(6);
+    scroll->setWidget(m_container);
+    outer->addWidget(scroll);
+    rebuild();
+}
+
+void CockpitRecentScansPanel::setScans(const QVector<CockpitBottomShelfWidget::RecentScanEntry> &scans)
+{
+    m_scans = scans;
+    rebuild();
+}
+
+void CockpitRecentScansPanel::rebuild()
+{
+    if (!m_list)
+        return;
+    while (QLayoutItem *li = m_list->takeAt(0)) {
+        delete li->widget();
+        delete li;
+    }
+    if (m_filters) {
+        while (QLayoutItem *fi = m_filters->takeAt(0)) {
+            delete fi->widget();
+            delete fi;
+        }
+        auto addFilter = [this](const QString &text, int filter) {
+            auto *b = new QToolButton(m_filters->parentWidget());
+            b->setText(text);
+            b->setCheckable(true);
+            b->setChecked(m_filter == filter);
+            b->setCursor(Qt::PointingHandCursor);
+            b->setStyleSheet(u"QToolButton { background: #ffffff; color: #1f2328; border: 1px solid #8c959f; border-radius: 4px; padding: 2px 7px; font-size: 11px; }"
+                             "QToolButton:checked { background: #033D4F; color: #ffffff; border-color: #033D4F; }"_qs);
+            connect(b, &QToolButton::clicked, this, [this, filter]() {
+                m_filter = filter;
+                rebuild();
+            });
+            m_filters->addWidget(b);
+        };
+        addFilter(tr("All"), 0);
+        addFilter(tr("Camera"), 1);
+        addFilter(tr("Added"), 2);
+        m_filters->addStretch(1);
+    }
+
+    int shown = 0;
+    for (int i = 0; i < m_scans.size(); ++i) {
+        const auto &e = m_scans.at(i);
+        if (!e.item)
+            continue;
+        if (m_filter == 1 && !e.fromCamera)
+            continue;
+        if (m_filter == 2 && e.fromCamera)
+            continue;
+        ++shown;
+        auto *row = new QFrame(m_container);
+        row->setObjectName(u"RecentScansPanelRow_%1"_qs.arg(i));
+        row->setStyleSheet(u"QFrame { background: #ffffff; border: 1px solid #d0d7de; border-radius: 6px; }"_qs);
+        auto *hl = new QHBoxLayout(row);
+        hl->setContentsMargins(6, 4, 6, 4);
+        hl->setSpacing(8);
+        auto *pic = new QLabel(row);
+        pic->setFixedSize(42, 42);
+        pic->setAlignment(Qt::AlignCenter);
+        if (!e.photo.isNull()) {
+            pic->setPixmap(QPixmap::fromImage(e.photo.scaled(42, 42, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+        } else if (e.color) {
+            pic->setPixmap(QPixmap::fromImage(e.color->sampleImage(28, 28)));
+        }
+        hl->addWidget(pic);
+        QString text = QString::fromLatin1(e.item->id());
+        if (!e.item->name().isEmpty())
+            text += u"  "_qs + e.item->name();
+        if (e.color)
+            text += u"\n"_qs + e.color->name();
+        text += u"\n"_qs + (e.fromCamera ? tr("Camera") : tr("Added"));
+        auto *lbl = new QLabel(text, row);
+        lbl->setWordWrap(true);
+        lbl->setStyleSheet(u"QLabel { color: #1f2328; font-size: 12px; border: none; background: transparent; }"_qs);
+        hl->addWidget(lbl, 1);
+        auto *sel = new QToolButton(row);
+        sel->setText(tr("Row"));
+        sel->setToolTip(tr("Select this scanned row"));
+        sel->setCursor(Qt::PointingHandCursor);
+        sel->setStyleSheet(u"QToolButton { background: #ffffff; color: #1f2328; border: 1px solid #8c959f; border-radius: 4px; padding: 2px 7px; font-size: 11px; }"
+                           "QToolButton:hover { background: #eaeef2; color: #1f2328; }"_qs);
+        connect(sel, &QToolButton::clicked, this, [this, lot = e.lot]() {
+            if (lot)
+                emit selectLotRequested(lot);
+        });
+        hl->addWidget(sel);
+        m_list->addWidget(row);
+    }
+    if (shown == 0) {
+        auto *lbl = new QLabel(tr("No recent items in this view yet."), m_container);
+        lbl->setStyleSheet(u"QLabel { color: #57606a; font-size: 12px; padding: 8px; }"_qs);
+        m_list->addWidget(lbl);
+    }
+    m_list->addStretch(1);
+}
+
+static QPixmap panelThumb(const BrickLink::Item *item, const BrickLink::Color *color, int px)
+{
+    if (!item || !BrickLink::core() || !BrickLink::core()->pictureCache())
+        return { };
+    const BrickLink::Color *c = color ? color : item->defaultColor();
+    if (auto pic = BrickLink::core()->pictureCache()->picture(item, c, true);
+        pic && pic->isValid() && !pic->image().isNull()) {
+        return QPixmap::fromImage(pic->image().scaled(px, px, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    }
+    return { };
+}
+
+CockpitFigRebuilderPanel::CockpitFigRebuilderPanel(QWidget *parent)
+    : QFrame(parent)
+{
+    setObjectName(u"CockpitFigRebuilderPanel"_qs);
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(6, 6, 6, 6);
+    auto *scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    m_container = new QWidget(scroll);
+    m_list = new QVBoxLayout(m_container);
+    m_list->setContentsMargins(0, 0, 0, 0);
+    m_list->setSpacing(6);
+    scroll->setWidget(m_container);
+    outer->addWidget(scroll);
+    rebuild();
+}
+
+void CockpitFigRebuilderPanel::setContext(const BrickLink::Item *item, const BrickLink::Color *color)
+{
+    m_item = item;
+    m_color = color;
+    rebuild();
+}
+
+void CockpitFigRebuilderPanel::rebuild()
+{
+    if (!m_list)
+        return;
+    while (QLayoutItem *li = m_list->takeAt(0)) {
+        delete li->widget();
+        delete li;
+    }
+    QVector<const BrickLink::Item *> figs;
+    if (m_item) {
+        auto collectFrom = [&](const BrickLink::AppearsIn &ai) {
+            for (auto it = ai.cbegin(); it != ai.cend(); ++it) {
+                for (const auto &pair : it.value()) {
+                    const BrickLink::Item *parentItem = pair.second;
+                    if (parentItem && parentItem->itemTypeId() == 'M' && !figs.contains(parentItem))
+                        figs.append(parentItem);
+                }
+            }
+        };
+        collectFrom(m_item->appearsIn(m_color));
+        if (figs.isEmpty() && m_color)
+            collectFrom(m_item->appearsIn(nullptr));
+    }
+    if (figs.isEmpty()) {
+        auto *lbl = new QLabel(tr("Select any minifig part (head, torso, legs, hair, gear) to see every Minifig it belongs to with sibling pieces."), m_container);
+        lbl->setWordWrap(true);
+        lbl->setStyleSheet(u"QLabel { color: #57606a; font-size: 12px; padding: 8px; }"_qs);
+        m_list->addWidget(lbl);
+        m_list->addStretch(1);
+        return;
+    }
+    const int limit = std::min<int>(int(figs.size()), 24);
+    for (int i = 0; i < limit; ++i) {
+        const BrickLink::Item *fig = figs.at(i);
+        auto *card = new QFrame(m_container);
+        card->setStyleSheet(u"QFrame { background: #ffffff; border: 1px solid #d0d7de; border-radius: 8px; }"_qs);
+        auto *cv = new QVBoxLayout(card);
+        cv->setContentsMargins(6, 5, 6, 5);
+        auto *top = new QHBoxLayout();
+        auto *pic = new QLabel(card);
+        pic->setFixedSize(44, 44);
+        pic->setAlignment(Qt::AlignCenter);
+        pic->setPixmap(panelThumb(fig, fig->defaultColor(), 42));
+        top->addWidget(pic);
+        auto *info = new QVBoxLayout();
+        auto *idLbl = new QLabel(QString::fromLatin1(fig->id()), card);
+        idLbl->setStyleSheet(u"QLabel { font-weight: 700; font-size: 11px; color: #1f2328; border: none; background: transparent; }"_qs);
+        auto *nmLbl = new QLabel(fig->name(), card);
+        nmLbl->setWordWrap(true);
+        nmLbl->setStyleSheet(u"QLabel { font-size: 10px; color: #57606a; border: none; background: transparent; }"_qs);
+        info->addWidget(idLbl);
+        info->addWidget(nmLbl);
+        top->addLayout(info, 1);
+        cv->addLayout(top);
+
+        auto *btnRow = new QHBoxLayout();
+        auto *addBtn = new QToolButton(card);
+        addBtn->setText(tr("+ Add Fig"));
+        addBtn->setCursor(Qt::PointingHandCursor);
+        addBtn->setStyleSheet(u"QToolButton { background: #EEAC28; color: #111827; border: none; border-radius: 5px; padding: 3px 8px; font-weight: 700; font-size: 10px; }"_qs);
+        connect(addBtn, &QToolButton::clicked, this, [this, saved = SavedItem(fig)]() {
+            if (const auto *item = saved.resolve())
+                emit itemQuickAddRequested(item, item->defaultColor(), 1);
+        });
+        auto *expBtn = new QToolButton(card);
+        expBtn->setText(tr("Parts"));
+        expBtn->setCursor(Qt::PointingHandCursor);
+        expBtn->setStyleSheet(u"QToolButton { background: #ffffff; color: #1f2328; border: 1px solid #8c959f; border-radius: 5px; padding: 3px 7px; font-size: 10px; }"_qs);
+        connect(expBtn, &QToolButton::clicked, this, [this, saved = SavedItem(fig)]() {
+            if (const auto *item = saved.resolve())
+                emit showFigPartsRequested(item);
+        });
+        btnRow->addWidget(addBtn);
+        btnRow->addWidget(expBtn);
+        btnRow->addStretch(1);
+        cv->addLayout(btnRow);
+        m_list->addWidget(card);
+    }
+    m_list->addStretch(1);
+}
+
+CockpitSetFigPanel::CockpitSetFigPanel(QWidget *parent)
+    : QFrame(parent)
+{
+    setObjectName(u"CockpitSetFigPanel"_qs);
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(4, 4, 4, 4);
+    m_stack = new QStackedWidget(this);
+    auto *pickPage = new QWidget(m_stack);
+    auto *pickOuter = new QVBoxLayout(pickPage);
+    pickOuter->setContentsMargins(4, 4, 4, 4);
+    m_empty = new QLabel(pickPage);
+    m_empty->setWordWrap(true);
+    m_empty->setAlignment(Qt::AlignCenter);
+    m_empty->setStyleSheet(u"QLabel { color: #57606a; font-size: 12px; padding: 8px; }"_qs);
+    pickOuter->addWidget(m_empty);
+    auto *scroll = new QScrollArea(pickPage);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    m_pickHost = new QWidget(scroll);
+    m_pickLayout = new QVBoxLayout(m_pickHost);
+    m_pickLayout->setContentsMargins(2, 2, 2, 2);
+    m_pickLayout->setSpacing(6);
+    scroll->setWidget(m_pickHost);
+    pickOuter->addWidget(scroll, 1);
+
+    m_catalog = new CatalogSidebarWidget(m_stack);
+    m_catalog->setObjectName(u"SetFigPanelCatalog"_qs);
+    connect(m_catalog, &CatalogSidebarWidget::itemQuickAddWithQtyRequested,
+            this, &CockpitSetFigPanel::itemQuickAddRequested);
+    connect(m_catalog, &CatalogSidebarWidget::addInventoryEntriesRequested,
+            this, &CockpitSetFigPanel::addInventoryEntriesRequested);
+
+    m_stack->addWidget(pickPage);
+    m_stack->addWidget(m_catalog);
+    outer->addWidget(m_stack);
+    rebuildPicks();
+}
+
+void CockpitSetFigPanel::setContext(const BrickLink::Item *item, const BrickLink::Color *color)
+{
+    m_item = item;
+    m_color = color;
+    if (item && !item->consistsOf().empty()) {
+        m_catalog->openSetExplorer(item);
+        m_stack->setCurrentIndex(1);
+        return;
+    }
+    m_stack->setCurrentIndex(0);
+    rebuildPicks();
+}
+
+void CockpitSetFigPanel::openSetOrFig(const BrickLink::Item *item)
+{
+    if (!item)
+        return;
+    m_catalog->openSetExplorer(item);
+    m_stack->setCurrentIndex(1);
+}
+
+void CockpitSetFigPanel::rebuildPicks()
+{
+    if (!m_pickLayout)
+        return;
+    while (QLayoutItem *li = m_pickLayout->takeAt(0)) {
+        delete li->widget();
+        delete li;
+    }
+    QVector<const BrickLink::Item *> parents;
+    if (m_item && m_item->consistsOf().empty()) {
+        auto collectFrom = [&](const BrickLink::AppearsIn &ai) {
+            for (auto it = ai.cbegin(); it != ai.cend(); ++it) {
+                for (const auto &pair : it.value()) {
+                    const BrickLink::Item *parentItem = pair.second;
+                    if (!parentItem || parents.contains(parentItem))
+                        continue;
+                    const char t = parentItem->itemTypeId();
+                    if (t == 'S' || t == 'M')
+                        parents.append(parentItem);
+                }
+            }
+        };
+        collectFrom(m_item->appearsIn(m_color));
+        if (parents.isEmpty() && m_color)
+            collectFrom(m_item->appearsIn(nullptr));
+    }
+    if (!m_item)
+        m_empty->setText(tr("Select a Set or Minifig to explore every piece inside it in exact colors, filter Rare/Extras, or Part Out in 1 click."));
+    else if (m_item->consistsOf().empty() && parents.isEmpty())
+        m_empty->setText(tr("This part is not listed inside a set or minifig."));
+    else
+        m_empty->setText(tr("Sets and minifigs that include this part. Click one to see every piece inside it."));
+    m_empty->setVisible(true);
+
+    const int limit = std::min<int>(int(parents.size()), 30);
+    for (int i = 0; i < limit; ++i) {
+        const BrickLink::Item *parentItem = parents.at(i);
+        auto *btn = new QToolButton(m_pickHost);
+        btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        btn->setIcon(QIcon(panelThumb(parentItem, parentItem->defaultColor(), 36)));
+        btn->setIconSize(QSize(36, 36));
+        btn->setText(QString::fromLatin1(parentItem->id()));
+        btn->setToolTip(parentItem->name());
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setStyleSheet(u"QToolButton { background: #ffffff; color: #1f2328; border: 1px solid #d0d7de; border-radius: 6px; padding: 4px 8px; text-align: left; }"
+                           "QToolButton:hover { background: #eaeef2; color: #1f2328; }"_qs);
+        connect(btn, &QToolButton::clicked, this, [this, saved = SavedItem(parentItem)]() {
+            if (const auto *item = saved.resolve())
+                openSetOrFig(item);
+        });
+        m_pickLayout->addWidget(btn);
+    }
+    m_pickLayout->addStretch(1);
 }

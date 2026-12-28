@@ -19,6 +19,9 @@
 #include <QSslServer>
 #include <QSslSocket>
 #include <QTcpServer>
+#include <QFile>
+#include <QProcess>
+#include <QTemporaryDir>
 #include <QtEndian>
 
 #include <array>
@@ -399,6 +402,55 @@ SelfSignedCert generateSelfSignedCert(const QHostAddress &addr)
     return result;
 }
 
+#elif defined(Q_OS_MACOS)
+
+// macOS ships the openssl command, but not the OpenSSL development headers.
+// Generate the same kind of short-lived self-signed certificate with that tool.
+SelfSignedCert generateSelfSignedCert(const QHostAddress &addr)
+{
+    SelfSignedCert result;
+    result.address = addr;
+
+    QTemporaryDir dir;
+    if (!dir.isValid())
+        return result;
+
+    const QString keyPath = dir.filePath(u"key.pem"_s);
+    const QString certPath = dir.filePath(u"cert.pem"_s);
+    QString san = u"subjectAltName=IP:"_s + addr.toString();
+    if (addr != QHostAddress::LocalHost)
+        san += u",IP:127.0.0.1"_s;
+
+    QProcess openssl;
+    openssl.start(u"/usr/bin/openssl"_s, {
+        u"req"_s, u"-x509"_s, u"-newkey"_s, u"rsa:2048"_s, u"-sha256"_s,
+        u"-days"_s, u"30"_s, u"-nodes"_s,
+        u"-keyout"_s, keyPath, u"-out"_s, certPath,
+        u"-subj"_s, u"/CN=BrickStore Phone Camera"_s,
+        u"-addext"_s, san,
+        u"-addext"_s, u"basicConstraints=critical,CA:FALSE"_s,
+        u"-addext"_s, u"keyUsage=critical,digitalSignature,keyEncipherment"_s,
+        u"-addext"_s, u"extendedKeyUsage=serverAuth"_s,
+    });
+    if (!openssl.waitForFinished(15000) || openssl.exitStatus() != QProcess::NormalExit
+        || openssl.exitCode() != 0) {
+        return result;
+    }
+
+    QFile certFile(certPath);
+    QFile keyFile(keyPath);
+    if (!certFile.open(QIODevice::ReadOnly) || !keyFile.open(QIODevice::ReadOnly))
+        return result;
+
+    result.cert = QSslCertificate(certFile.readAll(), QSsl::Pem);
+    result.key = QSslKey(keyFile.readAll(), QSsl::Rsa, QSsl::Pem);
+    if (!result.isValid()) {
+        result.cert = QSslCertificate();
+        result.key = QSslKey();
+    }
+    return result;
+}
+
 #else
 
 SelfSignedCert generateSelfSignedCert(const QHostAddress &addr)
@@ -449,9 +501,18 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
 #banner.variant{border-color:#EEAC28;background:#2b2416;color:#fde68a}
 #banner.nomatch{border-color:#ef4444;background:#2a1416;color:#fca5a5}
 #banner.drawer{border-color:#38bdf8;background:#0e2533;color:#bae6fd}
+#cueToast{position:fixed;left:50%;top:18%;transform:translateX(-50%);z-index:30;pointer-events:none;background:#0d1117;color:#f8fafc;border:2px solid #EEAC28;border-radius:12px;padding:10px 16px;font-size:20px;font-weight:800;max-width:90%;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+#cueToast[hidden]{display:none}
 .stage{flex:1;min-height:0;position:relative;overflow:hidden;background:#000;margin:6px 10px;border-radius:12px;touch-action:none}
 #video{width:100%;height:100%;object-fit:cover;transform-origin:center center;transition:transform .08s ease-out}
 #flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .12s}
+#photoBlink{position:absolute;inset:10px;border:5px solid transparent;border-radius:14px;pointer-events:none;z-index:4;opacity:0}
+#photoBlink.on{animation:photoBlinkPulse .7s ease-in-out 2}
+#photoBlink.matched{border-color:#22c55e}
+#photoBlink.variant{border-color:#EEAC28}
+#photoBlink.nomatch{border-color:#ef4444}
+#photoBlink.drawer{border-color:#38bdf8}
+@keyframes photoBlinkPulse{0%,100%{opacity:0}35%,65%{opacity:1}}
 #flash.on{opacity:.55}
 .zoombar{display:flex;align-items:center;gap:6px;padding:6px 10px;background:#161b22}
 .zbtn{background:#21262d;color:#c9d1d9;border:1px solid #373e47;border-radius:8px;min-height:40px;padding:6px 11px;font-size:13px;font-weight:700}
@@ -485,10 +546,12 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
     <button class="zbtn" id="bcBtn">Barcode: OFF</button>
   </div>
   <div id="banner"><span class="dot" id="bDot"></span><span class="txt" id="bTxt">Ready — tap shutter to scan</span></div>
+  <div id="cueToast" hidden role="status" aria-live="polite"></div>
   <div id="colorBar"><span class="clbl">COLOR</span><div id="colorPills"></div></div>
   <div class="stage" id="stage">
     <video id="video" playsinline autoplay muted></video>
     <div id="flash"></div>
+    <div id="photoBlink" aria-hidden="true"></div>
     <div id="fallback" hidden>
       <div id="fbMsg">Tap Take Photo to scan a part.</div>
       <label class="sidebtn" for="fileInput">Take Photo</label>
@@ -537,6 +600,21 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
       zslider = document.getElementById("zslider"), torchBtn = document.getElementById("torchBtn"), bcBtn = document.getElementById("bcBtn");
   var stream = null, track = null, inFlight = 0, lastSeq = 0, zoomMin = 1, zoomMax = 4, curZoom = 1, hasHwZoom = false, torchOn = false, autoBc = false, bcBusy = false, lastBc = "", lastBcAt = 0;
   var audioCtx = null;
+  var cueToast = document.getElementById("cueToast"), cueTimer = 0;
+  function showCue(text) {
+    if (!cueToast || !text) return;
+    cueToast.textContent = text;
+    cueToast.hidden = false;
+    if (cueTimer) clearTimeout(cueTimer);
+    cueTimer = setTimeout(function(){ cueToast.hidden = true; }, 2500);
+  }
+  function cueFor(d, st) {
+    if (d && d.cue) return d.cue;
+    if (st === "nomatch") return "Not recognized";
+    if (st === "variant") return "Needs double check";
+    if (st === "drawer") return "Drawer switched";
+    return "New part added";
+  }
 
   function beep(freqs, dur, type) {
     try {
@@ -554,7 +632,15 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
     } catch (e) {}
   }
 
+  function photoBlink(cls) {
+    var el = document.getElementById("photoBlink");
+    if (!el) return;
+    el.className = "";
+    void el.offsetWidth;
+    el.className = "on " + cls;
+  }
   function edgeFlash(cls, dbl) {
+    photoBlink(cls);
     app.className = "flash-" + cls;
     setTimeout(function() {
       app.className = "";
@@ -650,20 +736,20 @@ html,body{margin:0;padding:0;height:100%;background:#0d1117;color:#e6edf3;font-f
         bDot.style.background = d.colorHex || "#475569";
         if (st === "nomatch") {
           bTxt.textContent = "No LEGO part recognized — try again";
-          edgeFlash("nomatch", false); beep([210, 155], 0.11, "sawtooth");
+          edgeFlash("nomatch", false); beep([210, 155], 0.11, "sawtooth"); showCue(cueFor(d, st));
           if (navigator.vibrate) navigator.vibrate(140);
         } else if (st === "drawer") {
           bTxt.textContent = "Active Drawer: " + (d.activeDrawer || "—");
-          edgeFlash("drawer", false); beep([523, 659, 784], 0.06, "sine");
+          edgeFlash("drawer", false); beep([523, 659, 784], 0.06, "sine"); showCue(cueFor(d, st));
           if (navigator.vibrate) navigator.vibrate([25, 30, 25]);
         } else if (st === "variant") {
           var pct = d.confidence ? (" " + Math.round(d.confidence * 100) + "%") : "";
           bTxt.textContent = "Check variant: " + (d.itemId || "") + " " + (d.colorName || "") + pct;
-          edgeFlash("variant", true); beep([784, 523], 0.12, "triangle");
+          edgeFlash("variant", true); beep([784, 523], 0.12, "triangle"); showCue(cueFor(d, st));
           if (navigator.vibrate) navigator.vibrate([45, 45, 60]);
         } else {
           bTxt.textContent = (d.itemId || "") + " " + (d.itemName || "") + (d.colorName ? (" · " + d.colorName) : "") + (d.qty ? (" · ×" + d.qty) : "");
-          edgeFlash("matched", false); beep([1046], 0.07, "sine");
+          edgeFlash("matched", false); beep([1046], 0.07, "sine"); showCue(cueFor(d, st));
           if (navigator.vibrate) navigator.vibrate(35);
         }
       }

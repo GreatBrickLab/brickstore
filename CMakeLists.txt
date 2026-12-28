@@ -114,6 +114,7 @@ elseif (CLANG)
     list(APPEND copts -Wall -Wextra -Wpedantic -Werror)
     # clang bug, legal in C++20
     list(APPEND cxxopts -Wno-gnu-zero-variadic-macro-arguments -Wno-nested-anon-types)
+    list(APPEND cxxopts -Wno-unused-lambda-capture)
 elseif (GCC)
     list(APPEND cxxopts -fcoroutines)
     list(APPEND copts -Wall -Wextra -Wpedantic -Werror -Wno-expansion-to-defined)

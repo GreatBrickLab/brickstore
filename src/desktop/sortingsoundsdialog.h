@@ -11,6 +11,7 @@ QT_FORWARD_DECLARE_CLASS(QComboBox)
 QT_FORWARD_DECLARE_CLASS(QLabel)
 QT_FORWARD_DECLARE_CLASS(QPushButton)
 QT_FORWARD_DECLARE_CLASS(QSlider)
+QT_FORWARD_DECLARE_CLASS(QLineEdit)
 
 // v2.6: Sorting Sounds dialog — 4 curated CC0 themes, Test Full Run demo, master volume,
 // per-action mix-and-match dropdowns, Test buttons, and per-row custom WAV Import.
@@ -40,5 +41,10 @@ private:
     QComboBox *m_themeCombo = nullptr;
     QPushButton *m_testFullRunBtn = nullptr;
     QVector<QComboBox *> m_combos;
+    QVector<QCheckBox *> m_piperChecks;
+    QVector<QLineEdit *> m_phrases;
+    QVector<QComboBox *> m_voices;
+    QVector<QSlider *> m_pitches;
+    QVector<QSlider *> m_lengths;
     bool m_loading = false;
 };

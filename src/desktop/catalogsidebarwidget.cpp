@@ -536,9 +536,24 @@ void CatalogSidebarDelegate::paint(QPainter *p, const QStyleOptionViewItem &opti
     QImage thumb;
     if (BrickLink::core() && BrickLink::core()->pictureCache()) {
         const BrickLink::Color *c = (invMode && entryColor) ? entryColor : (m_colorOverride ? m_colorOverride : item->defaultColor());
-        if (auto pic = BrickLink::core()->pictureCache()->picture(item, c, true);
-            pic && pic->isValid() && !pic->image().isNull()) {
-            thumb = pic->image();
+        auto takePicture = [&](const BrickLink::Color *col) {
+            if (!col)
+                return false;
+            if (auto pic = BrickLink::core()->pictureCache()->picture(item, col, true);
+                pic && pic->isValid() && !pic->image().isNull()) {
+                thumb = pic->image();
+                return true;
+            }
+            return false;
+        };
+        if (!takePicture(c) && m_colorOverride && !(invMode && entryColor)) {
+            // The selected color has no picture for this part. Show a color the part actually comes in.
+            if (!takePicture(item->defaultColor())) {
+                for (const auto *known : item->knownColors()) {
+                    if (takePicture(known))
+                        break;
+                }
+            }
         }
     }
 
@@ -1073,8 +1088,14 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     m_controlsPanel = new QWidget(this);
     m_controlsPanel->setObjectName(u"CatalogControlsPanel"_qs);
     auto *ctrlLay = new QVBoxLayout(m_controlsPanel);
+    m_controlsLayout = ctrlLay;
     ctrlLay->setContentsMargins(0, 0, 0, 0);
     ctrlLay->setSpacing(4);
+
+    m_topControlsLayout = new QBoxLayout(QBoxLayout::TopToBottom);
+    m_topControlsLayout->setContentsMargins(0, 0, 0, 0);
+    m_topControlsLayout->setSpacing(4);
+    ctrlLay->addLayout(m_topControlsLayout);
 
     // Row 1: Search box + compact ⚙ View/Options popover button
     auto *searchRow = new QHBoxLayout();
@@ -1095,7 +1116,7 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     m_optionsBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     connect(m_optionsBtn, &QToolButton::clicked, this, &CatalogSidebarWidget::openOptionsPopover);
     searchRow->addWidget(m_optionsBtn, 0);
-    ctrlLay->addLayout(searchRow);
+    m_topControlsLayout->addLayout(searchRow, 1);
 
     m_searchTimer = new QTimer(this);
     m_searchTimer->setSingleShot(true);
@@ -1304,7 +1325,7 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     connect(m_colorSyncBtn, &QToolButton::toggled, this, &CatalogSidebarWidget::setColorSyncEnabled);
     colorLay->addWidget(m_colorSyncBtn, 0);
 
-    ctrlLay->addWidget(m_colorBar);
+    m_topControlsLayout->addWidget(m_colorBar, 0);
     rebuildQuickColorBar();
 
     // Conditional Recent Scans strip (visible only in ScanRecentStrip mode when non-empty)
@@ -1359,7 +1380,8 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     // Conditional compact Jump filter banner (visible ONLY when a jump filter is active)
     m_jumpBanner = new QFrame(m_controlsPanel);
     m_jumpBanner->setObjectName(u"CatalogJumpBanner"_qs);
-    auto *jumpV = new QVBoxLayout(m_jumpBanner);
+    auto *jumpV = new QBoxLayout(QBoxLayout::TopToBottom, m_jumpBanner);
+    m_jumpBannerLayout = jumpV;
     jumpV->setContentsMargins(6, 3, 6, 3);
     jumpV->setSpacing(3);
     auto *jumpTop = new QHBoxLayout();
@@ -1557,6 +1579,16 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     m_listView = new CatalogSidebarListView(m_model, m_delegate, this);
     m_mainLayout->addWidget(m_listView, 1);
 
+    // Picture loads finish after the card is first painted. Redraw so a fallback
+    // picture (a color the part actually comes in) replaces the blank thumbnail.
+    if (BrickLink::core() && BrickLink::core()->pictureCache()) {
+        connect(BrickLink::core()->pictureCache(), &BrickLink::PictureCache::pictureUpdated,
+                this, [this]() {
+                    if (m_listView)
+                        m_listView->viewport()->update();
+                });
+    }
+
     connect(m_model, &CatalogSidebarModel::visibleCountChanged,
             this, &CatalogSidebarWidget::updateCountLabel);
     connect(m_listView, &CatalogSidebarListView::quickAddRequested,
@@ -1703,20 +1735,48 @@ void CatalogSidebarWidget::openOptionsPopover()
     m_optionsPopover->raise();
 }
 
+void CatalogSidebarWidget::updateScrollModeForSize()
+{
+    // Default to wrapping cards and scrolling down, including when Catalog
+    // is placed in the bottom shelf. Use the side-scrolling strip only when
+    // the list is too short to show one full card.
+    // Use the Catalog's own height, not the list viewport, so switching
+    // the controls between a row and a column cannot flip the choice back.
+    const bool sideScroll = height() > 0 && height() < 110;
+    setHorizontalMode(sideScroll);
+}
+
+void CatalogSidebarWidget::resizeEvent(QResizeEvent *e)
+{
+    QFrame::resizeEvent(e);
+    updateScrollModeForSize();
+}
+
 void CatalogSidebarWidget::setHorizontalMode(bool horizontal)
 {
     if (m_horizontalMode == horizontal)
         return;
     m_horizontalMode = horizontal;
+    // Bottom/top docks are short and wide. Put the search and color filters
+    // in one row across the top, and let the card strip use the full width
+    // underneath, instead of a narrow left column with an empty box below it.
     if (m_mainLayout)
-        m_mainLayout->setDirection(horizontal ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+        m_mainLayout->setDirection(QBoxLayout::TopToBottom);
+    if (m_topControlsLayout)
+        m_topControlsLayout->setDirection(horizontal ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    if (m_jumpBannerLayout)
+        m_jumpBannerLayout->setDirection(horizontal ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
     if (m_controlsPanel) {
+        m_controlsPanel->setMinimumWidth(0);
+        m_controlsPanel->setMaximumWidth(QWIDGETSIZE_MAX);
         if (horizontal) {
-            m_controlsPanel->setMinimumWidth(220);
-            m_controlsPanel->setMaximumWidth(260);
+            m_controlsPanel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+            if (m_mainLayout)
+                m_mainLayout->setAlignment(m_controlsPanel, Qt::Alignment());
         } else {
-            m_controlsPanel->setMinimumWidth(0);
-            m_controlsPanel->setMaximumWidth(QWIDGETSIZE_MAX);
+            m_controlsPanel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+            if (m_mainLayout)
+                m_mainLayout->setAlignment(m_controlsPanel, Qt::Alignment());
         }
     }
     if (m_footerWidget)

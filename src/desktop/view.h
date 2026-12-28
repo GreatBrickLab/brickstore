@@ -69,6 +69,7 @@ public:
     // Per-file active drawer (auto-fills Remarks on add)
     QString activeDrawer() const { return m_activeDrawer; }
     void setActiveDrawer(const QString &drawer);
+    const QStringList &knownDrawers() const { return m_knownDrawers; }
     static QString suggestNextDrawer(const QString &previous);
     bool addLotWithDrawer(BrickLink::Lot *lot, bool merge);
     // Adds an item picked from the Comes In panel (drag & drop or Add to Active Drawer) into the active drawer.
@@ -174,6 +175,19 @@ public:
 
     void setAutoPriceEnabled(bool enabled);
     bool isAutoPriceEnabled() const { return m_autoPriceEnabled; }
+
+    enum class AutoPriceConditionMode {
+        MatchLot = 0,
+        ForceUsed = 1,
+        ForceNew = 2,
+    };
+    BrickLink::Time autoPriceTime() const { return m_autoPriceTime; }
+    BrickLink::Price autoPriceType() const { return m_autoPriceType; }
+    AutoPriceConditionMode autoPriceConditionMode() const { return m_autoPriceConditionMode; }
+    void setAutoPriceOption(BrickLink::Time time, BrickLink::Price price, AutoPriceConditionMode condMode);
+    static BrickLink::Time savedAutoPriceTime();
+    static BrickLink::Price savedAutoPriceType();
+    static AutoPriceConditionMode savedAutoPriceConditionMode();
 
     // v2.6 Cockpit options (persisted in Config)
     void setDrawerModeEnabled(bool enabled);
@@ -325,6 +339,7 @@ signals:
     void cockpitZoomChanged(double factor);
     void cockpitTextSizeChanged(int pt);
     void autoPriceChanged(bool enabled);
+    void autoPriceOptionChanged();
     void drawerModeChanged(bool enabled);
     void showInCatalogRequested(const BrickLink::Item *item);
     void remarkLockChanged(bool enabled);
@@ -398,6 +413,7 @@ private:
     ActionManager::ActionTable m_actionTable;
 
     QString              m_activeDrawer;
+    QStringList          m_knownDrawers;
     bool                 m_drawerClearedByUser = false; // blocks the auto-restore from the lots
     std::optional<QString> m_drawerFilter;
     bool                 m_groupControlBarHidden = false;
@@ -407,6 +423,9 @@ private:
     double               m_cockpitZoomFactor = 1.0;
     int                  m_cockpitTextSizePt = 10;
     bool                 m_autoPriceEnabled = true;
+    BrickLink::Time      m_autoPriceTime = BrickLink::Time::PastSix;
+    BrickLink::Price     m_autoPriceType = BrickLink::Price::Average;
+    AutoPriceConditionMode m_autoPriceConditionMode = AutoPriceConditionMode::MatchLot;
     bool                 m_drawerModeEnabled = true;
     bool                 m_remarkLockEnabled = false;
     bool                 m_autoApplyColorEnabled = false;

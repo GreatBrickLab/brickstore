@@ -838,6 +838,20 @@ void MainWindow::createCentralWidget()
         connect(dock, &QDockWidget::topLevelChanged, this, [this, dock](bool) {
             updateCockpitDockOrientation(dock);
         });
+        struct CockpitDockResizeFilter : public QObject {
+            std::function<void()> onResize;
+            CockpitDockResizeFilter(QObject *parent, std::function<void()> cb)
+                : QObject(parent), onResize(std::move(cb)) {}
+            bool eventFilter(QObject *watched, QEvent *event) override {
+                if (event->type() == QEvent::Resize && onResize)
+                    onResize();
+                return QObject::eventFilter(watched, event);
+            }
+        };
+        dock->installEventFilter(new CockpitDockResizeFilter(dock, [this, dock]() {
+            if (dock->isFloating())
+                updateCockpitDockOrientation(dock);
+        }));
         m_cockpitDocks.append(dock);
         return dock;
     };
@@ -879,25 +893,61 @@ void MainWindow::createCentralWidget()
     m_cockpitMainWindow->addDockWidget(Qt::BottomDockWidgetArea, m_dockBottomShelf);
     m_dockBottomShelf->setVisible(false);
 
+    m_recentScansPanel = new CockpitRecentScansPanel(m_cockpitMainWindow);
+    m_dockRecentScans = makeCockpitDock(tr("Recent Scans"), u"CockpitDockRecentScans"_qs, m_recentScansPanel);
+    m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockRecentScans);
+    m_dockRecentScans->setVisible(false);
+    connect(m_bottomShelf, &CockpitBottomShelfWidget::recentScansChanged, this, [this]() {
+        if (m_recentScansPanel && m_bottomShelf)
+            m_recentScansPanel->setScans(m_bottomShelf->recentScans());
+    });
+    m_bottomShelf->loadManualRecentHistory();
+    if (m_recentScansPanel)
+        m_recentScansPanel->setScans(m_bottomShelf->recentScans());
+    connect(m_recentScansPanel, &CockpitRecentScansPanel::selectLotRequested, this, [this](BrickLink::Lot *lot) {
+        if (!m_activeView || !m_activeView->model() || !lot)
+            return;
+        const QModelIndex idx = m_activeView->model()->index(lot);
+        if (idx.isValid() && m_activeView->tableView())
+            m_activeView->tableView()->selectRow(idx.row());
+    });
+
+    m_figRebuilderPanel = new CockpitFigRebuilderPanel(m_cockpitMainWindow);
+    m_dockFigRebuilder = makeCockpitDock(tr("Fig Rebuilder"), u"CockpitDockFigRebuilder"_qs, m_figRebuilderPanel);
+    m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockFigRebuilder);
+    m_dockFigRebuilder->setVisible(false);
+
+    m_setFigPanel = new CockpitSetFigPanel(m_cockpitMainWindow);
+    m_dockSetFig = makeCockpitDock(tr("Set/Fig"), u"CockpitDockSetFig"_qs, m_setFigPanel);
+    m_cockpitMainWindow->addDockWidget(Qt::RightDockWidgetArea, m_dockSetFig);
+    m_dockSetFig->setVisible(false);
+
+    auto syncShelfPanels = [this]() {
+        if (!m_bottomShelf)
+            return;
+        if (m_figRebuilderPanel)
+            m_figRebuilderPanel->setContext(m_bottomShelf->contextItem(), m_bottomShelf->contextColor());
+        if (m_setFigPanel)
+            m_setFigPanel->setContext(m_bottomShelf->contextItem(), m_bottomShelf->contextColor());
+    };
+    connect(m_bottomShelf, &CockpitBottomShelfWidget::contextChanged, this, syncShelfPanels);
+    connect(m_figRebuilderPanel, &CockpitFigRebuilderPanel::showFigPartsRequested, this, [this](const BrickLink::Item *fig) {
+        if (!fig || !m_setFigPanel)
+            return;
+        m_setFigPanel->openSetOrFig(fig);
+        if (m_dockSetFig) {
+            m_dockSetFig->setVisible(true);
+            m_dockSetFig->raise();
+        }
+    });
+
     // Build Panels menu on the Slim Top Bar
     m_cockpitPanelsMenu = new QMenu(m_cockpitTopBar);
     m_cockpitPanelsMenu->setObjectName(u"CockpitPanelsMenu"_qs);
     for (QDockWidget *dock : std::as_const(m_cockpitDocks))
         m_cockpitPanelsMenu->addAction(dock->toggleViewAction());
-    auto *phoneQrAct = m_cockpitPanelsMenu->addAction(tr("Phone QR"));
-    connect(phoneQrAct, &QAction::triggered, this, [this]() {
-        if (m_cockpitTopBar)
-            m_cockpitTopBar->showPhoneQrPopover();
-    });
-    m_cockpitPanelsMenu->addSeparator();
-    auto *presetFast = m_cockpitPanelsMenu->addAction(tr("Preset: Fast Sort"));
-    auto *presetCompact = m_cockpitPanelsMenu->addAction(tr("Preset: Compact / Split-Screen"));
-    auto *presetFull = m_cockpitPanelsMenu->addAction(tr("Preset: Full"));
-    connect(presetFast, &QAction::triggered, this, [this]() { applyCockpitLayoutPreset(CockpitLayoutPreset::FastSort); });
-    connect(presetCompact, &QAction::triggered, this, [this]() { applyCockpitLayoutPreset(CockpitLayoutPreset::CompactSplit); });
-    connect(presetFull, &QAction::triggered, this, [this]() { applyCockpitLayoutPreset(CockpitLayoutPreset::Full); });
-    m_cockpitPanelsMenu->addSeparator();
-    auto *drawerModeAct = m_cockpitPanelsMenu->addAction(tr("Drawer Mode"));
+    // Layout presets, sorting options, and saved layouts live in Layouts, not Panels.
+    auto *drawerModeAct = new QAction(tr("Drawer Mode"), this);
     drawerModeAct->setObjectName(u"CockpitOptionDrawerMode"_qs);
     drawerModeAct->setCheckable(true);
     drawerModeAct->setChecked(Config::inst()->value(u"MainWindow/SortingCockpit/DrawerMode"_qs, true).toBool());
@@ -908,7 +958,7 @@ void MainWindow::createCentralWidget()
         if (m_dockDrawers && m_sortingCockpitMode)
             m_dockDrawers->setVisible(on);
     });
-    auto *remarkLockAct = m_cockpitPanelsMenu->addAction(tr("Remark Lock (Keep Existing Remarks)"));
+    auto *remarkLockAct = new QAction(tr("Remark Lock (Keep Existing Remarks)"), this);
     remarkLockAct->setObjectName(u"CockpitOptionRemarkLock"_qs);
     remarkLockAct->setCheckable(true);
     remarkLockAct->setChecked(Config::inst()->value(u"MainWindow/SortingCockpit/RemarkLock"_qs, false).toBool());
@@ -917,7 +967,7 @@ void MainWindow::createCentralWidget()
         if (m_activeView)
             m_activeView->setRemarkLockEnabled(on);
     });
-    auto *autoColorAct = m_cockpitPanelsMenu->addAction(tr("Auto-Apply Brickognize Color"));
+    auto *autoColorAct = new QAction(tr("Auto-Apply Brickognize Color"), this);
     autoColorAct->setObjectName(u"CockpitOptionAutoApplyColor"_qs);
     autoColorAct->setCheckable(true);
     autoColorAct->setChecked(Config::inst()->value(u"MainWindow/SortingCockpit/AutoApplyBrickognizeColor"_qs, false).toBool());
@@ -926,33 +976,118 @@ void MainWindow::createCentralWidget()
         if (m_activeView)
             m_activeView->setAutoApplyColorEnabled(on);
     });
-    connect(m_cockpitPanelsMenu, &QMenu::aboutToShow, this, [this, drawerModeAct, remarkLockAct, autoColorAct]() {
-        if (m_activeView) {
-            const QSignalBlocker b1(drawerModeAct), b2(remarkLockAct), b3(autoColorAct);
-            drawerModeAct->setChecked(m_activeView->isDrawerModeEnabled());
-            remarkLockAct->setChecked(m_activeView->isRemarkLockEnabled());
-            autoColorAct->setChecked(m_activeView->isAutoApplyColorEnabled());
-        }
-    });
-    m_cockpitPanelsMenu->addSeparator();
-    auto *soundsAct = m_cockpitPanelsMenu->addAction(tr("Customize Sounds…"));
+    auto *soundsAct = new QAction(tr("Customize Sounds…"), this);
     soundsAct->setObjectName(u"CockpitPanelsCustomizeSounds"_qs);
     connect(soundsAct, &QAction::triggered, this, [this]() { SortingSoundsDialog::showDialog(this); });
-    m_cockpitPanelsMenu->addSeparator();
-    auto *saveLayoutAct = m_cockpitPanelsMenu->addAction(tr("Save My Layout"));
-    auto *restoreLayoutAct = m_cockpitPanelsMenu->addAction(tr("Restore My Layout"));
-    connect(saveLayoutAct, &QAction::triggered, this, &MainWindow::saveCustomCockpitLayout);
-    connect(restoreLayoutAct, &QAction::triggered, this, &MainWindow::restoreCustomCockpitLayout);
     if (auto *pb = m_cockpitTopBar->panelsButton())
         pb->setMenu(m_cockpitPanelsMenu);
+
+    m_cockpitDrawerModeAct = drawerModeAct;
+    m_cockpitRemarkLockAct = remarkLockAct;
+    m_cockpitAutoColorAct = autoColorAct;
+    m_cockpitSoundsAct = soundsAct;
 
     // v2.8: 1-Click Auto-Layout Plans menu (Layouts ▾)
     m_cockpitLayoutsMenu = new QMenu(m_cockpitTopBar);
     m_cockpitLayoutsMenu->setObjectName(u"CockpitLayoutsMenu"_qs);
-    connect(m_cockpitLayoutsMenu, &QMenu::aboutToShow, this, &MainWindow::rebuildCockpitLayoutsMenu);
+
+    // Leave popup menus unstyled so macOS draws them as native menus.
+    m_cockpitOptionsMenu = new QMenu(m_cockpitTopBar);
+    m_cockpitOptionsMenu->setObjectName(u"CockpitOptionsMenu"_qs);
+    m_cockpitOptionsMenu->addAction(m_cockpitDrawerModeAct);
+    m_cockpitOptionsMenu->addAction(m_cockpitRemarkLockAct);
+    m_cockpitOptionsMenu->addAction(m_cockpitAutoColorAct);
+    auto *autoPriceAct = new QAction(tr("Auto-Price"), this);
+    autoPriceAct->setObjectName(u"CockpitOptionAutoPrice"_qs);
+    autoPriceAct->setCheckable(true);
+    autoPriceAct->setChecked(Config::inst()->value(u"MainWindow/SortingCockpit/AutoPrice"_qs, true).toBool());
+    connect(autoPriceAct, &QAction::toggled, this, [this](bool on) {
+        if (m_activeView)
+            m_activeView->setAutoPriceEnabled(on);
+        else
+            Config::inst()->setValue(u"MainWindow/SortingCockpit/AutoPrice"_qs, on);
+    });
+    m_cockpitOptionsMenu->addAction(autoPriceAct);
+    auto *autoAddAct = new QAction(tr("Auto-Add"), this);
+    autoAddAct->setObjectName(u"CockpitOptionAutoAdd"_qs);
+    autoAddAct->setCheckable(true);
+    autoAddAct->setToolTip(tr("Automatically add recognized phone scans to the active drawer"));
+    connect(autoAddAct, &QAction::toggled, this, [this](bool on) {
+        if (m_cockpitTopBar && m_cockpitTopBar->autoAddButton()
+                && m_cockpitTopBar->autoAddButton()->isChecked() != on)
+            m_cockpitTopBar->autoAddButton()->setChecked(on);
+    });
+    m_cockpitOptionsMenu->addAction(autoAddAct);
+    m_cockpitOptionsMenu->addSeparator();
+    m_cockpitOptionsMenu->addAction(m_cockpitSoundsAct);
+    connect(m_cockpitOptionsMenu, &QMenu::aboutToShow, this, [this, autoPriceAct, autoAddAct]() {
+        if (m_activeView && m_cockpitDrawerModeAct) {
+            const QSignalBlocker b1(m_cockpitDrawerModeAct), b2(m_cockpitRemarkLockAct), b3(m_cockpitAutoColorAct);
+            m_cockpitDrawerModeAct->setChecked(m_activeView->isDrawerModeEnabled());
+            m_cockpitRemarkLockAct->setChecked(m_activeView->isRemarkLockEnabled());
+            m_cockpitAutoColorAct->setChecked(m_activeView->isAutoApplyColorEnabled());
+        }
+        if (autoPriceAct) {
+            const QSignalBlocker b(autoPriceAct);
+            if (m_activeView)
+                autoPriceAct->setChecked(m_activeView->isAutoPriceEnabled());
+            else
+                autoPriceAct->setChecked(Config::inst()->value(u"MainWindow/SortingCockpit/AutoPrice"_qs, true).toBool());
+        }
+        if (autoAddAct) {
+            const QSignalBlocker b(autoAddAct);
+            if (m_cockpitTopBar && m_cockpitTopBar->autoAddButton())
+                autoAddAct->setChecked(m_cockpitTopBar->autoAddButton()->isChecked());
+            else
+                autoAddAct->setChecked(Config::inst()->value(u"MainWindow/QuickAddBar/AutoAddOnScan"_qs, false).toBool());
+        }
+    });
+    if (m_cockpitTopBar->optionsButton())
+        m_cockpitTopBar->optionsButton()->setMenu(m_cockpitOptionsMenu);
+
+    connect(m_cockpitLayoutsMenu, &QMenu::aboutToShow, this, [this]() {
+        rebuildCockpitLayoutsMenu();
+    });
     rebuildCockpitLayoutsMenu();
     if (m_cockpitTopBar->layoutsButton())
         m_cockpitTopBar->layoutsButton()->setMenu(m_cockpitLayoutsMenu);
+
+    if (auto *helpBtn = m_cockpitTopBar->helpButton()) {
+        helpBtn->setCheckable(false);
+        helpBtn->setPopupMode(QToolButton::InstantPopup);
+        helpBtn->setToolTip(tr("Help, bug reports, and ideas"));
+        auto *helpMenu = new QMenu(helpBtn);
+        helpMenu->setObjectName(u"CockpitHelpMenu"_qs);
+        auto *helpModeAct = helpMenu->addAction(tr("Click-to-Explain Help Mode"));
+        helpModeAct->setObjectName(u"CockpitHelpModeAction"_qs);
+        helpModeAct->setCheckable(true);
+        connect(helpModeAct, &QAction::triggered, this, [this]() {
+            if (m_cockpitHelp)
+                m_cockpitHelp->setActive(!m_cockpitHelp->isActive());
+        });
+        connect(helpMenu, &QMenu::aboutToShow, this, [this, helpModeAct]() {
+            const QSignalBlocker b(helpModeAct);
+            helpModeAct->setChecked(m_cockpitHelp && m_cockpitHelp->isActive());
+        });
+        helpMenu->addSeparator();
+        auto *bugAct = helpMenu->addAction(tr("Report Bug / Feedback (GitHub) ↗"));
+        bugAct->setObjectName(u"CockpitFeedbackBugAction"_qs);
+        connect(bugAct, &QAction::triggered, this, []() {
+            QDesktopServices::openUrl(MainWindow::feedbackBugReportUrl());
+        });
+        auto *ideaAct = helpMenu->addAction(tr("Share Idea or Layout (GitHub) ↗"));
+        ideaAct->setObjectName(u"CockpitFeedbackIdeaAction"_qs);
+        connect(ideaAct, &QAction::triggered, this, []() {
+            QDesktopServices::openUrl(MainWindow::feedbackDiscussionsUrl());
+        });
+        auto *emailAct = helpMenu->addAction(tr("Email Idea (No GitHub) ↗"));
+        emailAct->setObjectName(u"CockpitFeedbackEmailAction"_qs);
+        connect(emailAct, &QAction::triggered, this, []() {
+            QDesktopServices::openUrl(MainWindow::feedbackEmailUrl());
+        });
+        helpBtn->setMenu(helpMenu);
+        helpBtn->setStyleSheet(u"QToolButton::menu-indicator { image: none; width: 0px; }"_qs);
+    }
 
     // v2.8: Global window shortcut for Resizable Live Camera Shutter (default F9)
     if (auto *shutter = m_cockpitInspector->shutterPanel()) {
@@ -1165,6 +1300,13 @@ void MainWindow::createCentralWidget()
         connect(catSide, &CatalogSidebarWidget::addInventoryEntriesRequested, this, addEntriesToActiveView);
     }
 
+    if (m_figRebuilderPanel) {
+        connect(m_figRebuilderPanel, &CockpitFigRebuilderPanel::itemQuickAddRequested, this, quickAddWithQty);
+    }
+    if (m_setFigPanel) {
+        connect(m_setFigPanel, &CockpitSetFigPanel::itemQuickAddRequested, this, quickAddWithQty);
+        connect(m_setFigPanel, &CockpitSetFigPanel::addInventoryEntriesRequested, this, addEntriesToActiveView);
+    }
     if (m_bottomShelf) {
         connect(m_bottomShelf, &CockpitBottomShelfWidget::itemQuickAddRequested, this, quickAddWithQty);
         connect(m_bottomShelf, &CockpitBottomShelfWidget::addInventoryEntriesRequested, this, addEntriesToActiveView);
@@ -1225,6 +1367,20 @@ void MainWindow::createCentralWidget()
         if (m_bottomShelf)
             m_bottomShelf->recordRecentScan({ item, color, photo, confidence, lot });
     });
+
+    if (m_quickAddBar) {
+        connect(m_quickAddBar, &QuickAddBar::cameraScanRecorded, this,
+                [this](const BrickLink::Item *item, const BrickLink::Color *color,
+                       const QImage &photo, double confidence, BrickLink::Lot *lot) {
+            if (m_bottomShelf)
+                m_bottomShelf->recordRecentScan({ item, color, photo, confidence, lot });
+        });
+        connect(m_quickAddBar, &QuickAddBar::manualRecentAdded, this,
+                [this](const BrickLink::Item *item, const BrickLink::Color *color) {
+            if (m_bottomShelf)
+                m_bottomShelf->recordManualRecent(item, color);
+        });
+    }
 
     connect(m_cockpitInspector, &CockpitInspectorWidget::openClassicCatalogRequested, this, [this]() {
         if (!m_add_dock || !m_add_dialog)
@@ -2065,7 +2221,7 @@ void MainWindow::updateCockpitDockOrientation(QDockWidget *dock)
         horiz = (area == Qt::TopDockWidgetArea || area == Qt::BottomDockWidgetArea);
     }
     if (dock == m_dockCatalog && m_cockpitInspector && m_cockpitInspector->catalogSidebar())
-        m_cockpitInspector->catalogSidebar()->setHorizontalMode(horiz);
+        m_cockpitInspector->catalogSidebar()->updateScrollModeForSize();
     else if (dock == m_dockColors && m_colorPickerWidget)
         m_colorPickerWidget->setHorizontalMode(horiz);
     else if (dock == m_dockDrawers && m_drawerRail)
@@ -2097,6 +2253,19 @@ void MainWindow::rebuildCockpitLayoutsMenu()
     addPreset(tr("6. Bottom Shelf Studio"),                u"CockpitLayoutPreset_BottomShelfStudio"_qs,    CockpitLayoutPreset::BottomShelfStudio);
 
     m_cockpitLayoutsMenu->addSeparator();
+    auto *presetFast = m_cockpitLayoutsMenu->addAction(tr("Preset: Fast Sort"));
+    auto *presetCompact = m_cockpitLayoutsMenu->addAction(tr("Preset: Compact / Split-Screen"));
+    auto *presetFull = m_cockpitLayoutsMenu->addAction(tr("Preset: Full"));
+    connect(presetFast, &QAction::triggered, this, [this]() { applyCockpitLayoutPreset(CockpitLayoutPreset::FastSort); });
+    connect(presetCompact, &QAction::triggered, this, [this]() { applyCockpitLayoutPreset(CockpitLayoutPreset::CompactSplit); });
+    connect(presetFull, &QAction::triggered, this, [this]() { applyCockpitLayoutPreset(CockpitLayoutPreset::Full); });
+
+    m_cockpitLayoutsMenu->addSeparator();
+    auto *saveMine = m_cockpitLayoutsMenu->addAction(tr("Save My Layout"));
+    connect(saveMine, &QAction::triggered, this, &MainWindow::saveCustomCockpitLayout);
+    auto *restoreMine = m_cockpitLayoutsMenu->addAction(tr("Restore My Layout"));
+    connect(restoreMine, &QAction::triggered, this, &MainWindow::restoreCustomCockpitLayout);
+
     auto *saveAct = m_cockpitLayoutsMenu->addAction(tr("Save Current Layout…"));
     saveAct->setObjectName(u"CockpitLayoutSaveAction"_qs);
     connect(saveAct, &QAction::triggered, this, [this]() {
@@ -2219,22 +2388,6 @@ void MainWindow::rebuildCockpitLayoutsMenu()
         QDesktopServices::openUrl(MainWindow::layoutsHubUrl());
     });
 
-    m_cockpitLayoutsMenu->addSeparator();
-    auto *bugAct = m_cockpitLayoutsMenu->addAction(tr("Report Bug / Feedback (GitHub) ↗"));
-    bugAct->setObjectName(u"CockpitFeedbackBugAction"_qs);
-    connect(bugAct, &QAction::triggered, this, []() {
-        QDesktopServices::openUrl(MainWindow::feedbackBugReportUrl());
-    });
-    auto *ideaAct = m_cockpitLayoutsMenu->addAction(tr("Share Idea or Layout (GitHub) ↗"));
-    ideaAct->setObjectName(u"CockpitFeedbackIdeaAction"_qs);
-    connect(ideaAct, &QAction::triggered, this, []() {
-        QDesktopServices::openUrl(MainWindow::feedbackDiscussionsUrl());
-    });
-    auto *emailAct = m_cockpitLayoutsMenu->addAction(tr("Email Idea (No GitHub) ↗"));
-    emailAct->setObjectName(u"CockpitFeedbackEmailAction"_qs);
-    connect(emailAct, &QAction::triggered, this, []() {
-        QDesktopServices::openUrl(MainWindow::feedbackEmailUrl());
-    });
 }
 
 QUrl MainWindow::feedbackBugReportUrl()
@@ -2406,11 +2559,9 @@ bool MainWindow::importCockpitLayoutJson(const QByteArray &jsonBytes,
     Config::inst()->setValue(u"MainWindow/SortingCockpit/DrawerMode"_qs, drawerOn);
     if (m_activeView)
         m_activeView->setDrawerModeEnabled(drawerOn);
-    if (m_cockpitPanelsMenu) {
-        if (auto *da = m_cockpitPanelsMenu->findChild<QAction *>(u"CockpitOptionDrawerMode"_qs)) {
-            const QSignalBlocker b(da);
-            da->setChecked(drawerOn);
-        }
+    if (m_cockpitDrawerModeAct) {
+        const QSignalBlocker b(m_cockpitDrawerModeAct);
+        m_cockpitDrawerModeAct->setChecked(drawerOn);
     }
 
     if (root.contains(u"bottomShelfTab"_qs))
@@ -2532,11 +2683,9 @@ bool MainWindow::applyNamedCockpitLayout(const QString &name)
     Config::inst()->setValue(u"MainWindow/SortingCockpit/DrawerMode"_qs, drawerOn);
     if (m_activeView)
         m_activeView->setDrawerModeEnabled(drawerOn);
-    if (m_cockpitPanelsMenu) {
-        if (auto *da = m_cockpitPanelsMenu->findChild<QAction *>(u"CockpitOptionDrawerMode"_qs)) {
-            const QSignalBlocker b(da);
-            da->setChecked(drawerOn);
-        }
+    if (m_cockpitDrawerModeAct) {
+        const QSignalBlocker b(m_cockpitDrawerModeAct);
+        m_cockpitDrawerModeAct->setChecked(drawerOn);
     }
     const bool ok = m_cockpitMainWindow->restoreState(st, 1);
     m_cockpitMainWindow->setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
@@ -2579,11 +2728,9 @@ void MainWindow::applyCockpitLayoutPreset(CockpitLayoutPreset preset)
         Config::inst()->setValue(u"MainWindow/SortingCockpit/DrawerMode"_qs, on);
         if (m_activeView)
             m_activeView->setDrawerModeEnabled(on);
-        if (m_cockpitPanelsMenu) {
-            if (auto *da = m_cockpitPanelsMenu->findChild<QAction *>(u"CockpitOptionDrawerMode"_qs)) {
-                const QSignalBlocker b(da);
-                da->setChecked(on);
-            }
+        if (m_cockpitDrawerModeAct) {
+            const QSignalBlocker b(m_cockpitDrawerModeAct);
+            m_cockpitDrawerModeAct->setChecked(on);
         }
     };
 
@@ -2826,6 +2973,15 @@ void MainWindow::setSortingCockpitMode(bool enabled)
             m_cockpitMainWindow->setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
             for (QDockWidget *d : std::as_const(m_cockpitDocks))
                 updateCockpitDockOrientation(d);
+            if (!Config::inst()->value(u"MainWindow/SortingCockpit/IndependentShelfPanelsIntroduced"_qs, false).toBool()) {
+                for (QDockWidget *d : { m_dockRecentScans, m_dockFigRebuilder, m_dockSetFig }) {
+                    if (d) {
+                        d->setVisible(true);
+                        d->raise();
+                    }
+                }
+                Config::inst()->setValue(u"MainWindow/SortingCockpit/IndependentShelfPanelsIntroduced"_qs, true);
+            }
             // Ensure at least one dock is visible if saved state was valid
         } else {
             applyCockpitLayoutPreset(CockpitLayoutPreset::FastSort);

@@ -323,6 +323,7 @@ public:
     void applyTheme();
     void setHorizontalMode(bool horizontal);
     bool isHorizontalMode() const { return m_horizontalMode; }
+    void updateScrollModeForSize();
     void openOptionsPopover();
 
     QLineEdit *searchEdit() const { return m_searchEdit; }
@@ -351,6 +352,7 @@ signals:
 
 protected:
     void changeEvent(QEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
@@ -414,6 +416,7 @@ private:
 
     // Active Jump filter banner
     QFrame *m_jumpBanner = nullptr;
+    QBoxLayout *m_jumpBannerLayout = nullptr;
     QLabel *m_jumpLabel = nullptr;
     QToolButton *m_jumpClearBtn = nullptr;
     QButtonGroup *m_jumpScopeGroup = nullptr;
@@ -437,6 +440,8 @@ private:
 
     QBoxLayout *m_mainLayout = nullptr;
     QWidget *m_controlsPanel = nullptr;
+    QBoxLayout *m_controlsLayout = nullptr;
+    QBoxLayout *m_topControlsLayout = nullptr;
     QToolButton *m_optionsBtn = nullptr;
     QFrame *m_optionsPopover = nullptr;
     QLabel *m_photoSizeValueLabel = nullptr;

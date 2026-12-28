@@ -230,7 +230,7 @@ QIcon colorSwatchIcon(const BrickLink::Color *col)
 // CockpitAnalytics
 // ============================================================================
 
-CockpitAnalytics CockpitAnalytics::compute(const DocumentModel *model, const QString &activeDrawer)
+CockpitAnalytics CockpitAnalytics::compute(const DocumentModel *model, const QString &activeDrawer, const QStringList &knownDrawers)
 {
     CockpitAnalytics result;
     const QString trimmedActive = activeDrawer.trimmed();
@@ -300,6 +300,15 @@ CockpitAnalytics CockpitAnalytics::compute(const DocumentModel *model, const QSt
         }
     }
 
+    for (const QString &known : knownDrawers) {
+        const QString k = known.trimmed();
+        if (!k.isEmpty() && !drawerMap.contains(k)) {
+            DrawerStat ds;
+            ds.key = k;
+            ds.label = k;
+            drawerMap.insert(k, ds);
+        }
+    }
     if (!trimmedActive.isEmpty() && !drawerMap.contains(trimmedActive)) {
         DrawerStat ds;
         ds.key = trimmedActive;
@@ -602,7 +611,7 @@ void DrawerRailWidget::refresh()
     const bool filterActive = m_view && m_view->hasDrawerFilter();
     const QString currentFilter = m_view ? m_view->drawerFilter() : QString();
 
-    const auto analytics = CockpitAnalytics::compute(m_model, activeDrawer);
+    const auto analytics = CockpitAnalytics::compute(m_model, activeDrawer, m_view ? m_view->knownDrawers() : QStringList());
 
     int activePieces = 0;
     for (const auto &ds : analytics.drawers) {
@@ -622,6 +631,7 @@ void DrawerRailWidget::refresh()
         auto *allBtn = new QPushButton(m_listContainer);
         allBtn->setProperty("cockpitRow", true);
         allBtn->setProperty("selected", !filterActive);
+        allBtn->setSizePolicy(m_horizontalMode ? QSizePolicy::Fixed : QSizePolicy::Preferred, QSizePolicy::Fixed);
         allBtn->setCursor(Qt::PointingHandCursor);
         auto lotLabel = [](int n) { return (n == 1) ? tr("1 lot") : tr("%1 lots").arg(n); };
         allBtn->setText(tr("All Drawers\n%1 · %2 pcs")
@@ -660,6 +670,7 @@ void DrawerRailWidget::refresh()
         rowBtn->setProperty("cockpitRow", true);
         rowBtn->setProperty("activeDrawer", isActive);
         rowBtn->setProperty("selected", isSelected);
+        rowBtn->setSizePolicy(m_horizontalMode ? QSizePolicy::Fixed : QSizePolicy::Preferred, QSizePolicy::Fixed);
         rowBtn->setCursor(Qt::PointingHandCursor);
 
         const QString titleLine = isActive ? tr("%1  ● Active").arg(ds.label) : ds.label;
@@ -690,6 +701,8 @@ void DrawerRailWidget::refresh()
     }
 
     m_listLayout->addStretch(1);
+    if (m_listContainer)
+        m_listContainer->updateGeometry();
 }
 
 QPushButton *DrawerRailWidget::drawerRowButton(const QString &drawerKey) const
@@ -820,7 +833,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     m_layoutsBtn->setProperty("cockpitGhost", true);
     m_layoutsBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_layoutsBtn->setCursor(Qt::PointingHandCursor);
-    m_layoutsBtn->setText(tr("Layouts ▾"));
+    m_layoutsBtn->setText(tr("Layouts"));
     m_layoutsBtn->setToolTip(tr("1-click workspace layouts & saved custom layouts"));
     m_layoutsBtn->setAccessibleName(tr("Layouts"));
     m_layoutsBtn->setPopupMode(QToolButton::InstantPopup);
@@ -831,9 +844,19 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     m_panelsBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_panelsBtn->setCursor(Qt::PointingHandCursor);
     m_panelsBtn->setText(tr("Panels"));
-    m_panelsBtn->setToolTip(tr("Show/hide dockable panels, apply presets, or save/restore layout"));
+    m_panelsBtn->setToolTip(tr("Show or hide dockable panels"));
     m_panelsBtn->setAccessibleName(tr("Panels"));
     m_panelsBtn->setPopupMode(QToolButton::InstantPopup);
+
+    m_optionsBtn = new QToolButton(m_headerBar);
+    m_optionsBtn->setObjectName(u"CockpitOptionsBtn"_qs);
+    m_optionsBtn->setProperty("cockpitGhost", true);
+    m_optionsBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_optionsBtn->setCursor(Qt::PointingHandCursor);
+    m_optionsBtn->setText(tr("Options"));
+    m_optionsBtn->setToolTip(tr("Sorting options"));
+    m_optionsBtn->setAccessibleName(tr("Options"));
+    m_optionsBtn->setPopupMode(QToolButton::InstantPopup);
 
     m_helpBtn = new QToolButton(m_headerBar);
     m_helpBtn->setObjectName(u"CockpitHelpBtn"_qs);
@@ -895,6 +918,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     hLayout->addWidget(m_summaryPill, 0);
     hLayout->addWidget(m_layoutsBtn, 0);
     hLayout->addWidget(m_panelsBtn, 0);
+    hLayout->addWidget(m_optionsBtn, 0);
     hLayout->addWidget(m_helpBtn, 0);
     hLayout->addWidget(m_inspectorBtn, 0);
     hLayout->addWidget(m_classicViewBtn, 0);
@@ -909,7 +933,7 @@ CockpitTopBar::CockpitTopBar(QWidget *parent)
     wLay->setSpacing(8);
 
     auto *wLbl = new QLabel(
-        tr("Welcome to Sorting Cockpit v2.9 — pick a preset in Layouts ▾, or click ? for a 60-sec guided tour."),
+        tr("Welcome to Sorting Cockpit v2.9 — pick a preset in Layouts, or click ? for a 60-sec guided tour."),
         m_welcomeStrip);
     wLbl->setObjectName(u"CockpitWelcomeLabel"_qs);
     wLay->addWidget(wLbl, 1);
@@ -1059,6 +1083,10 @@ void CockpitTopBar::applyTheme()
             padding: 3px 7px;
             font-size: 11px;
             font-weight: 600;
+        }
+        QToolButton#CockpitLayoutsBtn::menu-indicator, QToolButton#CockpitPanelsBtn::menu-indicator, QToolButton#CockpitOptionsBtn::menu-indicator, QToolButton#CockpitColumnsBtn::menu-indicator, QToolButton#CockpitSoundsMenuBtn::menu-indicator {
+            image: none;
+            width: 0px;
         }
         QToolButton#CockpitGhostBtn:hover, QToolButton[cockpitGhost="true"]:hover {
             background: %3;
@@ -1550,6 +1578,7 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
                              u"CockpitAutoPriceBtn"_qs);
     m_autoPriceBtn->setCheckable(true);
     m_autoPriceBtn->setChecked(savedAutoPrice);
+    m_autoPriceBtn->setPopupMode(QToolButton::MenuButtonPopup);
     connect(m_autoPriceBtn, &QToolButton::toggled, this, [this](bool enabled) {
         if (m_view)
             m_view->setAutoPriceEnabled(enabled);
@@ -1557,10 +1586,120 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
             Config::inst()->setValue(u"MainWindow/SortingCockpit/AutoPrice"_qs, enabled);
     });
 
-    m_muteBtn = makeBtn(View::isAudioMuted() ? tr("🔇 Muted ▾") : tr("🔊 Sound ▾"),
+    auto *autoPriceMenu = new QMenu(m_autoPriceBtn);
+    autoPriceMenu->setObjectName(u"CockpitAutoPriceMenu"_qs);
+
+    auto *timeGroup = new QActionGroup(autoPriceMenu);
+    timeGroup->setExclusive(true);
+    auto *timePastSixAct = autoPriceMenu->addAction(tr("Last 6 Months Sales"));
+    timePastSixAct->setObjectName(u"CockpitAutoPriceTimePastSix"_qs);
+    timePastSixAct->setCheckable(true);
+    timePastSixAct->setData(int(BrickLink::Time::PastSix));
+    timeGroup->addAction(timePastSixAct);
+    auto *timeCurrentAct = autoPriceMenu->addAction(tr("Current Inventory"));
+    timeCurrentAct->setObjectName(u"CockpitAutoPriceTimeCurrent"_qs);
+    timeCurrentAct->setCheckable(true);
+    timeCurrentAct->setData(int(BrickLink::Time::Current));
+    timeGroup->addAction(timeCurrentAct);
+
+    autoPriceMenu->addSeparator();
+    auto *priceGroup = new QActionGroup(autoPriceMenu);
+    priceGroup->setExclusive(true);
+    struct PriceChoice { QString label; BrickLink::Price price; QString obj; };
+    const QVector<PriceChoice> priceChoices = {
+        { tr("Minimum"),          BrickLink::Price::Lowest,   u"CockpitAutoPriceTypeLowest"_qs },
+        { tr("Average"),          BrickLink::Price::Average,  u"CockpitAutoPriceTypeAverage"_qs },
+        { tr("Quantity Average"), BrickLink::Price::WAverage, u"CockpitAutoPriceTypeWAverage"_qs },
+        { tr("Maximum"),          BrickLink::Price::Highest,  u"CockpitAutoPriceTypeHighest"_qs },
+    };
+    for (const auto &pc : priceChoices) {
+        auto *act = autoPriceMenu->addAction(pc.label);
+        act->setObjectName(pc.obj);
+        act->setCheckable(true);
+        act->setData(int(pc.price));
+        priceGroup->addAction(act);
+    }
+
+    autoPriceMenu->addSeparator();
+    auto *condGroup = new QActionGroup(autoPriceMenu);
+    condGroup->setExclusive(true);
+    struct CondChoice { QString label; View::AutoPriceConditionMode mode; QString obj; };
+    const QVector<CondChoice> condChoices = {
+        { tr("Match Lot Condition (New / Used)"), View::AutoPriceConditionMode::MatchLot,  u"CockpitAutoPriceCondMatch"_qs },
+        { tr("Always Used"),                      View::AutoPriceConditionMode::ForceUsed, u"CockpitAutoPriceCondUsed"_qs },
+        { tr("Always New"),                       View::AutoPriceConditionMode::ForceNew,  u"CockpitAutoPriceCondNew"_qs },
+    };
+    for (const auto &cc : condChoices) {
+        auto *act = autoPriceMenu->addAction(cc.label);
+        act->setObjectName(cc.obj);
+        act->setCheckable(true);
+        act->setData(int(cc.mode));
+        condGroup->addAction(act);
+    }
+
+    auto updateAutoPriceTooltip = [this]() {
+        if (!m_autoPriceBtn)
+            return;
+        const auto t = m_view ? m_view->autoPriceTime() : View::savedAutoPriceTime();
+        const auto p = m_view ? m_view->autoPriceType() : View::savedAutoPriceType();
+        const auto c = m_view ? m_view->autoPriceConditionMode() : View::savedAutoPriceConditionMode();
+        const QString tStr = (t == BrickLink::Time::Current) ? tr("Current Inventory") : tr("Last 6 Months Sales");
+        QString pStr = tr("Average");
+        if (p == BrickLink::Price::Lowest) pStr = tr("Minimum");
+        else if (p == BrickLink::Price::WAverage) pStr = tr("Quantity Average");
+        else if (p == BrickLink::Price::Highest) pStr = tr("Maximum");
+        const QString cStr = (c == View::AutoPriceConditionMode::ForceUsed)
+            ? tr("Always Used")
+            : ((c == View::AutoPriceConditionMode::ForceNew) ? tr("Always New") : tr("Match Lot Condition"));
+        m_autoPriceBtn->setToolTip(
+            tr("Auto-Price (%1 · %2 · %3)\nClick to toggle; use the arrow to change the Price Guide option")
+                .arg(tStr, pStr, cStr));
+    };
+
+    auto applySelectedOption = [this, timeGroup, priceGroup, condGroup, updateAutoPriceTooltip]() {
+        const auto t = timeGroup->checkedAction()
+            ? static_cast<BrickLink::Time>(timeGroup->checkedAction()->data().toInt())
+            : View::savedAutoPriceTime();
+        const auto p = priceGroup->checkedAction()
+            ? static_cast<BrickLink::Price>(priceGroup->checkedAction()->data().toInt())
+            : View::savedAutoPriceType();
+        const auto c = condGroup->checkedAction()
+            ? static_cast<View::AutoPriceConditionMode>(condGroup->checkedAction()->data().toInt())
+            : View::savedAutoPriceConditionMode();
+        if (m_view) {
+            m_view->setAutoPriceOption(t, p, c);
+        } else {
+            Config::inst()->setValue(u"MainWindow/SortingCockpit/AutoPriceTime"_qs, int(t));
+            Config::inst()->setValue(u"MainWindow/SortingCockpit/AutoPriceType"_qs, int(p));
+            Config::inst()->setValue(u"MainWindow/SortingCockpit/AutoPriceCondition"_qs, int(c));
+        }
+        updateAutoPriceTooltip();
+    };
+
+    connect(timeGroup, &QActionGroup::triggered, this, [applySelectedOption](QAction *) { applySelectedOption(); });
+    connect(priceGroup, &QActionGroup::triggered, this, [applySelectedOption](QAction *) { applySelectedOption(); });
+    connect(condGroup, &QActionGroup::triggered, this, [applySelectedOption](QAction *) { applySelectedOption(); });
+
+    connect(autoPriceMenu, &QMenu::aboutToShow, this, [this, timeGroup, priceGroup, condGroup]() {
+        const int curTime = int(m_view ? m_view->autoPriceTime() : View::savedAutoPriceTime());
+        const int curPrice = int(m_view ? m_view->autoPriceType() : View::savedAutoPriceType());
+        const int curCond = int(m_view ? m_view->autoPriceConditionMode() : View::savedAutoPriceConditionMode());
+        for (QAction *a : timeGroup->actions())
+            a->setChecked(a->data().toInt() == curTime);
+        for (QAction *a : priceGroup->actions())
+            a->setChecked(a->data().toInt() == curPrice);
+        for (QAction *a : condGroup->actions())
+            a->setChecked(a->data().toInt() == curCond);
+    });
+
+    m_autoPriceBtn->setMenu(autoPriceMenu);
+    updateAutoPriceTooltip();
+
+    m_muteBtn = makeBtn(View::isAudioMuted() ? tr("🔇 Muted") : tr("🔊 Sound"),
                         tr("Mute/unmute or customize the Sorting Cockpit sounds"),
                         u"CockpitSoundsMenuBtn"_qs);
     m_muteBtn->setPopupMode(QToolButton::InstantPopup);
+    m_muteBtn->setStyleSheet(u"QToolButton::menu-indicator { image: none; width: 0px; height: 0px; }"_qs);
 
     // Zoom slider (0.75..2.20, persisted in MainWindow/SortingCockpit/ZoomFactor)
     auto *zoomLbl = new QLabel(tr("Zoom"), this);
@@ -1629,7 +1768,7 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
     connect(muteAct, &QAction::triggered, this, [this]() {
         View::setAudioMuted(!View::isAudioMuted());
         if (m_muteBtn)
-            m_muteBtn->setText(View::isAudioMuted() ? tr("🔇 Muted ▾") : tr("🔊 Sound ▾"));
+            m_muteBtn->setText(View::isAudioMuted() ? tr("🔇 Muted") : tr("🔊 Sound"));
     });
     soundsMenu->addSeparator();
     auto *themeGroup = new QActionGroup(soundsMenu);
@@ -1656,7 +1795,7 @@ CockpitTableActionStrip::CockpitTableActionStrip(QWidget *parent)
         const bool muted = View::isAudioMuted();
         muteAct->setText(muted ? tr("Unmute Sounds") : tr("Mute Sounds"));
         if (m_muteBtn)
-            m_muteBtn->setText(muted ? tr("🔇 Muted ▾") : tr("🔊 Sound ▾"));
+            m_muteBtn->setText(muted ? tr("🔇 Muted") : tr("🔊 Sound"));
         const auto cur = CockpitSounds::themeId(CockpitSounds::currentTheme());
         for (auto *a : soundsMenu->actions()) {
             if (a->objectName().startsWith(u"CockpitSoundsTheme_"_qs))
@@ -1741,6 +1880,30 @@ void CockpitTableActionStrip::applyTheme()
             padding: 3px 9px;
             font-size: 11px;
             font-weight: 600;
+        }
+        QToolButton#CockpitAutoPriceBtn {
+            padding-right: 22px;
+        }
+        QToolButton#CockpitAutoPriceBtn::menu-button {
+            subcontrol-origin: border;
+            subcontrol-position: top right;
+            width: 18px;
+            border-left: 1px solid %4;
+            border-top-right-radius: 6px;
+            border-bottom-right-radius: 6px;
+            background: transparent;
+        }
+        QToolButton#CockpitAutoPriceBtn::menu-button:hover {
+            background: rgba(255, 255, 255, 0.12);
+        }
+        QToolButton#CockpitAutoPriceBtn::menu-arrow {
+            width: 8px;
+            height: 8px;
+        }
+        QToolButton#CockpitSoundsMenuBtn::menu-indicator {
+            image: none;
+            width: 0px;
+            height: 0px;
         }
         QToolButton#CockpitStripBtn:hover, QToolButton#CockpitAutoPriceBtn:hover {
             background: %3;
@@ -1891,7 +2054,7 @@ void CockpitTableActionStrip::refreshState()
     }
     m_muteBtn->blockSignals(true);
     m_muteBtn->setChecked(View::isAudioMuted());
-    m_muteBtn->setText(View::isAudioMuted() ? tr("🔇 Muted ▾") : tr("🔊 Sound ▾"));
+    m_muteBtn->setText(View::isAudioMuted() ? tr("🔇 Muted") : tr("🔊 Sound"));
     m_muteBtn->blockSignals(false);
 }
 

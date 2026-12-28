@@ -1328,8 +1328,23 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
                 if (m_phoneCamera) {
                     const bool isVar = view->shouldPlayVariantOrLowConfidenceCue(addedLot, best.score, secondScore);
                     const auto *lotCol = addedLot->color();
+                    QString cue = (view->lastAddMergedQuantity() > 0)
+                            ? u"Quantity increased"_qs : u"New part added"_qs;
+                    if (isVar) {
+                        cue += u" · Needs double check"_qs;
+                    } else if (const auto *it = addedLot->item()) {
+                        const auto *c = view->suggestedColorForLot(addedLot);
+                        if (!c)
+                            c = addedLot->color();
+                        if (c && c->id() != 0) {
+                            const int setCnt = static_cast<int>(it->appearsIn().value(c).size());
+                            if (setCnt >= 1 && setCnt <= 5)
+                                cue += u" · Rare color"_qs;
+                        }
+                    }
                     pushPhoneFeedback({
                         { u"status"_qs, isVar ? u"variant"_qs : u"matched"_qs },
+                        { u"cue"_qs, cue },
                         { u"itemId"_qs, QString::fromLatin1(best.item->id()) },
                         { u"itemName"_qs, best.item->name() },
                         { u"colorName"_qs, lotCol ? lotCol->name() : QString() },
@@ -1365,6 +1380,7 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
     if (m_completer->popup())
         m_completer->popup()->hide();
 
+    emit cameraScanRecorded(best.item, col ? col : best.color, scanPhoto, best.score, lastAutoAddedLot());
     emit scanCandidatesChanged();
 }
 
@@ -1512,6 +1528,22 @@ QImage QuickAddBar::phoneSessionQrImage(int size) const
     return {};
 }
 
+
+static QString phoneDrawerCue(const View *view)
+{
+    if (!view || view->activeDrawer().isEmpty())
+        return u"Drawer switched"_qs;
+    const QString trimmed = view->activeDrawer().trimmed();
+    if (view->model()) {
+        for (const BrickLink::Lot *lot : view->model()->lots()) {
+            if (lot && lot->status() != BrickLink::Status::Exclude
+                && lot->remarks().trimmed().compare(trimmed, Qt::CaseInsensitive) == 0)
+                return u"Drawer switched"_qs;
+        }
+    }
+    return u"New drawer"_qs;
+}
+
 void QuickAddBar::pushPhoneFeedback(const QJsonObject &obj)
 {
     if (m_phoneCamera)
@@ -1540,6 +1572,7 @@ void QuickAddBar::handlePhoneDrawerCode(const QString &code)
 #endif
         pushPhoneFeedback({
             { u"status"_qs, u"drawer"_qs },
+            { u"cue"_qs, phoneDrawerCue(m_view) },
             { u"activeDrawer"_qs, m_view->activeDrawer() },
         });
     }
@@ -1585,6 +1618,7 @@ void QuickAddBar::handlePhoneAction(const QString &action, int colorId)
 #endif
             pushPhoneFeedback({
                 { u"status"_qs, u"drawer"_qs },
+                { u"cue"_qs, phoneDrawerCue(m_view) },
                 { u"activeDrawer"_qs, nextDr },
             });
         }
@@ -1664,6 +1698,7 @@ bool QuickAddBar::startPhoneCameraServer()
                     View::playFeedbackTone(View::FeedbackTone::NotRecognized);
                 pushPhoneFeedback({
                     { u"status"_qs, u"nomatch"_qs },
+                    { u"cue"_qs, u"Not recognized"_qs },
                     { u"activeDrawer"_qs, m_view ? m_view->activeDrawer() : QString() },
                 });
                 return;
@@ -1700,6 +1735,11 @@ bool QuickAddBar::startPhoneCameraServer()
             if (m_view && m_view->isCockpitMode())
                 View::playFeedbackTone(View::FeedbackTone::NotRecognized);
             m_statusLabel->setToolTip(error);
+            pushPhoneFeedback({
+                { u"status"_qs, u"nomatch"_qs },
+                { u"cue"_qs, u"Not recognized"_qs },
+                { u"activeDrawer"_qs, m_view ? m_view->activeDrawer() : QString() },
+            });
         });
     }
 
@@ -1912,6 +1952,16 @@ void QuickAddBar::rememberQuickAddHistory(const BrickLink::Item *item, const Bri
     while (hist.size() > 20)
         hist.removeLast();
     Config::inst()->setValue(u"MainWindow/SortingCockpit/QuickAddHistory"_qs, hist);
+
+    bool fromCamera = false;
+    for (const auto &c : std::as_const(m_lastCandidates)) {
+        if (c.item == item) {
+            fromCamera = true;
+            break;
+        }
+    }
+    if (!fromCamera)
+        emit manualRecentAdded(item, color);
 }
 
 void QuickAddBar::toggleRecentDropdown()

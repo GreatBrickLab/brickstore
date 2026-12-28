@@ -1,6 +1,7 @@
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
+#include <cmath>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -11,6 +12,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QSlider>
@@ -98,7 +100,12 @@ SortingSoundsDialog::SortingSoundsDialog(QWidget *parent)
     };
     grid->addWidget(bold(tr("Action")), 0, 0);
     grid->addWidget(bold(tr("Sound")), 0, 1);
-    grid->addWidget(bold(tr("Test")), 0, 2);
+    grid->addWidget(bold(tr("Piper")), 0, 2);
+    grid->addWidget(bold(tr("Spoken words")), 0, 3);
+    grid->addWidget(bold(tr("Voice")), 0, 4);
+    grid->addWidget(bold(tr("Pitch")), 0, 5);
+    grid->addWidget(bold(tr("Length")), 0, 6);
+    grid->addWidget(bold(tr("Test")), 0, 7);
 
     const auto &acts = CockpitSounds::actions();
     for (int row = 0; row < acts.size(); ++row) {
@@ -123,6 +130,13 @@ SortingSoundsDialog::SortingSoundsDialog(QWidget *parent)
         m_combos.append(combo);
         grid->addWidget(combo, row + 1, 1);
 
+        auto *piperCheck = new QCheckBox(this);
+        piperCheck->setObjectName(u"SoundsPiper_"_qs + a.key);
+        piperCheck->setToolTip(tr("Use Piper speech for this action"));
+        piperCheck->setAccessibleName(tr("Piper speech"));
+        m_piperChecks.append(piperCheck);
+        grid->addWidget(piperCheck, row + 1, 2, Qt::AlignCenter);
+
         auto *test = new QToolButton(this);
         test->setObjectName(u"SoundsTest_"_qs + a.key);
         test->setText(u"▶"_qs);
@@ -130,14 +144,105 @@ SortingSoundsDialog::SortingSoundsDialog(QWidget *parent)
         connect(test, &QToolButton::clicked, this, [a]() {
             CockpitSounds::preview(CockpitSounds::soundFor(a.tone), a.tone);
         });
-        grid->addWidget(test, row + 1, 2);
+        auto *phrase = new QLineEdit(this);
+        phrase->setObjectName(u"SoundsPhrase_"_qs + a.key);
+        phrase->setPlaceholderText(tr("Words to speak"));
+        phrase->setMinimumWidth(120);
+        m_phrases.append(phrase);
+        grid->addWidget(phrase, row + 1, 3);
+
+        auto *voice = new QComboBox(this);
+        voice->setObjectName(u"SoundsVoice_"_qs + a.key);
+        for (const QString &id : CockpitSounds::piperVoices()) {
+            QString label = id;
+            if (id.contains(u"lessac"_qs)) label = tr("Lessac");
+            else if (id.contains(u"amy"_qs)) label = tr("Amy");
+            else if (id.contains(u"ryan"_qs)) label = tr("Ryan");
+            voice->addItem(label, id);
+        }
+        m_voices.append(voice);
+        grid->addWidget(voice, row + 1, 4);
+
+        auto *pitch = new QSlider(Qt::Horizontal, this);
+        pitch->setObjectName(u"SoundsPitch_"_qs + a.key);
+        pitch->setRange(50, 200);
+        pitch->setMinimumWidth(80);
+        m_pitches.append(pitch);
+        grid->addWidget(pitch, row + 1, 5);
+
+        auto *length = new QSlider(Qt::Horizontal, this);
+        length->setObjectName(u"SoundsLength_"_qs + a.key);
+        length->setRange(50, 200);
+        length->setMinimumWidth(80);
+        m_lengths.append(length);
+        grid->addWidget(length, row + 1, 6);
+
+        grid->addWidget(test, row + 1, 7);
 
         auto *imp = new QToolButton(this);
         imp->setObjectName(u"SoundsImport_"_qs + a.key);
         imp->setText(tr("Import…"));
         imp->setToolTip(tr("Choose a WAV file for this action"));
         connect(imp, &QToolButton::clicked, this, [this, row]() { chooseCustomWav(row); });
-        grid->addWidget(imp, row + 1, 3);
+        grid->addWidget(imp, row + 1, 8);
+
+        const auto tone = a.tone;
+        connect(phrase, &QLineEdit::editingFinished, this, [this, row, tone]() {
+            if (m_loading)
+                return;
+            CockpitSounds::setPiperPhrase(tone, m_phrases.at(row)->text());
+            if (CockpitSounds::soundFor(tone) == u"piper"_qs)
+                CockpitSounds::preview(u"piper"_qs, tone);
+        });
+        connect(voice, &QComboBox::currentIndexChanged, this, [this, row, tone](int) {
+            if (m_loading)
+                return;
+            CockpitSounds::setPiperVoice(tone, m_voices.at(row)->currentData().toString());
+            if (CockpitSounds::soundFor(tone) == u"piper"_qs)
+                CockpitSounds::preview(u"piper"_qs, tone);
+        });
+        connect(pitch, &QSlider::sliderReleased, this, [this, row, tone]() {
+            if (m_loading)
+                return;
+            CockpitSounds::setPiperPitch(tone, m_pitches.at(row)->value() / 100.0);
+            if (CockpitSounds::soundFor(tone) == u"piper"_qs)
+                CockpitSounds::preview(u"piper"_qs, tone);
+        });
+        connect(length, &QSlider::sliderReleased, this, [this, row, tone]() {
+            if (m_loading)
+                return;
+            CockpitSounds::setPiperLength(tone, m_lengths.at(row)->value() / 100.0);
+            if (CockpitSounds::soundFor(tone) == u"piper"_qs)
+                CockpitSounds::preview(u"piper"_qs, tone);
+        });
+        connect(pitch, &QSlider::valueChanged, this, [this, row, tone](int v) {
+            if (!m_loading)
+                CockpitSounds::setPiperPitch(tone, v / 100.0);
+        });
+        connect(length, &QSlider::valueChanged, this, [this, row, tone](int v) {
+            if (!m_loading)
+                CockpitSounds::setPiperLength(tone, v / 100.0);
+        });
+
+        connect(piperCheck, &QCheckBox::toggled, this, [this, row](bool on) {
+            if (m_loading)
+                return;
+            const auto tone = CockpitSounds::actions().at(row).tone;
+            if (on) {
+                const QString current = CockpitSounds::soundFor(tone);
+                if (current != u"piper"_qs)
+                    CockpitSounds::setPiperPreviousSound(tone, current);
+                CockpitSounds::setSoundFor(tone, u"piper"_qs);
+                CockpitSounds::preview(u"piper"_qs, tone);
+            } else {
+                const QString previous = CockpitSounds::piperPreviousSound(tone);
+                CockpitSounds::setSoundFor(tone, previous);
+                m_loading = true;
+                setRowChoice(row, previous);
+                m_loading = false;
+                CockpitSounds::preview(previous, tone);
+            }
+        });
 
         connect(combo, &QComboBox::currentIndexChanged, this, [this, row](int) {
             if (m_loading)
@@ -149,7 +254,13 @@ SortingSoundsDialog::SortingSoundsDialog(QWidget *parent)
                 return;
             }
             const auto tone = CockpitSounds::actions().at(row).tone;
+            CockpitSounds::setPiperPreviousSound(tone, id);
             CockpitSounds::setSoundFor(tone, id);
+            if (row < m_piperChecks.size() && m_piperChecks.at(row)->isChecked()) {
+                m_loading = true;
+                m_piperChecks.at(row)->setChecked(false);
+                m_loading = false;
+            }
             CockpitSounds::preview(id, tone);
         });
     }
@@ -175,7 +286,7 @@ SortingSoundsDialog::SortingSoundsDialog(QWidget *parent)
 
     applyTheme();
     reloadFromConfig();
-    resize(680, 560);
+    resize(1180, 620);
 }
 
 void SortingSoundsDialog::applyTheme()
@@ -189,6 +300,8 @@ void SortingSoundsDialog::applyTheme()
             QCheckBox { color: #e6edf3; }
             QComboBox, QPushButton, QToolButton { background: #22272e; color: #e6edf3; border: 1px solid #3a424c; border-radius: 4px; padding: 3px 8px; }
             QComboBox QAbstractItemView { background: #22272e; color: #e6edf3; selection-background-color: #0b5b75; }
+            QComboBox::drop-down { border: none; width: 0px; }
+            QComboBox::down-arrow { image: none; width: 0px; height: 0px; }
             QPushButton:hover, QToolButton:hover { border-color: #388bfd; }
         )"_qs);
     } else {
@@ -197,6 +310,8 @@ void SortingSoundsDialog::applyTheme()
             QLabel { color: #0f172a; }
             QLabel#SoundsHint { color: #64748b; font-size: 11px; }
             QComboBox, QPushButton, QToolButton { background: #f6f8fa; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 4px; padding: 3px 8px; }
+            QComboBox::drop-down { border: none; width: 0px; }
+            QComboBox::down-arrow { image: none; width: 0px; height: 0px; }
             QPushButton:hover, QToolButton:hover { border-color: #2563eb; }
         )"_qs);
     }
@@ -233,8 +348,25 @@ void SortingSoundsDialog::reloadFromConfig()
             m_themeCombo->setCurrentIndex(ti);
     }
     const auto &acts = CockpitSounds::actions();
-    for (int row = 0; row < m_combos.size(); ++row)
-        setRowChoice(row, CockpitSounds::soundFor(acts.at(row).tone));
+    for (int row = 0; row < m_combos.size(); ++row) {
+        const auto tone = acts.at(row).tone;
+        const QString choice = CockpitSounds::soundFor(tone);
+        const bool piperOn = choice == u"piper"_qs;
+        setRowChoice(row, piperOn ? CockpitSounds::piperPreviousSound(tone) : choice);
+        if (row < m_piperChecks.size())
+            m_piperChecks.at(row)->setChecked(piperOn);
+        if (row < m_phrases.size())
+            m_phrases.at(row)->setText(CockpitSounds::piperPhrase(tone));
+        if (row < m_voices.size()) {
+            const int vi = m_voices.at(row)->findData(CockpitSounds::piperVoice(tone));
+            if (vi >= 0)
+                m_voices.at(row)->setCurrentIndex(vi);
+        }
+        if (row < m_pitches.size())
+            m_pitches.at(row)->setValue(int(std::lround(CockpitSounds::piperPitch(tone) * 100.0)));
+        if (row < m_lengths.size())
+            m_lengths.at(row)->setValue(int(std::lround(CockpitSounds::piperLength(tone) * 100.0)));
+    }
     m_loading = false;
 }
 
@@ -250,7 +382,13 @@ void SortingSoundsDialog::chooseCustomWav(int row)
         return;
     }
     const QString choice = u"custom:"_qs + path;
+    CockpitSounds::setPiperPreviousSound(tone, choice);
     CockpitSounds::setSoundFor(tone, choice);
+    if (row < m_piperChecks.size()) {
+        m_loading = true;
+        m_piperChecks.at(row)->setChecked(false);
+        m_loading = false;
+    }
     m_loading = true;
     setRowChoice(row, choice);
     m_loading = false;

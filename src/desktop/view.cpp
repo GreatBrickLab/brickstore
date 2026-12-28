@@ -13,6 +13,7 @@
 #include <QStyledItemDelegate>
 #include <QProxyStyle>
 #include <QLayout>
+#include "flowlayout.h"
 #include <QLabel>
 #include <QApplication>
 #include <QValidator>
@@ -673,6 +674,9 @@ View::View(Document *document, QWidget *parent)
             applyGroupRowVisibility();
     };
     m_autoPriceEnabled = Config::inst()->value(u"MainWindow/SortingCockpit/AutoPrice"_qs, true).toBool();
+    m_autoPriceTime = savedAutoPriceTime();
+    m_autoPriceType = savedAutoPriceType();
+    m_autoPriceConditionMode = savedAutoPriceConditionMode();
     m_drawerModeEnabled = Config::inst()->value(u"MainWindow/SortingCockpit/DrawerMode"_qs, true).toBool();
     m_remarkLockEnabled = Config::inst()->value(u"MainWindow/SortingCockpit/RemarkLock"_qs, false).toBool();
     m_autoApplyColorEnabled = Config::inst()->value(u"MainWindow/SortingCockpit/AutoApplyBrickognizeColor"_qs, false).toBool();
@@ -1063,6 +1067,8 @@ void View::setActiveDrawer(const QString &drawer)
 {
     const QString trimmed = drawer.trimmed();
     if (!trimmed.isEmpty()) {
+        if (!m_knownDrawers.contains(trimmed))
+            m_knownDrawers.append(trimmed);
         m_allowEmptyDrawer = false;
         m_drawerClearedByUser = false;
     } else {
@@ -2506,10 +2512,13 @@ struct CockpitColorPickerWidget::Impl {
 
     QBoxLayout *rootLayout = nullptr;
     QWidget *headerPanel = nullptr;
+    QBoxLayout *headerLayout = nullptr;
+    QHBoxLayout *headerTopBar = nullptr;
+    QHBoxLayout *shorthandRow = nullptr;
     QWidget *verticalBody = nullptr;
     QScrollArea *horizStripScroll = nullptr;
     QWidget *horizStripContainer = nullptr;
-    QHBoxLayout *horizStripLayout = nullptr;
+    FlowLayout *horizStripLayout = nullptr;
 
     QToolButton *knownAllBtn = nullptr;
     QToolButton *wheelModeBtn = nullptr;
@@ -2786,10 +2795,15 @@ struct CockpitColorPickerWidget::Impl {
             const bool isCur = (lot && lot->color() == col);
             if (isCur) {
                 btn->setStyleSheet(
-                    u"QToolButton { background: #12263a; color: #ffffff; border: 1.5px solid #EEAC28; border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 700; }"_qs);
+                    u"QToolButton { background: #12263a; color: #ffffff; border: 1.5px solid #EEAC28; border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 700; }"
+                    "QToolButton:hover { background: #12263a; color: #ffffff; }"_qs);
+            } else {
+                btn->setStyleSheet(
+                    u"QToolButton { background: #ffffff; color: #1f2328; border: 1px solid #8c959f; border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600; }"
+                    "QToolButton:hover { background: #eaeef2; color: #1f2328; border-color: #1a7f8a; }"_qs);
             }
             QObject::connect(btn, &QToolButton::clicked, q, [this, col]() { pickColor(col); });
-            horizStripLayout->addWidget(btn, 0);
+            horizStripLayout->addWidget(btn);
             ++added;
         };
         if (aliasCol)
@@ -2801,7 +2815,6 @@ struct CockpitColorPickerWidget::Impl {
                 continue;
             addChip(col);
         }
-        horizStripLayout->addStretch(1);
     }
 
     void rebuildList()
@@ -2919,11 +2932,13 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     d->headerPanel = new QWidget(this);
     d->headerPanel->setObjectName(u"CockpitColorHeaderPanel"_qs);
     auto *hdrLay = new QVBoxLayout(d->headerPanel);
+    d->headerLayout = hdrLay;
     hdrLay->setContentsMargins(0, 0, 0, 0);
     hdrLay->setSpacing(4);
 
     // Row 1: Known/All + Wheel | Groups | List + ⚙
     auto *topBar = new QHBoxLayout();
+    d->headerTopBar = topBar;
     topBar->setContentsMargins(0, 0, 0, 0);
     topBar->setSpacing(4);
 
@@ -3130,6 +3145,7 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
 
     // Always-available shorthand search
     auto *shortRow = new QHBoxLayout();
+    d->shorthandRow = shortRow;
     shortRow->setContentsMargins(0, 0, 0, 0);
     shortRow->setSpacing(6);
     d->shorthandEdit = new QLineEdit(this);
@@ -3265,19 +3281,17 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     root->addWidget(d->hoverReadout);
     d->rootLayout->addWidget(d->verticalBody, 1);
 
-    // Horizontal single-row scrolling swatch strip (shown when docked Top/Bottom)
+    // Multi-row wrapping swatch grid (shown when docked Top/Bottom)
     d->horizStripScroll = new QScrollArea(this);
     d->horizStripScroll->setObjectName(u"CockpitColorHorizStrip"_qs);
     d->horizStripScroll->setFrameShape(QFrame::NoFrame);
     d->horizStripScroll->setWidgetResizable(true);
-    d->horizStripScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    d->horizStripScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    d->horizStripScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    d->horizStripScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     d->horizStripScroll->setStyleSheet(u"QScrollArea { background: transparent; }"_qs);
     d->horizStripContainer = new QWidget(d->horizStripScroll);
     d->horizStripContainer->setStyleSheet(u"background: transparent;"_qs);
-    d->horizStripLayout = new QHBoxLayout(d->horizStripContainer);
-    d->horizStripLayout->setContentsMargins(2, 2, 2, 2);
-    d->horizStripLayout->setSpacing(5);
+    d->horizStripLayout = new FlowLayout(d->horizStripContainer, FlowLayout::HorizontalFirst, 4, 6, 6);
     d->horizStripScroll->setWidget(d->horizStripContainer);
     d->horizStripScroll->setVisible(false);
     d->rootLayout->addWidget(d->horizStripScroll, 1);
@@ -3305,26 +3319,50 @@ void CockpitColorPickerWidget::setHorizontalMode(bool horizontal)
         return;
     d->horizontalMode = horizontal;
     if (d->rootLayout)
-        d->rootLayout->setDirection(horizontal ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+        d->rootLayout->setDirection(QBoxLayout::TopToBottom);
     if (d->headerPanel) {
+        d->headerPanel->setMinimumWidth(0);
+        d->headerPanel->setMaximumWidth(QWIDGETSIZE_MAX);
+        d->headerPanel->setSizePolicy(QSizePolicy::Preferred, horizontal ? QSizePolicy::Maximum : QSizePolicy::Preferred);
+    }
+    if (d->headerLayout)
+        d->headerLayout->setDirection(horizontal ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    if (d->headerTopBar && d->shorthandEdit && d->shorthandRow) {
         if (horizontal) {
-            d->headerPanel->setMinimumWidth(190);
-            d->headerPanel->setMaximumWidth(240);
+            d->headerTopBar->insertWidget(1, d->shorthandEdit);
+            d->shorthandEdit->setMinimumWidth(220);
+            d->shorthandEdit->setMaximumWidth(300);
+            d->shorthandEdit->setPlaceholderText(tr("Filter colors or type shorthand…"));
         } else {
-            d->headerPanel->setMinimumWidth(0);
-            d->headerPanel->setMaximumWidth(QWIDGETSIZE_MAX);
+            d->shorthandRow->insertWidget(0, d->shorthandEdit);
+            d->shorthandEdit->setMinimumWidth(0);
+            d->shorthandEdit->setMaximumWidth(QWIDGETSIZE_MAX);
+            d->shorthandEdit->setPlaceholderText(tr("Filter colors or type shorthand (lbg, dbg, rb, tan)..."));
         }
     }
+    if (d->rootLayout)
+        d->rootLayout->setAlignment(d->headerPanel, Qt::Alignment());
+    if (d->horizStripScroll) {
+        d->horizStripScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        d->horizStripScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    }
+    if (d->customizeBtn) {
+        d->customizeBtn->setVisible(true);
+        d->customizeBtn->setStyleSheet(horizontal
+            ? u"QToolButton::menu-indicator { image: none; width: 0px; }"_qs
+            : QString());
+    }
+    // Keep the sidebar Colors layout when the dock is on the bottom shelf.
+    // The chip strip hid that layout and drew shorthand labels in a pale color
+    // on a light chip, which became white and unreadable on hover.
     for (auto *tb : { d->wheelModeBtn, d->groupsModeBtn, d->listModeBtn }) {
         if (tb)
-            tb->setVisible(!horizontal);
+            tb->setVisible(true);
     }
     if (d->verticalBody)
-        d->verticalBody->setVisible(!horizontal);
+        d->verticalBody->setVisible(true);
     if (d->horizStripScroll)
-        d->horizStripScroll->setVisible(horizontal);
-    if (horizontal)
-        d->rebuildHorizontalStrip();
+        d->horizStripScroll->setVisible(false);
 }
 
 bool CockpitColorPickerWidget::isHorizontalMode() const
@@ -5076,6 +5114,53 @@ QVector<const BrickLink::Item *> View::alternateItemsForLot(const BrickLink::Lot
 
 // ── Sorting Cockpit v2.4: Auto-Price (BrickStore built-in Price Guide) ──────────
 
+BrickLink::Time View::savedAutoPriceTime()
+{
+    const int v = Config::inst()->value(u"MainWindow/SortingCockpit/AutoPriceTime"_qs,
+                                        int(BrickLink::Time::PastSix)).toInt();
+    return (v == int(BrickLink::Time::Current)) ? BrickLink::Time::Current : BrickLink::Time::PastSix;
+}
+
+BrickLink::Price View::savedAutoPriceType()
+{
+    const int v = Config::inst()->value(u"MainWindow/SortingCockpit/AutoPriceType"_qs,
+                                        int(BrickLink::Price::Average)).toInt();
+    if (v >= int(BrickLink::Price::Lowest) && v < int(BrickLink::Price::Count))
+        return static_cast<BrickLink::Price>(v);
+    return BrickLink::Price::Average;
+}
+
+View::AutoPriceConditionMode View::savedAutoPriceConditionMode()
+{
+    const int v = Config::inst()->value(u"MainWindow/SortingCockpit/AutoPriceCondition"_qs,
+                                        int(AutoPriceConditionMode::MatchLot)).toInt();
+    if (v == int(AutoPriceConditionMode::ForceUsed))
+        return AutoPriceConditionMode::ForceUsed;
+    if (v == int(AutoPriceConditionMode::ForceNew))
+        return AutoPriceConditionMode::ForceNew;
+    return AutoPriceConditionMode::MatchLot;
+}
+
+void View::setAutoPriceOption(BrickLink::Time time, BrickLink::Price price, AutoPriceConditionMode condMode)
+{
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/AutoPriceTime"_qs, int(time));
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/AutoPriceType"_qs, int(price));
+    Config::inst()->setValue(u"MainWindow/SortingCockpit/AutoPriceCondition"_qs, int(condMode));
+    const bool changed = (m_autoPriceTime != time || m_autoPriceType != price || m_autoPriceConditionMode != condMode);
+    m_autoPriceTime = time;
+    m_autoPriceType = price;
+    m_autoPriceConditionMode = condMode;
+    if (changed) {
+        emit autoPriceOptionChanged();
+        if (m_autoPriceEnabled && m_cockpitMode && m_model) {
+            for (BrickLink::Lot *lot : m_model->lots()) {
+                if (lot && !m_manualPriceLots.contains(lot))
+                    requestAutoPriceForLot(lot, /*allowOverwriteAuto=*/true);
+            }
+        }
+    }
+}
+
 void View::setAutoPriceEnabled(bool enabled)
 {
     if (m_autoPriceEnabled == enabled)
@@ -5264,10 +5349,18 @@ bool View::applyAutoPriceFromGuide(BrickLink::Lot *lot, const BrickLink::PriceGu
     if (m_manualPriceLots.contains(lot))
         return false;
 
-    const auto cond = lot->condition();
-    double basePrice = pg->price(BrickLink::Time::PastSix, cond, BrickLink::Price::Average);
+    const auto cond = (m_autoPriceConditionMode == AutoPriceConditionMode::ForceUsed)
+        ? BrickLink::Condition::Used
+        : ((m_autoPriceConditionMode == AutoPriceConditionMode::ForceNew)
+               ? BrickLink::Condition::New
+               : lot->condition());
+    const auto fallbackTime = (m_autoPriceTime == BrickLink::Time::PastSix)
+        ? BrickLink::Time::Current : BrickLink::Time::PastSix;
+    double basePrice = pg->price(m_autoPriceTime, cond, m_autoPriceType);
     if (qFuzzyIsNull(basePrice))
-        basePrice = pg->price(BrickLink::Time::Current, cond, BrickLink::Price::Average);
+        basePrice = pg->price(fallbackTime, cond, m_autoPriceType);
+    if (qFuzzyIsNull(basePrice) && m_autoPriceType != BrickLink::Price::Average)
+        basePrice = pg->price(m_autoPriceTime, cond, BrickLink::Price::Average);
     if (basePrice <= 0.0)
         return false;
 
@@ -5766,9 +5859,18 @@ double View::priceGuideValueFor(const BrickLink::Item *item, const BrickLink::Co
     BrickLink::PriceGuideRef pg = BrickLink::core()->priceGuideCache()->priceGuide(item, color);
     if (!pg || !pg->isValid())
         return 0.0;
-    double base = pg->price(BrickLink::Time::PastSix, condition, BrickLink::Price::Average);
+    const auto effCond = (m_autoPriceConditionMode == AutoPriceConditionMode::ForceUsed)
+        ? BrickLink::Condition::Used
+        : ((m_autoPriceConditionMode == AutoPriceConditionMode::ForceNew)
+               ? BrickLink::Condition::New
+               : condition);
+    const auto fallbackTime = (m_autoPriceTime == BrickLink::Time::PastSix)
+        ? BrickLink::Time::Current : BrickLink::Time::PastSix;
+    double base = pg->price(m_autoPriceTime, effCond, m_autoPriceType);
     if (qFuzzyIsNull(base))
-        base = pg->price(BrickLink::Time::Current, condition, BrickLink::Price::Average);
+        base = pg->price(fallbackTime, effCond, m_autoPriceType);
+    if (qFuzzyIsNull(base) && m_autoPriceType != BrickLink::Price::Average)
+        base = pg->price(m_autoPriceTime, effCond, BrickLink::Price::Average);
     if (base <= 0.0)
         return 0.0;
     const double rate = (Currency::inst() && m_model) ? Currency::inst()->rate(m_model->currencyCode()) : 1.0;

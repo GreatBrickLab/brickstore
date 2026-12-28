@@ -8,6 +8,7 @@
 
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include "view.h"
@@ -85,6 +86,20 @@ void preview(const QString &choice, View::FeedbackTone tone = View::FeedbackTone
 void playClip(const Clip &clip);
 // Plays a short 5-step demo (New Part -> +1 -> Double-Check -> Not Recognized -> Rare Color).
 void playDemoSequence();
+
+// Piper spoken sorting sounds. Choice id "piper" plays a generated WAV for that action.
+QString piperPhrase(View::FeedbackTone tone);
+void setPiperPhrase(View::FeedbackTone tone, const QString &phrase);
+QString piperVoice(View::FeedbackTone tone);
+void setPiperVoice(View::FeedbackTone tone, const QString &voiceId);
+double piperPitch(View::FeedbackTone tone);
+void setPiperPitch(View::FeedbackTone tone, double pitch);
+double piperLength(View::FeedbackTone tone);
+void setPiperLength(View::FeedbackTone tone, double lengthScale);
+QStringList piperVoices();
+QString piperPreviousSound(View::FeedbackTone tone);
+void setPiperPreviousSound(View::FeedbackTone tone, const QString &choice);
+
 
 #if defined(BS_HAS_QT_MULTIMEDIA)
 // Converts a mono clip at its own sample rate into the output device's format

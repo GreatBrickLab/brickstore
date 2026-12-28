@@ -83,7 +83,7 @@ struct CockpitAnalytics
 
     double totalWeightOz() const { return totalWeightGrams / 28.349523125; }
 
-    static CockpitAnalytics compute(const DocumentModel *model, const QString &activeDrawer = {});
+    static CockpitAnalytics compute(const DocumentModel *model, const QString &activeDrawer = {}, const QStringList &knownDrawers = {});
 };
 
 class DrawerRailWidget : public QFrame
@@ -159,6 +159,7 @@ public:
     QToolButton *autoAddButton() const { return m_autoAddBtn; }
     QToolButton *layoutsButton() const { return m_layoutsBtn; }
     QToolButton *panelsButton() const { return m_panelsBtn; }
+    QToolButton *optionsButton() const { return m_optionsBtn; }
     QToolButton *helpButton() const { return m_helpBtn; }
     QToolButton *inspectorButton() const { return m_inspectorBtn; }
     QToolButton *classicViewButton() const { return m_classicViewBtn; }
@@ -214,6 +215,7 @@ private:
     QLabel *m_summaryPill = nullptr;
     QToolButton *m_layoutsBtn = nullptr;
     QToolButton *m_panelsBtn = nullptr;
+    QToolButton *m_optionsBtn = nullptr;
     QToolButton *m_helpBtn = nullptr;
     QToolButton *m_inspectorBtn = nullptr;
     QToolButton *m_classicViewBtn = nullptr;

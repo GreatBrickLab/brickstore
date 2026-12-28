@@ -19,7 +19,9 @@ QT_FORWARD_DECLARE_CLASS(QLabel)
 QT_FORWARD_DECLARE_CLASS(QScrollArea)
 QT_FORWARD_DECLARE_CLASS(QStackedWidget)
 QT_FORWARD_DECLARE_CLASS(QToolButton)
+QT_FORWARD_DECLARE_CLASS(QVBoxLayout)
 
+class FlowLayout;
 class View;
 namespace BrickLink { class Lot; }
 
@@ -42,6 +44,7 @@ public:
         QImage photo;
         double confidence = 0.0;
         BrickLink::Lot *lot = nullptr;
+        bool fromCamera = true;
     };
 
     explicit CockpitBottomShelfWidget(QWidget *parent = nullptr);
@@ -50,6 +53,8 @@ public:
     void setActiveLot(BrickLink::Lot *lot);
     void setContextItem(const BrickLink::Item *item, const BrickLink::Color *color = nullptr);
     void recordRecentScan(const RecentScanEntry &entry);
+    void recordManualRecent(const BrickLink::Item *item, const BrickLink::Color *color);
+    void loadManualRecentHistory();
     void refreshAll();
     void applyTheme();
 
@@ -60,6 +65,9 @@ public:
     int figRebuilderCardCount() const { return m_figCardCount; }
     int variantCardCount() const { return m_variantCardCount; }
     int recentScanCount() const { return int(m_recentScans.size()); }
+    const QVector<RecentScanEntry> &recentScans() const { return m_recentScans; }
+    const BrickLink::Item *contextItem() const { return m_contextItem; }
+    const BrickLink::Color *contextColor() const { return m_contextColor; }
     int drawerChipCount() const { return m_drawerChipCount; }
     int colorChipCount() const { return m_colorChipCount; }
 
@@ -75,6 +83,8 @@ signals:
     void selectLotRequested(BrickLink::Lot *lot);
     void deleteLotRequested(BrickLink::Lot *lot);
     void undoRequested();
+    void recentScansChanged();
+    void contextChanged();
 
 protected:
     void changeEvent(QEvent *e) override;
@@ -85,8 +95,9 @@ private:
     void rebuildRecentScans();
     void rebuildDrawers();
     void rebuildColors();
+    void rebuildSetPicks();
     QScrollArea *makeHorizontalStrip(const QString &objName, QWidget **outContainer, QHBoxLayout **outLayout);
-    void clearLayout(QHBoxLayout *lay);
+    void clearLayout(QLayout *lay);
     QPixmap itemThumb(const BrickLink::Item *item, const BrickLink::Color *color, int px) const;
 
     QPointer<View> m_view;
@@ -109,6 +120,8 @@ private:
     QStackedWidget *m_stack = nullptr;
     CatalogSidebarWidget *m_setCatalog = nullptr;
     QLabel *m_setEmptyLabel = nullptr;
+    QWidget *m_setPickPage = nullptr;
+    QHBoxLayout *m_setPickLayout = nullptr;
     QStackedWidget *m_setSubStack = nullptr;
 
     QWidget *m_figContainer = nullptr;
@@ -122,13 +135,14 @@ private:
     QWidget *m_scansContainer = nullptr;
     QHBoxLayout *m_scansLayout = nullptr;
     QVector<RecentScanEntry> m_recentScans;
+    int m_recentFilter = 0; // 0 all, 1 camera, 2 added
 
     QWidget *m_drawersContainer = nullptr;
     QHBoxLayout *m_drawersLayout = nullptr;
     int m_drawerChipCount = 0;
 
     QWidget *m_colorsContainer = nullptr;
-    QHBoxLayout *m_colorsLayout = nullptr;
+    FlowLayout *m_colorsLayout = nullptr;
     int m_colorChipCount = 0;
 
     // Database updates: no Item, Color or Lot pointer may survive those
@@ -145,4 +159,67 @@ private:
     SavedColor m_savedContextColor;
     QVector<SavedScan> m_savedScans;
     DatabaseResetGuard *m_resetGuard = nullptr;
+};
+
+class CockpitRecentScansPanel : public QFrame
+{
+    Q_OBJECT
+public:
+    explicit CockpitRecentScansPanel(QWidget *parent = nullptr);
+    void setScans(const QVector<CockpitBottomShelfWidget::RecentScanEntry> &scans);
+
+signals:
+    void selectLotRequested(BrickLink::Lot *lot);
+
+private:
+    void rebuild();
+    QVBoxLayout *m_list = nullptr;
+    QWidget *m_container = nullptr;
+    QVector<CockpitBottomShelfWidget::RecentScanEntry> m_scans;
+    int m_filter = 0; // 0 all, 1 camera, 2 added
+    QHBoxLayout *m_filters = nullptr;
+};
+
+class CockpitFigRebuilderPanel : public QFrame
+{
+    Q_OBJECT
+public:
+    explicit CockpitFigRebuilderPanel(QWidget *parent = nullptr);
+    void setContext(const BrickLink::Item *item, const BrickLink::Color *color);
+
+signals:
+    void itemQuickAddRequested(const BrickLink::Item *item, const BrickLink::Color *color, int quantity);
+    void showFigPartsRequested(const BrickLink::Item *fig);
+
+private:
+    void rebuild();
+    QWidget *m_container = nullptr;
+    QVBoxLayout *m_list = nullptr;
+    const BrickLink::Item *m_item = nullptr;
+    const BrickLink::Color *m_color = nullptr;
+};
+
+class CockpitSetFigPanel : public QFrame
+{
+    Q_OBJECT
+public:
+    explicit CockpitSetFigPanel(QWidget *parent = nullptr);
+    void setContext(const BrickLink::Item *item, const BrickLink::Color *color);
+    void openSetOrFig(const BrickLink::Item *item);
+
+signals:
+    void itemQuickAddRequested(const BrickLink::Item *item, const BrickLink::Color *color, int quantity);
+    void addInventoryEntriesRequested(const QVector<CatalogSidebarModel::SetPartEntry> &entries,
+                                      bool replaceSelectedSet,
+                                      const BrickLink::Item *sourceSet);
+
+private:
+    void rebuildPicks();
+    QStackedWidget *m_stack = nullptr;
+    QLabel *m_empty = nullptr;
+    QWidget *m_pickHost = nullptr;
+    QVBoxLayout *m_pickLayout = nullptr;
+    CatalogSidebarWidget *m_catalog = nullptr;
+    const BrickLink::Item *m_item = nullptr;
+    const BrickLink::Color *m_color = nullptr;
 };

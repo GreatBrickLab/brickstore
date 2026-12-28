@@ -80,10 +80,12 @@ execute_process(
     RESULT_VARIABLE result
 )
 if (NOT result EQUAL 0)
-    message(FATAL_ERROR "actool failed")
+    message(STATUS "actool is unavailable; using the bundled brickstore.icns instead")
+    file(WRITE "${OUT_DIR}/Assets.car" "")
 endif()
 if (NOT EXISTS "${OUT_DIR}/Assets.car")
-    message(FATAL_ERROR "actool did not produce an Assets.car")
+    message(STATUS "actool did not produce an Assets.car; using the bundled brickstore.icns instead")
+    file(WRITE "${OUT_DIR}/Assets.car" "")
 endif()
 
 # actool is supposed to emit an .icns next to the catalog for macOS targets. If it

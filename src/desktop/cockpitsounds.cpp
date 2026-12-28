@@ -10,6 +10,10 @@
 #include <QFrame>
 #include <QGuiApplication>
 #include <QPointer>
+#include <QProcess>
+#include <QDir>
+#include <QCryptographicHash>
+#include <QStandardPaths>
 #include <QTimer>
 
 #if defined(BS_HAS_QT_MULTIMEDIA)
@@ -378,7 +382,7 @@ QString soundFor(View::FeedbackTone tone)
             const QString v = Config::inst()->value(actionKeyPath(a.key)).toString();
             if (v.isEmpty())
                 return a.defaultSound;
-            if (v == u"none"_qs || v.startsWith(u"custom:"_qs))
+            if (v == u"none"_qs || v == u"piper"_qs || v.startsWith(u"custom:"_qs))
                 return v;
             const QString mapped = mapLegacySoundId(v);
             if (isBuiltIn(mapped))
@@ -399,10 +403,18 @@ void setSoundFor(View::FeedbackTone tone, const QString &choice)
     }
 }
 
+Clip piperClip(View::FeedbackTone tone);
+
 Clip clipForChoice(const QString &choice, View::FeedbackTone tone)
 {
     if (choice == u"none"_qs)
         return { };
+    if (choice == u"piper"_qs) {
+        const Clip spoken = piperClip(tone);
+        if (!spoken.isEmpty())
+            return spoken;
+        return builtInClip(defaultSoundFor(tone));
+    }
     if (choice.startsWith(u"custom:"_qs)) {
         const Clip c = loadWav(choice.mid(7));
         if (!c.isEmpty())
@@ -598,6 +610,153 @@ void playDemoSequence()
             preview(soundFor(tone), tone);
         });
     }
+}
+
+
+namespace {
+
+QString piperKey(View::FeedbackTone tone, const QString &field)
+{
+    for (const auto &a : actions()) {
+        if (a.tone == tone)
+            return u"MainWindow/SortingCockpit/PiperSounds/"_qs + a.key + u'/' + field;
+    }
+    return u"MainWindow/SortingCockpit/PiperSounds/Unknown/"_qs + field;
+}
+
+QString defaultPiperPhrase(View::FeedbackTone tone)
+{
+    switch (tone) {
+    case View::FeedbackTone::NewPart: return QStringLiteral("new lot");
+    case View::FeedbackTone::MergedPart: return QStringLiteral("quantity");
+    case View::FeedbackTone::VariantOrLowConfidence: return QStringLiteral("part check");
+    case View::FeedbackTone::NotRecognized: return QStringLiteral("troll");
+    case View::FeedbackTone::RareColor: return QStringLiteral("rare");
+    case View::FeedbackTone::NewDrawer: return QStringLiteral("new drawer");
+    case View::FeedbackTone::DrawerSwitched: return QStringLiteral("drawer switched");
+    case View::FeedbackTone::RowDeleted: return QStringLiteral("row deleted");
+    case View::FeedbackTone::RowUndone: return QStringLiteral("row restored");
+    }
+    return QStringLiteral("new lot");
+}
+
+void pitchShiftClip(Clip &clip, double pitch)
+{
+    if (clip.samples.size() < 2 || std::fabs(pitch - 1.0) < 0.001)
+        return;
+    const qsizetype n = clip.samples.size();
+    QVector<float> out(n);
+    for (qsizetype i = 0; i < n; ++i) {
+        const double srcPos = double(i) * pitch;
+        qsizetype i0 = qsizetype(srcPos);
+        double frac = srcPos - double(i0);
+        if (i0 >= n - 1) {
+            i0 = n - 1;
+            frac = 0;
+        }
+        const qsizetype i1 = (i0 + 1 < n) ? i0 + 1 : i0;
+        out[i] = float(clip.samples[i0] * (1.0 - frac) + clip.samples[i1] * frac);
+    }
+    clip.samples = out;
+}
+
+} // namespace
+
+QStringList piperVoices()
+{
+    return { u"en_US-lessac-medium"_qs, u"en_US-amy-medium"_qs, u"en_US-ryan-medium"_qs };
+}
+
+QString piperPhrase(View::FeedbackTone tone)
+{
+    const QString v = Config::inst()->value(piperKey(tone, u"Phrase"_qs)).toString().trimmed();
+    return v.isEmpty() ? defaultPiperPhrase(tone) : v;
+}
+
+void setPiperPhrase(View::FeedbackTone tone, const QString &phrase)
+{
+    Config::inst()->setValue(piperKey(tone, u"Phrase"_qs), phrase.trimmed());
+}
+
+QString piperVoice(View::FeedbackTone tone)
+{
+    const QString v = Config::inst()->value(piperKey(tone, u"Voice"_qs), u"en_US-lessac-medium"_qs).toString();
+    return piperVoices().contains(v) ? v : u"en_US-lessac-medium"_qs;
+}
+
+void setPiperVoice(View::FeedbackTone tone, const QString &voiceId)
+{
+    Config::inst()->setValue(piperKey(tone, u"Voice"_qs), voiceId);
+}
+
+double piperPitch(View::FeedbackTone tone)
+{
+    const double v = Config::inst()->value(piperKey(tone, u"Pitch"_qs), 1.0).toDouble();
+    return std::clamp(v, 0.5, 2.0);
+}
+
+void setPiperPitch(View::FeedbackTone tone, double pitch)
+{
+    Config::inst()->setValue(piperKey(tone, u"Pitch"_qs), std::clamp(pitch, 0.5, 2.0));
+}
+
+double piperLength(View::FeedbackTone tone)
+{
+    const double v = Config::inst()->value(piperKey(tone, u"Length"_qs), 1.0).toDouble();
+    return std::clamp(v, 0.5, 2.0);
+}
+
+void setPiperLength(View::FeedbackTone tone, double lengthScale)
+{
+    Config::inst()->setValue(piperKey(tone, u"Length"_qs), std::clamp(lengthScale, 0.5, 2.0));
+}
+
+Clip piperClip(View::FeedbackTone tone)
+{
+    const QString phrase = piperPhrase(tone);
+    const QString voice = piperVoice(tone);
+    const double pitch = piperPitch(tone);
+    const double length = piperLength(tone);
+    const QString stamp = phrase + u'|' + voice + u'|' + QString::number(pitch, 'f', 2) + u'|' + QString::number(length, 'f', 2);
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(stamp.toUtf8(), QCryptographicHash::Sha1).toHex());
+    const QString dir = QDir::homePath() + u"/piper-tts/brickstore-wavs"_qs;
+    QDir().mkpath(dir);
+    const QString wav = dir + u'/' + hash + u".wav"_qs;
+    if (!QFile::exists(wav)) {
+        const QString piper = QDir::homePath() + u"/piper-tts/venv/bin/piper"_qs;
+        const QString model = QDir::homePath() + u"/piper-tts/"_qs + voice + u".onnx"_qs;
+        if (!QFile::exists(piper) || !QFile::exists(model))
+            return { };
+        QProcess proc;
+        proc.start(piper, { u"-m"_qs, model, u"-f"_qs, wav, u"--length-scale"_qs, QString::number(length, 'f', 2) });
+        if (!proc.waitForStarted(5000))
+            return { };
+        proc.write(phrase.toUtf8() + '\n');
+        proc.closeWriteChannel();
+        if (!proc.waitForFinished(20000) || proc.exitCode() != 0) {
+            QFile::remove(wav);
+            return { };
+        }
+    }
+    Clip clip = loadWav(wav);
+    pitchShiftClip(clip, pitch);
+    return clip;
+}
+
+
+QString piperPreviousSound(View::FeedbackTone tone)
+{
+    const QString v = Config::inst()->value(piperKey(tone, u"PreviousSound"_qs)).toString();
+    if (v.isEmpty() || v == u"piper"_qs)
+        return defaultSoundFor(tone);
+    return v;
+}
+
+void setPiperPreviousSound(View::FeedbackTone tone, const QString &choice)
+{
+    if (choice.isEmpty() || choice == u"piper"_qs)
+        return;
+    Config::inst()->setValue(piperKey(tone, u"PreviousSound"_qs), choice);
 }
 
 } // namespace CockpitSounds
