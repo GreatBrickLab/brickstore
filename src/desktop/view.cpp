@@ -903,8 +903,6 @@ QCoro::Task<> View::partOutItems()
                                                                condition, extraParts, partOutTraits,
                                                                status);
                     auto newLots = pr.takeLots();
-                    for (auto *newLot : std::as_const(newLots))
-                        applyColorLockBeforeAdd(newLot);
                     if (!newLots.isEmpty()) {
                         inplaceLots.append(newLots);
                         m_model->insertLotsAfter(lot, std::move(newLots));
@@ -1064,8 +1062,20 @@ void View::resizeEvent(QResizeEvent *e)
 void View::setActiveDrawer(const QString &drawer)
 {
     const QString trimmed = drawer.trimmed();
-    if (!trimmed.isEmpty())
+    if (!trimmed.isEmpty()) {
         m_allowEmptyDrawer = false;
+        m_drawerClearedByUser = false;
+    } else {
+        // Without any remarks in the file, there is nothing that could be restored by mistake
+        const bool hasRemarks = m_model && std::any_of(m_model->lots().cbegin(), m_model->lots().cend(),
+                                                       [](const BrickLink::Lot *lot) {
+            return lot && !lot->remarks().trimmed().isEmpty();
+        });
+        if (!hasRemarks)
+            m_drawerClearedByUser = false;
+        else if (!m_activeDrawer.isEmpty())
+            m_drawerClearedByUser = true;
+    }
     if (m_activeDrawer == trimmed)
         return;
     const bool hadDrawer = !m_activeDrawer.isEmpty();
@@ -1202,13 +1212,16 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
         m_collapsedGroups.remove(targetGroupKey);
 
     // When a drawer (Remarks) is set and Merge is enabled, only merge into an existing lot
-    // in the SAME drawer so parts never silently merge across different drawers.
-    if (merge && !lot->remarks().isEmpty()) {
+    // in the SAME drawer so parts never silently merge across different drawers. In the Cockpit's
+    // Drawer Mode, "no drawer" is a drawer of its own.
+    const bool perDrawer = m_cockpitMode && m_drawerModeEnabled;
+    if (merge && (perDrawer || !lot->remarks().isEmpty())) {
         const auto &existingLots = m_model->lots();
         for (int i = static_cast<int>(existingLots.size()) - 1; i >= 0; --i) {
             BrickLink::Lot *existing = existingLots.at(i);
             if (DocumentModel::canLotsBeMerged(*lot, *existing)
-                && existing->remarks() == lot->remarks()) {
+                && (perDrawer ? (existing->remarks().trimmed() == lot->remarks().trimmed())
+                              : (existing->remarks() == lot->remarks()))) {
                 const int addedQty = lot->quantity();
                 BrickLink::Lot updated(*existing);
                 updated.setQuantity(existing->quantity() + addedQty);
@@ -1377,7 +1390,7 @@ void View::setGroupControlBarHidden(bool hidden)
 
 void View::autoRestoreActiveDrawerFromModel()
 {
-    if (!m_activeDrawer.isEmpty() || !m_model)
+    if (!m_activeDrawer.isEmpty() || m_drawerClearedByUser || !m_model)
         return;
     const auto &lots = m_model->lots();
     for (int i = static_cast<int>(lots.size()) - 1; i >= 0; --i) {
@@ -1396,6 +1409,9 @@ void View::setCockpitMode(bool enabled)
     if (m_cockpitMode == enabled)
         return;
     m_cockpitMode = enabled;
+    // Nothing that a mode switch does to the columns may end up on the undo stack. This includes
+    // the resizes that Qt does on its own, when a font change raises the minimum section size.
+    const QSignalBlocker noColumnCommands(m_ccw);
     if (m_table)
         m_table->setProperty("cockpitMode", enabled);
     updateRemarksHeaderTitle();
@@ -1411,7 +1427,7 @@ void View::setCockpitMode(bool enabled)
             m_savedClassicColumnState = m_document->saveColumnsState();
             const QString customLayoutId = Config::inst()->value(u"MainWindow/SortingCockpit/ColumnLayoutId"_qs).toString();
             if (!customLayoutId.isEmpty() && (customLayoutId != u"@@sorting-cockpit"_qs)) {
-                m_document->setColumnLayoutFromId(customLayoutId);
+                applyCockpitColumnLayoutFromId(customLayoutId);
             } else {
                 applySortingCockpitColumnLayout();
             }
@@ -1426,8 +1442,6 @@ void View::setCockpitMode(bool enabled)
             if (!m_savedClassicColumnState.isEmpty()) {
                 try {
                     auto [columnData, sortColumns] = Document::parseColumnsState(m_savedClassicColumnState);
-                    if (m_ccw)
-                        m_ccw->disable();
                     const int colCount = std::min(m_header->count(), static_cast<int>(columnData.size()));
                     QVector<QPair<int, int>> order;
                     order.reserve(colCount);
@@ -1445,8 +1459,6 @@ void View::setCockpitMode(bool enabled)
                         if (columnData.at(li).m_size > 0)
                             m_header->resizeSection(li, columnData.at(li).m_size);
                     }
-                    if (m_ccw)
-                        m_ccw->enable();
                     Q_UNUSED(sortColumns)
                 } catch (const Exception &) {
                 }
@@ -1461,12 +1473,52 @@ void View::setCockpitMode(bool enabled)
 
 void View::applySortingCockpitColumnLayout()
 {
-    if (!m_header || !m_document)
-        return;
-    const auto cd = m_document->sortingCockpitColumnLayout();
+    if (m_header && m_document)
+        applyColumnLayoutToHeader(m_document->sortingCockpitColumnLayout());
+}
+
+// Only changes the header: the document's layout and its undo stack stay as they are
+void View::applyCockpitColumnLayoutFromId(const QString &layoutId)
+{
+    const auto clc = Document::columnLayoutCommandFromId(layoutId);
+
+    switch (clc) {
+    case Document::ColumnLayoutCommand::BrickStoreDefault:
+    case Document::ColumnLayoutCommand::BrickStoreSimpleDefault:
+        applyColumnLayoutToHeader(m_document->defaultColumnLayout(
+                clc == Document::ColumnLayoutCommand::BrickStoreSimpleDefault));
+        break;
+    case Document::ColumnLayoutCommand::SortingCockpit:
+        applySortingCockpitColumnLayout();
+        break;
+    case Document::ColumnLayoutCommand::AutoResize: {
+        const QSignalBlocker blocker(m_ccw);
+        m_table->resizeColumnsToContents();
+        break;
+    }
+    case Document::ColumnLayoutCommand::UserDefault:
+    case Document::ColumnLayoutCommand::User: {
+        const QByteArray userLayout = Config::inst()->columnLayout(layoutId);
+        if (userLayout.isEmpty()) {
+            if (clc == Document::ColumnLayoutCommand::UserDefault)
+                applyColumnLayoutToHeader(m_document->defaultColumnLayout(false));
+            break;
+        }
+        try {
+            const auto [columnData, sortColumns] = Document::parseColumnsState(userLayout);
+            Q_UNUSED(sortColumns)
+            applyColumnLayoutToHeader(columnData);
+        } catch (const Exception &) {
+        }
+        break;
+    }
+    }
+}
+
+void View::applyColumnLayoutToHeader(const QVector<ColumnData> &cd)
+{
     const int colCount = std::min(m_header->count(), static_cast<int>(cd.size()));
-    if (m_ccw)
-        m_ccw->disable();
+    const QSignalBlocker blocker(m_ccw);
     QVector<QPair<int, int>> order;
     order.reserve(colCount);
     for (int li = 0; li < colCount; ++li)
@@ -1483,8 +1535,6 @@ void View::applySortingCockpitColumnLayout()
         if (!cd.at(li).m_hidden && cd.at(li).m_size > 0)
             m_header->resizeSection(li, cd.at(li).m_size);
     }
-    if (m_ccw)
-        m_ccw->enable();
 }
 
 void View::setLargeThumbs(bool large)
@@ -1497,8 +1547,10 @@ void View::setLargeThumbs(bool large)
             const int baseH = dd->defaultItemHeight(m_table);
             m_table->verticalHeader()->setDefaultSectionSize(large ? std::max(68, baseH * 2) : baseH);
         }
-        if (m_header && !m_header->isSectionHidden(DocumentModel::Picture))
+        if (m_header && !m_header->isSectionHidden(DocumentModel::Picture)) {
+            const QSignalBlocker blocker(m_ccw); // programmatic: no undo command
             m_header->resizeSection(DocumentModel::Picture, large ? 82 : 58);
+        }
     }
     emit largeThumbsChanged(large);
 }
@@ -1528,8 +1580,12 @@ bool View::stepSelectedLotQuantity(int delta)
 {
     if (!m_model || delta == 0)
         return false;
-    BrickLink::Lot *lot = selectedRowLot();
-    if (!lot)
+    return stepLotQuantity(selectedRowLot(), delta);
+}
+
+bool View::stepLotQuantity(BrickLink::Lot *lot, int delta)
+{
+    if (!m_model || delta == 0 || !lot || !m_model->index(lot).isValid())
         return false;
     const int nextQty = std::max(1, lot->quantity() + delta);
     if (nextQty == lot->quantity())
@@ -1643,6 +1699,7 @@ void View::setCockpitZoomFactor(double factor)
         const int rowH = std::clamp(int(std::lround(baseH * factor)), 24, 120);
         m_table->verticalHeader()->setDefaultSectionSize(rowH);
         const int picW = std::clamp(int(std::lround(60.0 * factor)), 46, 136);
+        const QSignalBlocker blocker(m_ccw); // programmatic: no undo command
         m_table->setColumnWidth(DocumentModel::Picture, picW);
         m_table->viewport()->update();
     }
@@ -1657,6 +1714,7 @@ void View::setCockpitTextSizePt(int pt)
     if (m_table) {
         QFont f = m_table->font();
         f.setPointSize(pt);
+        const QSignalBlocker blocker(m_ccw); // the font can raise the minimum section size
         m_table->setFont(f);
         const int baseH = std::max(28, QFontMetrics(f).height() + 14);
         const int rowH = std::clamp(int(std::lround(baseH * m_cockpitZoomFactor)), 24, 120);
@@ -3506,6 +3564,18 @@ void View::pruneLotScanMeta()
     if (m_expandedMinifigLot && !live.contains(m_expandedMinifigLot))
         closeMinifigBreakdown();
 
+    // Lots that are gone can be freed and their address reused: drop all references to them
+    m_partOutAddedLots.removeIf([&live](const auto &it) { return !live.contains(it.key()); });
+    for (auto &parts : m_partOutAddedLots)
+        parts.removeIf([&live](const PartOutLot &p) { return !live.contains(p.lot); });
+    m_minifigInsertAfter.removeIf([&live](const auto &it) {
+        return !live.contains(it.key()) || !live.contains(it.value());
+    });
+    if (m_lastPhoneScan.lot && !live.contains(m_lastPhoneScan.lot))
+        m_lastPhoneScan.lot = nullptr;
+    if (m_lastPhoneScan.mergedInto && !live.contains(m_lastPhoneScan.mergedInto))
+        m_lastPhoneScan.mergedInto = nullptr;
+
     // Archive scan data of lots that left the model (delete), so undo can restore it.
     for (auto it = m_lotScanMeta.begin(); it != m_lotScanMeta.end(); ) {
         const BrickLink::Lot *lot = it.key();
@@ -4715,6 +4785,7 @@ bool View::confirmDrawerBeforeAdd()
     }
     if (choice == 2) {
         m_allowEmptyDrawer = true;
+        m_drawerClearedByUser = true;
         return true;
     }
     return false;
@@ -5592,7 +5663,7 @@ void View::toggleMinifigBreakdown(BrickLink::Lot *lot)
         if (!lot || !m_model || !m_model->index(lot).isValid())
             return;
         m_model->beginMacro(removeFig ? tr("Part Out && Remove Fig") : tr("Part Out"));
-        QVector<BrickLink::Lot *> addedLots;
+        QVector<PartOutLot> addedLots;
         int added = 0;
         const auto rows = panel->findChildren<QFrame *>(u"CockpitMinifigPartRow"_qs);
         for (auto *row : rows) {
@@ -5603,7 +5674,7 @@ void View::toggleMinifigBreakdown(BrickLink::Lot *lot)
             const auto *color = reinterpret_cast<const BrickLink::Color *>(row->property("compColor").value<quintptr>());
             const int qty = row->property("compQty").toInt();
             if (auto *addedLot = addMinifigComponent(lot, item, color, qty)) {
-                addedLots.append(addedLot);
+                addedLots.append({ addedLot, qty });
                 ++added;
             }
         }
@@ -5717,9 +5788,16 @@ bool View::restorePartOutFig(BrickLink::Lot *fig)
         m_model->changeLot(fig, updated);
     }
     BrickLink::LotList remove;
-    for (BrickLink::Lot *part : added) {
-        if (part && m_model->index(part).isValid())
+    for (const auto &[part, addedQuantity] : added) {
+        if (!part || !m_model->index(part).isValid())
+            continue;
+        if (part->quantity() > addedQuantity) {
+            BrickLink::Lot updated(*part);
+            updated.setQuantity(part->quantity() - addedQuantity);
+            m_model->changeLot(part, updated);
+        } else {
             remove.append(part);
+        }
     }
     if (!remove.isEmpty())
         m_model->removeLots(remove);

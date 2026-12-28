@@ -287,6 +287,7 @@ public:
     void setLiveFrame(const QImage &frame);
     void setStatus(Status status, const QString &text = {});
     void triggerFlash();
+    Status status() const { return m_status; }
 
     QKeySequence hotkey() const { return m_hotkey; }
     void setHotkey(const QKeySequence &seq, bool persist = true);
@@ -385,6 +386,19 @@ public:
     QWidget *webcamPanel() const { return m_webcamPanel; }
     CockpitShutterWidget *shutterPanel() const { return m_shutterWidget; }
     void triggerShutterSnap();
+    // What the shutter needs from the camera. Tests replace this, as they don't have a camera.
+    struct ShutterCamera {
+        std::function<bool()> isOpen;
+        std::function<bool()> isReady;
+        std::function<bool()> isAvailable; // a camera could be opened
+        std::function<void()> open;
+        std::function<void()> capture;
+    };
+    ShutterCamera shutterCamera() const { return m_shutterCamera; }
+    void setShutterCameraForTesting(const ShutterCamera &camera) { m_shutterCamera = camera; }
+    void onShutterCameraReady(bool ready);
+    void onShutterCaptureFailed(const QString &error);
+    void setShutterTimeout(int msec);
     void selectWebcamById(const QByteArray &deviceId, bool startIfIdle = true);
     void syncShutterCameraList();
     void setScannerHorizontalMode(bool horizontal);
@@ -531,7 +545,12 @@ private:
     QWidget *m_webcamPanel = nullptr;
     CockpitShutterWidget *m_shutterWidget = nullptr;
     qint64 m_lastShutterFrameMs = 0;
-    bool m_pendingShutterSnap = false;
+    bool m_pendingShutterSnap = false; // waiting for the camera to get ready
+    ShutterCamera m_shutterCamera;
+    QTimer *m_shutterTimeout = nullptr;
+    void initShutterCamera();
+    void captureShutterFrame();
+    void resetShutterBadge();
     QBoxLayout *m_scannerPageLayout = nullptr;
     QWidget *m_scannerControlsPanel = nullptr;
     QBoxLayout *m_variantsPageLayout = nullptr;

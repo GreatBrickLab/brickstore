@@ -1037,7 +1037,7 @@ const BrickLink::Item *QuickAddBar::resolveCurrentInput()
     return nullptr;
 }
 
-bool QuickAddBar::addCurrentItem()
+bool QuickAddBar::addCurrentItem(const QString &scanDrawer)
 {
     if (!m_view || !m_view->model())
         return false;
@@ -1057,8 +1057,11 @@ bool QuickAddBar::addCurrentItem()
     const QString itemId = QString::fromLatin1(item->id());
     const QString colorName = color ? color->name() : QString();
 
-    if ((!m_view || m_view->isDrawerModeEnabled()) && !m_drawerEdit->text().trimmed().isEmpty())
-        lot->setRemarks(m_drawerEdit->text().trimmed());
+    if (!m_view || m_view->isDrawerModeEnabled()) {
+        const QString drawer = scanDrawer.isEmpty() ? m_drawerEdit->text().trimmed() : scanDrawer;
+        if (!drawer.isEmpty())
+            lot->setRemarks(drawer);
+    }
 
     // This may open the drawer prompt: anything can happen in there, including a change of m_view
     const QPointer<View> view = m_view;
@@ -1294,7 +1297,7 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
     const auto *col = currentColor();
 
     if (m_autoAddOnScan && m_view && m_view->model()) {
-        const bool added = addCurrentItem();
+        const bool added = addCurrentItem(target.drawer());
         if (!view || (view != m_view))
             return; // the document was switched or closed while the drawer prompt was open
         if (added) {
@@ -1524,6 +1527,8 @@ void QuickAddBar::handlePhoneDrawerCode(const QString &code)
     const QString trimmed = code.trimmed();
     if (!trimmed.isEmpty()) {
         setActiveDrawer(trimmed);
+        if (m_view && m_view->hasDrawerFilter())
+            m_view->setDrawerFilter(trimmed); // otherwise new scans end up in hidden rows
         showScanMessage(tr("Drawer set: %1").arg(trimmed));
     }
     if (m_view) {
@@ -1559,7 +1564,10 @@ void QuickAddBar::handlePhoneAction(const QString &action, int colorId)
         return;
     }
     if (action == u"plus1"_qs) {
-        m_view->stepSelectedLotQuantity(1);
+        if (m_view->selectedLots().isEmpty())
+            m_view->stepLotQuantity(m_view->lastPhoneScanLot(), 1);
+        else
+            m_view->stepSelectedLotQuantity(1);
     } else if (action == u"undo"_qs) {
         if (auto *a = ActionManager::inst()->qAction("edit_undo"))
             a->trigger();
@@ -1567,6 +1575,8 @@ void QuickAddBar::handlePhoneAction(const QString &action, int colorId)
         const QString nextDr = View::suggestNextDrawer(m_view->activeDrawer());
         if (!nextDr.isEmpty()) {
             setActiveDrawer(nextDr);
+            if (m_view->hasDrawerFilter())
+                m_view->setDrawerFilter(nextDr);
             if (m_phoneCamera)
                 m_phoneCamera->setActiveDrawer(nextDr);
 #if defined(BS_HAS_PHONE_RELAY)
@@ -1773,6 +1783,14 @@ void QuickAddBar::scanPhoneImage(const QImage &image)
     if (!isPhoneCameraRunning())
         return;
 
+    bool handled = false;
+    emit phonePhotoReceived(image, &handled);
+    if (handled) {
+        setPhoneStatus(tr("Mat photo received - check the Multi-Part list"));
+        showScanMessage(tr("Mat photo received"));
+        return;
+    }
+
     const uint scanId = Scanner::core()->scanDetailed(image, nullptr, true);
     if (!scanId) {
         setPhoneStatus(tr("Scanning failed"), true);
@@ -1782,7 +1800,6 @@ void QuickAddBar::scanPhoneImage(const QImage &image)
     m_phoneScanIds.insert(scanId);
     m_phoneScanImages.insert(scanId, image);
     m_phoneScanTargets.insert(scanId, View::ScanTarget(m_view));
-    emit phonePhotoReceived(image);
     setPhoneStatus(tr("Identifying part..."));
     showScanMessage(tr("Identifying part..."));
 }

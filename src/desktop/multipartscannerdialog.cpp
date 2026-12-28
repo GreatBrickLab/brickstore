@@ -42,6 +42,7 @@
 #if defined(BS_HAS_PHONE_CAMERA)
 #  include "scanner/phonecamera.h"
 #endif
+#include "databaseresetguard.h"
 #include "view.h"
 #include "multipartscannerdialog.h"
 
@@ -707,7 +708,22 @@ MultiPartScannerDialog::MultiPartScannerDialog(QWidget *parent, Qt::WindowFlags 
     connect(Scanner::core(), &Scanner::Core::detailedScanFailed,
             this, &MultiPartScannerDialog::handleDetailedScanFailed);
 
+    // The parts and their review rows hold Item and Color pointers into the database
+    m_resetGuard = new DatabaseResetGuard(this, [this]() {
+        ++m_scanGeneration;
+        m_scanIdToPartIdx.clear();
+        m_inFlightCount = 0;
+        clearReviewList();
+        m_parts.clear();
+        m_autoAddedList->clear();
+    }, [this]() { updateSummaryAndOverlay(); });
+
     updateWebcamDevices();
+}
+
+bool MultiPartScannerDialog::isDatabaseResetting() const
+{
+    return m_resetGuard && m_resetGuard->isResetting();
 }
 
 MultiPartScannerDialog::~MultiPartScannerDialog()
@@ -792,6 +808,7 @@ void MultiPartScannerDialog::loadPhoto(const QImage &photo, bool autoScan)
     if (photo.isNull())
         return;
     m_sourcePhoto = photo;
+    m_photoTarget = View::ScanTarget(m_view);
     m_rescanBtn->setEnabled(true);
     m_photoWidget->setPhoto(m_sourcePhoto);
     runSegmentation(autoScan);
@@ -831,7 +848,7 @@ void MultiPartScannerDialog::runSegmentation(bool dispatchScans)
     clearReviewList();
     m_autoAddedList->clear();
 
-    if (m_sourcePhoto.isNull()) {
+    if (m_sourcePhoto.isNull() || isDatabaseResetting()) {
         updateSummaryAndOverlay();
         return;
     }
@@ -859,6 +876,9 @@ void MultiPartScannerDialog::runSegmentation(bool dispatchScans)
 
 void MultiPartScannerDialog::dispatchNextScans()
 {
+    if (isDatabaseResetting())
+        return;
+
     const BrickLink::ItemType *partType = BrickLink::core() ? BrickLink::core()->itemType('P') : nullptr;
 
     for (int i = 0; i < static_cast<int>(m_parts.size()) && m_inFlightCount < MaxConcurrentScans; ++i) {
@@ -884,12 +904,19 @@ void MultiPartScannerDialog::dispatchNextScans()
 void MultiPartScannerDialog::handleDetailedScanFinished(uint scanId,
                                                         const Scanner::Core::DetailedScanResult &result)
 {
-    const auto it = m_scanIdToPartIdx.find(scanId);
-    if (it == m_scanIdToPartIdx.end())
+    if (isDatabaseResetting() || !m_scanIdToPartIdx.contains(scanId))
         return;
 
-    const int partIdx = it.value();
-    m_scanIdToPartIdx.erase(it);
+    if (View::isDrawerPromptOpen()) {
+        const auto databaseGeneration = BrickLink::Database::generation();
+        View::runAfterDrawerPrompt(this, [this, scanId, result, databaseGeneration]() {
+            if (databaseGeneration == BrickLink::Database::generation())
+                handleDetailedScanFinished(scanId, result);
+        });
+        return;
+    }
+
+    const int partIdx = m_scanIdToPartIdx.take(scanId);
     if (m_inFlightCount > 0)
         --m_inFlightCount;
 
@@ -898,9 +925,8 @@ void MultiPartScannerDialog::handleDetailedScanFinished(uint scanId,
         return;
     }
 
-    auto &entry = m_parts[partIdx];
-    entry.activeScanId = 0;
-    entry.scanResult = result;
+    m_parts[partIdx].activeScanId = 0;
+    m_parts[partIdx].scanResult = result;
 
     const BrickLink::Item *topItem = nullptr;
     double topScore = 0.0;
@@ -911,7 +937,7 @@ void MultiPartScannerDialog::handleDetailedScanFinished(uint scanId,
             break;
         }
     }
-    entry.topScore = topScore;
+    m_parts[partIdx].topScore = topScore;
 
     const BrickLink::Color *predColor = BrickLink::core() ? BrickLink::core()->color(0) : nullptr;
     if (!result.colors.isEmpty()
@@ -920,8 +946,15 @@ void MultiPartScannerDialog::handleDetailedScanFinished(uint scanId,
         predColor = result.colors.constFirst().color;
     }
 
-    if (topItem && topScore >= AutoAddThreshold) {
-        if (addLotToDocument(topItem, predColor)) {
+    // A photo taken for another document is left for review
+    if (topItem && topScore >= AutoAddThreshold && m_photoTarget.matches(m_view)) {
+        const quint64 generation = m_scanGeneration;
+        const bool added = addLotToDocument(topItem, predColor);
+        // The drawer prompt runs an event loop: a new photo can have replaced all parts by now
+        if (generation != m_scanGeneration || partIdx >= static_cast<int>(m_parts.size()))
+            return;
+        auto &entry = m_parts[partIdx];
+        if (added) {
             entry.status = PartStatus::AutoAdded;
             entry.addedItem = topItem;
             entry.addedColor = predColor;
@@ -938,11 +971,11 @@ void MultiPartScannerDialog::handleDetailedScanFinished(uint scanId,
             if (m_autoAddedList->count() == 1 && !m_autoAddedToggle->isChecked())
                 m_autoAddedToggle->setChecked(true);
         } else {
-            // No active document attached — route to review so nothing is silently lost
+            // No document or cancelled — route to review so nothing is silently lost
             entry.status = PartStatus::NeedsReview;
         }
     } else {
-        entry.status = PartStatus::NeedsReview;
+        m_parts[partIdx].status = PartStatus::NeedsReview;
     }
 
     rebuildReviewList();
@@ -1109,7 +1142,16 @@ void MultiPartScannerDialog::addReviewPart(int partIdx, const BrickLink::Item *i
     if (partIdx < 0 || partIdx >= static_cast<int>(m_parts.size()) || !item)
         return;
 
-    if (!addLotToDocument(item, color))
+    const quint64 generation = m_scanGeneration;
+    if (View::isDrawerPromptOpen()) {
+        View::runAfterDrawerPrompt(this, [=, this]() {
+            if (generation == m_scanGeneration) // otherwise the part and the pointers are gone
+                addReviewPart(partIdx, item, color);
+        });
+        return;
+    }
+
+    if (!addLotToDocument(item, color) || (generation != m_scanGeneration))
         return;
 
     auto &entry = m_parts[partIdx];
@@ -1130,19 +1172,31 @@ void MultiPartScannerDialog::skipReviewPart(int partIdx)
 
 void MultiPartScannerDialog::addAllReviewed()
 {
+    if (View::isDrawerPromptOpen()) {
+        View::runAfterDrawerPrompt(this, [this]() { addAllReviewed(); });
+        return;
+    }
+
+    const quint64 generation = m_scanGeneration;
     for (int i = 0; i < static_cast<int>(m_parts.size()); ++i) {
-        auto &entry = m_parts[i];
-        if ((entry.status == PartStatus::NeedsReview || entry.status == PartStatus::Failed)
-            && entry.reviewRow) {
-            if (const auto *item = entry.reviewRow->selectedItem()) {
-                const auto *color = entry.reviewRow->selectedColor();
-                if (addLotToDocument(item, color)) {
-                    entry.status = PartStatus::ReviewedAdded;
-                    entry.addedItem = item;
-                    entry.addedColor = color;
-                }
-            }
+        const auto &entry = m_parts.at(i);
+        if ((entry.status != PartStatus::NeedsReview && entry.status != PartStatus::Failed)
+                || !entry.reviewRow) {
+            continue;
         }
+        const auto *item = entry.reviewRow->selectedItem();
+        if (!item)
+            continue;
+        const auto *color = entry.reviewRow->selectedColor();
+        // This can open the drawer prompt: 'entry' is not safe to use afterwards
+        const bool added = addLotToDocument(item, color);
+        if (generation != m_scanGeneration)
+            return; // the parts have been replaced in the meantime
+        if (!added)
+            break; // cancelled: don't ask again for every remaining part
+        m_parts[i].status = PartStatus::ReviewedAdded;
+        m_parts[i].addedItem = item;
+        m_parts[i].addedColor = color;
     }
     rebuildReviewList();
 }
@@ -1150,7 +1204,7 @@ void MultiPartScannerDialog::addAllReviewed()
 bool MultiPartScannerDialog::addLotToDocument(const BrickLink::Item *item,
                                               const BrickLink::Color *color)
 {
-    if (!m_view || !m_view->model() || !item)
+    if (!m_view || !m_view->model() || !item || isDatabaseResetting())
         return false;
 
     const BrickLink::Color *effectiveColor = color;
@@ -1161,9 +1215,11 @@ bool MultiPartScannerDialog::addLotToDocument(const BrickLink::Item *item,
     lot->setQuantity(1);
     lot->setCondition(BrickLink::Condition::Used);
     lot->setStatus(BrickLink::Status::Include);
+    // The drawer that was active when the photo arrived, not the one that is active by now
+    if (m_view->isDrawerModeEnabled() && m_photoTarget.matches(m_view) && !m_photoTarget.drawer().isEmpty())
+        lot->setRemarks(m_photoTarget.drawer());
 
-    m_view->addLotWithDrawer(lot, true);
-    return true;
+    return m_view->addLotWithDrawer(lot, true);
 }
 
 void MultiPartScannerDialog::togglePhoneCamera(bool enabled)

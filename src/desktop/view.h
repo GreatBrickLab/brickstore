@@ -31,6 +31,7 @@ QT_FORWARD_DECLARE_CLASS(QHeaderView)
 QT_FORWARD_DECLARE_CLASS(QScrollArea)
 QT_FORWARD_DECLARE_CLASS(QVBoxLayout)
 
+struct ColumnData;
 class MainWindow;
 class Document;
 class TableView;
@@ -91,16 +92,23 @@ public:
 
     // Remembers which View a scan was started for, so that a late result never ends up in the
     // document that happens to be active by then. Without a View, any document will do.
+    // The drawer is remembered as well, as it can change while the scan is running.
     class ScanTarget
     {
     public:
         ScanTarget() = default;
-        explicit ScanTarget(View *view) : m_view(view), m_bound(view != nullptr) { }
+        explicit ScanTarget(View *view)
+            : m_view(view)
+            , m_drawer(view ? view->activeDrawer() : QString())
+            , m_bound(view != nullptr)
+        { }
+        QString drawer() const { return m_drawer; }
         bool isBound() const { return m_bound; }
         bool matches(const View *view) const { return !m_bound || (m_view && (m_view.data() == view)); }
 
     private:
         QPointer<View> m_view;
+        QString m_drawer;
         bool m_bound = false;
     };
 
@@ -250,6 +258,7 @@ public:
     void applySortingCockpitColumnLayout();
     bool assignActiveDrawerToSelectedLots();
     bool stepSelectedLotQuantity(int delta);
+    bool stepLotQuantity(BrickLink::Lot *lot, int delta);
     void flashLotRow(BrickLink::Lot *lot, const QString &badgeText = QString());
     void showQuickColorPopup(const QModelIndex &index);
 
@@ -346,6 +355,8 @@ private:
     void setupGroupingUi();
     void updateLayoutGeometry();
     void applyCockpitTableStyle();
+    void applyColumnLayoutToHeader(const QVector<ColumnData> &columnData);
+    void applyCockpitColumnLayoutFromId(const QString &layoutId);
     void showAlternatePartPopup(const QModelIndex &index);
     mutable QHash<const BrickLink::Lot *, QVector<const BrickLink::Item *>> m_altSeen;
     void pruneLotScanMeta();
@@ -387,6 +398,7 @@ private:
     ActionManager::ActionTable m_actionTable;
 
     QString              m_activeDrawer;
+    bool                 m_drawerClearedByUser = false; // blocks the auto-restore from the lots
     std::optional<QString> m_drawerFilter;
     bool                 m_groupControlBarHidden = false;
     bool                 m_cockpitMode = false;
@@ -400,7 +412,11 @@ private:
     bool                 m_autoApplyColorEnabled = false;
     bool                 m_colorLockEnabled = false;
     QHash<BrickLink::Lot *, BrickLink::Lot *> m_minifigInsertAfter;
-    QHash<BrickLink::Lot *, QVector<BrickLink::Lot *>> m_partOutAddedLots;
+    struct PartOutLot {
+        BrickLink::Lot *lot = nullptr;
+        int addedQuantity = 0; // more pieces can get merged into the lot afterwards
+    };
+    QHash<BrickLink::Lot *, QVector<PartOutLot>> m_partOutAddedLots;
     const BrickLink::Color *m_lockedColor = nullptr;
     struct LastPhoneScan {
         BrickLink::Lot *lot = nullptr;        // the new lot, or the one that was split off later

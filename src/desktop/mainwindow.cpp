@@ -1132,7 +1132,6 @@ void MainWindow::createCentralWidget()
                 lot->setStatus(BrickLink::Status::Extra);
             if (!remarks.isEmpty())
                 lot->setRemarks(remarks);
-            m_activeView->applyColorLockBeforeAdd(lot);
             toAdd.append(lot);
         }
         if (!toAdd.isEmpty())

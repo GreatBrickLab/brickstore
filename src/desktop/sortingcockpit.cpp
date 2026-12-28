@@ -1983,6 +1983,7 @@ CockpitInspectorWidget::CockpitInspectorWidget(QWidget *parent)
     connect(m_shutterWidget, &CockpitShutterWidget::showFullScannerRequested,
             this, &CockpitInspectorWidget::showFullScannerRequested);
     syncShutterCameraList();
+    initShutterCamera();
 
     m_webcamPanel = new QWidget(this);
     m_webcamPanel->setObjectName(u"CockpitWebcamPanel"_qs);
@@ -2302,18 +2303,24 @@ QWidget *CockpitInspectorWidget::buildScanPage()
                 this, &CockpitInspectorWidget::refreshWebcamDevices);
         connect(m_imageCapture, &QImageCapture::imageCaptured,
                 this, [this](int, const QImage &img) {
-                    if (img.isNull())
-                        return;
-                    if (m_nextCaptureIsMultiPart) {
+                    if (!img.isNull() && m_nextCaptureIsMultiPart) {
                         setScanSource(SourceMultiPart);
                         processMultiPartImage(img);
-                    } else if (Scanner::core()) {
+                    } else if (!img.isNull() && Scanner::core()) {
                         const uint sid = Scanner::core()->scanDetailed(img, nullptr, true);
                         if (sid) {
                             m_singleWebcamScans.insert(sid, { img, View::ScanTarget(m_view) });
                             m_webcamStatusLabel->setText(tr("Identifying snapped part..."));
+                            return; // the badge is reset when the scan is done
                         }
                     }
+                    resetShutterBadge();
+                });
+        connect(m_imageCapture, &QImageCapture::readyForCaptureChanged,
+                this, &CockpitInspectorWidget::onShutterCameraReady);
+        connect(m_imageCapture, &QImageCapture::errorOccurred,
+                this, [this](int, QImageCapture::Error, const QString &errorString) {
+                    onShutterCaptureFailed(errorString);
                 });
 
         m_webcamToggleBtn = new QPushButton(tr("Start"), camCard);
@@ -3029,9 +3036,14 @@ void CockpitInspectorWidget::attach(View *view, QuickAddBar *quickAddBar)
                         m_phoneQrExpanded = false; // auto-collapse QR on phone connect!
                     QTimer::singleShot(0, this, &CockpitInspectorWidget::updatePhonePanel);
                 });
-        connect(m_quickAddBar, &QuickAddBar::phonePhotoReceived, this, [this](const QImage &img) {
-            if (currentTab() == TabScan && scanSource() == SourceMultiPart && !img.isNull())
+        connect(m_quickAddBar, &QuickAddBar::phonePhotoReceived, this,
+                [this](const QImage &img, bool *handled) {
+            if (m_view && m_view->isCockpitMode() && currentTab() == TabScan
+                    && scanSource() == SourceMultiPart && !img.isNull()) {
+                if (handled)
+                    *handled = true;
                 processMultiPartImage(img);
+            }
         });
     }
 
@@ -3928,7 +3940,12 @@ void CockpitInspectorWidget::addMultiPartEntry(uint entryId, bool isAutoAdd)
 
     auto *lot = new BrickLink::Lot(entry.item, entry.color ? entry.color : BrickLink::core()->color(0));
     lot->setQuantity(1);
-    lot->setCondition(BrickLink::Condition::Used);
+    const int condition = Config::inst()->value(u"MainWindow/SortingCockpit/StickyCondition"_qs,
+                                                int(BrickLink::Condition::Used)).toInt();
+    lot->setCondition((condition == int(BrickLink::Condition::New)) ? BrickLink::Condition::New
+                                                                   : BrickLink::Condition::Used);
+    if (view->isDrawerModeEnabled() && !entry.target.drawer().isEmpty())
+        lot->setRemarks(entry.target.drawer());
     if (!view->addLotWithDrawer(lot, true) || !view)
         return; // cancelled: leave this part up for review
     if (auto *added = view->lastAddedLot(); added && !entry.candidates.isEmpty())
@@ -3952,6 +3969,7 @@ void CockpitInspectorWidget::onDetailedScanFinished(uint scanId, const Scanner::
 #if defined(BS_HAS_QT_MULTIMEDIA)
     if (m_singleWebcamScans.contains(scanId)) {
         const SingleScan scan = m_singleWebcamScans.take(scanId);
+        resetShutterBadge();
         if (!m_quickAddBar)
             return;
         QVector<QuickAddBar::ScanCandidate> cands;
@@ -4005,6 +4023,7 @@ void CockpitInspectorWidget::onDetailedScanFailed(uint scanId, const QString &er
 {
 #if defined(BS_HAS_QT_MULTIMEDIA)
     if (m_singleWebcamScans.remove(scanId)) {
+        resetShutterBadge();
         if (m_webcamStatusLabel)
             m_webcamStatusLabel->setText(tr("Scan error: %1").arg(error));
         return;
@@ -4089,6 +4108,8 @@ void CockpitInspectorWidget::stopWebcam()
     // Child widgets can already be gone while the inspector is being torn down at exit.
     if (m_destroying)
         return;
+    m_pendingShutterSnap = false;
+    m_shutterTimeout->stop();
     if (m_captureSession)
         m_captureSession->setCamera(nullptr);
     if (m_camera) {
@@ -4643,33 +4664,94 @@ void CockpitInspectorWidget::triggerShutterSnap()
 {
     if (m_shutterWidget)
         m_shutterWidget->triggerFlash();
-#if defined(BS_HAS_QT_MULTIMEDIA)
-    if (m_camera && m_imageCapture && m_imageCapture->isReadyForCapture()) {
-        if (m_shutterWidget)
-            m_shutterWidget->setStatus(CockpitShutterWidget::Scanning, tr("Scanning…"));
-        captureWebcamFrame(false);
-        return;
+
+    if (!m_shutterCamera.isOpen()) {
+        if (m_shutterCamera.isAvailable())
+            m_shutterCamera.open();
+        if (!m_shutterCamera.isOpen()) {
+            if (m_shutterWidget)
+                m_shutterWidget->setStatus(CockpitShutterWidget::Idle, tr("No camera"));
+            return;
+        }
+    } else if (m_pendingShutterSnap) {
+        return; // one snap is waiting already
     }
-    if (m_webcamCombo && m_webcamCombo->count() > 0 && !m_webcamCombo->currentData().toByteArray().isEmpty()) {
-        startWebcam();
+
+    // Never restart an open camera: wait for it instead
+    if (m_shutterCamera.isReady()) {
+        captureShutterFrame();
+    } else {
         m_pendingShutterSnap = true;
+        m_shutterTimeout->start();
         if (m_shutterWidget)
             m_shutterWidget->setStatus(CockpitShutterWidget::Scanning, tr("Starting…"));
-        QTimer::singleShot(650, this, [this]() {
-            if (!m_pendingShutterSnap)
-                return;
-            m_pendingShutterSnap = false;
-            if (m_camera && m_imageCapture && m_imageCapture->isReadyForCapture()) {
-                if (m_shutterWidget)
-                    m_shutterWidget->setStatus(CockpitShutterWidget::Scanning, tr("Scanning…"));
-                captureWebcamFrame(false);
-            }
-        });
-        return;
     }
+}
+
+void CockpitInspectorWidget::initShutterCamera()
+{
+#if defined(BS_HAS_QT_MULTIMEDIA)
+    m_shutterCamera.isOpen = [this]() { return m_camera && m_imageCapture; };
+    m_shutterCamera.isReady = [this]() { return m_imageCapture && m_imageCapture->isReadyForCapture(); };
+    m_shutterCamera.isAvailable = [this]() {
+        return m_webcamCombo && !m_webcamCombo->currentData().toByteArray().isEmpty();
+    };
+    m_shutterCamera.open = [this]() { startWebcam(); };
+    m_shutterCamera.capture = [this]() { captureWebcamFrame(false); };
+#else
+    m_shutterCamera.isOpen = m_shutterCamera.isReady = m_shutterCamera.isAvailable = []() { return false; };
+    m_shutterCamera.open = m_shutterCamera.capture = []() { };
 #endif
+
+    m_shutterTimeout = new QTimer(this);
+    m_shutterTimeout->setSingleShot(true);
+    m_shutterTimeout->setInterval(5000);
+    connect(m_shutterTimeout, &QTimer::timeout, this, [this]() {
+        m_pendingShutterSnap = false;
+        resetShutterBadge();
+        if (m_webcamStatusLabel)
+            m_webcamStatusLabel->setText(tr("The camera did not get ready — try again."));
+    });
+}
+
+void CockpitInspectorWidget::setShutterTimeout(int msec)
+{
+    m_shutterTimeout->setInterval(msec);
+}
+
+void CockpitInspectorWidget::captureShutterFrame()
+{
     if (m_shutterWidget)
-        m_shutterWidget->setStatus(CockpitShutterWidget::Idle, tr("No camera"));
+        m_shutterWidget->setStatus(CockpitShutterWidget::Scanning, tr("Scanning…"));
+    m_shutterCamera.capture();
+}
+
+void CockpitInspectorWidget::onShutterCameraReady(bool ready)
+{
+    if (!ready || !m_pendingShutterSnap)
+        return;
+    m_pendingShutterSnap = false;
+    m_shutterTimeout->stop();
+    captureShutterFrame();
+}
+
+void CockpitInspectorWidget::onShutterCaptureFailed(const QString &error)
+{
+    m_pendingShutterSnap = false;
+    m_shutterTimeout->stop();
+    resetShutterBadge();
+    if (m_webcamStatusLabel)
+        m_webcamStatusLabel->setText(tr("Camera error: %1").arg(error));
+}
+
+void CockpitInspectorWidget::resetShutterBadge()
+{
+    if (!m_shutterWidget || m_pendingShutterSnap)
+        return;
+    if (m_shutterCamera.isOpen())
+        m_shutterWidget->setStatus(CockpitShutterWidget::Live, tr("Snap"));
+    else
+        m_shutterWidget->setStatus(CockpitShutterWidget::Idle, tr("Ready"));
 }
 
 void CockpitInspectorWidget::setScannerHorizontalMode(bool horizontal)

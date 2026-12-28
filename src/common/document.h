@@ -211,6 +211,7 @@ public:
     QByteArray saveColumnsState() const;
     static std::tuple<QVector<ColumnData>, QVector<QPair<int, Qt::SortOrder>>> parseColumnsState(const QByteArray &cl);
     QVector<ColumnData> sortingCockpitColumnLayout();
+    QVector<ColumnData> defaultColumnLayout(bool simpleMode = false);
 
     QVector<ColumnData> columnLayout() const;
 
@@ -292,7 +293,6 @@ private:
     QCoro::Task<BrickLink::LotList> exportCheck(int exportCheckMode) const;
     void updateItemFlagsMask();
     void documentDataChanged(const QModelIndex &topLeft, const QModelIndex &bottomRight);
-    QVector<ColumnData> defaultColumnLayout(bool simpleMode = false);
 
     void moveColumnDirect(int logical, int newVisual);
     void resizeColumnDirect(int logical, int newSize);

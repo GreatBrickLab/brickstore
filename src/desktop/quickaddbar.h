@@ -67,7 +67,8 @@ public:
         double score = 0.0;
     };
 
-    bool addCurrentItem();
+    // scanDrawer is the drawer that was active when the item was scanned
+    bool addCurrentItem(const QString &scanDrawer = QString());
 
     // Auto-add on phone scan + in-place runner-up candidate swapping
     bool isAutoAddOnScan() const { return m_autoAddOnScan; }
@@ -147,7 +148,8 @@ signals:
     void partScanned(const BrickLink::Item *item, const BrickLink::Color *color);
     void phoneCameraStateChanged(bool running, bool connected, const QString &status, bool error);
     void phoneRelayStateChanged();
-    void phonePhotoReceived(const QImage &image);
+    // A receiver sets handled, if it takes care of the photo itself (e.g. the Multi-Part Mat)
+    void phonePhotoReceived(const QImage &image, bool *handled);
 
 protected:
     void changeEvent(QEvent *e) override;

@@ -8578,6 +8578,638 @@ private slots:
         mw->setSortingCockpitMode(false);
         waitMs(80);
     }
+
+    // ---- v2.9 deep review, R1 - R11 ----
+
+private:
+    // A clean document in the Cockpit, without anything that would add commands or colors on its own
+    View *beginReviewTest()
+    {
+        auto *mw = MainWindow::inst();
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+        View *view = mw->activeView();
+        view->setAutoPriceEnabled(false);
+        view->setColorLock(false);
+        view->setDrawerModeEnabled(true);
+        view->setInteractiveEmptyDrawerPrompt(true);
+        view->clearDrawerFilter();
+        mw->cockpitInspector()->processMultiPartImage(testMat(0)); // drop old mat parts
+        clearModel(view->model());
+        view->setActiveDrawer(QString());
+        view->setAllowEmptyDrawer(false);
+        mw->quickAddBar()->setMergeEnabled(true);
+        mw->quickAddBar()->setQuantity(1);
+        mw->quickAddBar()->setCondition(BrickLink::Condition::Used);
+        mw->quickAddBar()->clearScanCandidates();
+        return view;
+    }
+
+    void endReviewTest(View *view)
+    {
+        auto *mw = MainWindow::inst();
+        mw->quickAddBar()->setAutoAddOnScan(false);
+        mw->quickAddBar()->clearScanCandidates();
+        mw->cockpitInspector()->processMultiPartImage(testMat(0));
+        view->clearDrawerFilter();
+        clearModel(view->model());
+        view->setActiveDrawer(QString());
+        view->setAutoPriceEnabled(true);
+        mw->setSortingCockpitMode(false);
+        waitMs(40);
+    }
+
+    static QImage testMat(int parts)
+    {
+        QImage mat(400, 300, QImage::Format_RGB32);
+        mat.fill(QColor(240, 240, 240));
+        QPainter p(&mat);
+        if (parts >= 1)
+            p.fillRect(50, 60, 90, 80, QColor(200, 30, 30));
+        if (parts >= 2)
+            p.fillRect(230, 160, 110, 100, QColor(20, 70, 200));
+        return mat;
+    }
+
+    Scanner::Core::DetailedScanResult scanResultFor(const char *partId, double score) const
+    {
+        Scanner::Core::DetailedScanResult result;
+        result.items.append({ findPart(partId), score, { }, { }, { } });
+        result.colors.append({ BrickLink::core()->color(5), 0.9, { }, { } });
+        return result;
+    }
+
+    // The ids of the scans are not public, but results for unknown ids are ignored
+    static void finishScans(const Scanner::Core::DetailedScanResult &result, uint first = 1,
+                            uint last = 2000)
+    {
+        for (uint id = first; id <= last; ++id)
+            emit Scanner::core()->detailedScanFinished(id, result);
+    }
+
+    // Scan ids are sequential, so this tells how many scans have been requested in between
+    static uint probeScanId()
+    {
+        return Scanner::core()->scanDetailed(testMat(1), nullptr, true);
+    }
+
+    // Calls fn while the drawer prompt is open, then either enters a drawer or cancels
+    void duringDrawerPrompt(int *prompts, const std::function<void()> &fn, bool accept)
+    {
+        QTimer::singleShot(100, this, [prompts, fn, accept]() {
+            if (!View::isDrawerPromptOpen())
+                return;
+            const QPointer<QWidget> dlg = QApplication::activeModalWidget();
+            if (!dlg)
+                return;
+            ++*prompts;
+            if (fn)
+                fn();
+            QCoreApplication::processEvents();
+            if (!dlg || !dlg->isVisible())
+                return;
+            auto *edit = dlg->findChild<QLineEdit *>();
+            auto *buttons = dlg->findChild<QDialogButtonBox *>();
+            if (accept && edit) {
+                edit->setText(u"P1"_qs);
+                QTest::keyClick(edit, Qt::Key_Return);
+            } else if (buttons) {
+                buttons->button(QDialogButtonBox::Cancel)->click();
+            }
+        });
+    }
+
+    static void changeQuantity(DocumentModel *model, BrickLink::Lot *lot, int quantity)
+    {
+        BrickLink::Lot updated(*lot);
+        updated.setQuantity(quantity);
+        model->changeLot(lot, updated);
+    }
+
+private slots:
+    void testReviewR1LateScanKeepsItsDrawer()
+    {
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        auto *qab = mw->quickAddBar();
+        auto *model = view->model();
+        const auto *p3001 = findPart("3001");
+        const auto *red = BrickLink::core()->color(5);
+
+        qab->setAutoAddOnScan(true);
+        qab->setActiveDrawer(u"A1"_qs);
+        const View::ScanTarget target(view);
+        qab->setActiveDrawer(u"B1"_qs);
+        qab->applyScannedCandidates({ { p3001, red, 0.9 } }, { }, target);
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(model->lots().constFirst()->remarks(), u"A1"_qs);
+        QCOMPARE(view->activeDrawer(), u"B1"_qs);
+
+        // The same for the Multi-Part Mat
+        clearModel(model);
+        qab->setActiveDrawer(u"A1"_qs);
+        QCOMPARE(mw->cockpitInspector()->processMultiPartImage(testMat(1)), 1);
+        qab->setActiveDrawer(u"B1"_qs);
+        finishScans(scanResultFor("3001", 0.95));
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(model->lots().constFirst()->remarks(), u"A1"_qs);
+
+        endReviewTest(view);
+    }
+
+    void testReviewR2ClearedDrawerStaysCleared()
+    {
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        auto *model = view->model();
+        const auto *red = BrickLink::core()->color(5);
+
+        view->setActiveDrawer(u"A1"_qs);
+        auto *lot = addToView(view, "3001", red); // remarks L1
+        QVERIFY(lot);
+        view->setActiveDrawer(QString());
+        changeQuantity(model, lot, 2); // dataChanged
+        waitMs(80);
+        QVERIFY(view->activeDrawer().isEmpty());
+
+        // ... also while the drawer prompt is open, which would accept itself otherwise
+        int prompts = 0;
+        duringDrawerPrompt(&prompts, [&]() {
+            changeQuantity(model, lot, 3);
+            QVERIFY(view->activeDrawer().isEmpty());
+            QVERIFY(View::isDrawerPromptOpen());
+        }, false);
+        mw->quickAddBar()->selectItem(findPart("3003"));
+        mw->quickAddBar()->selectColor(red);
+        QVERIFY(!mw->quickAddBar()->addCurrentItem());
+        QCOMPARE(prompts, 1);
+        QCOMPARE(model->rowCount(), 1);
+
+        // "Leave Empty" is not undone by the add that it allows
+        view->setAllowEmptyDrawer(true);
+        QVERIFY(mw->quickAddBar()->addCurrentItem());
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 2);
+        QVERIFY(view->activeDrawer().isEmpty());
+
+        endReviewTest(view);
+    }
+
+    void testReviewR3NoDrawerDoesNotMergeIntoADrawer()
+    {
+        View *view = beginReviewTest();
+        auto *model = view->model();
+        const auto *red = BrickLink::core()->color(5);
+
+        auto *inDrawer = addToView(view, "3001", red);
+        QVERIFY(inDrawer);
+        view->setAllowEmptyDrawer(true);
+        view->setActiveDrawer(QString());
+
+        auto addLoose = [&]() {
+            auto *lot = new BrickLink::Lot(findPart("3001"), red);
+            lot->setQuantity(1);
+            lot->setCondition(BrickLink::Condition::Used);
+            return view->addLotWithDrawer(lot, true);
+        };
+        QVERIFY(addLoose());
+        waitMs(40);
+        QCOMPARE(model->rowCount(), 2);
+        QCOMPARE(inDrawer->quantity(), 1);
+        // loose parts still merge with each other
+        QVERIFY(addLoose());
+        waitMs(40);
+        QCOMPARE(model->rowCount(), 2);
+        QCOMPARE(inDrawer->quantity(), 1);
+        QCOMPARE(view->lastAddedLot()->quantity(), 2);
+
+        endReviewTest(view);
+    }
+
+    void testReviewR4RestoreFigKeepsPiecesAddedLater()
+    {
+        View *view = beginReviewTest();
+        auto *model = view->model();
+        view->setActiveDrawer(u"A1"_qs);
+
+        auto *fig = new BrickLink::Lot(v253Minifig(), BrickLink::core()->color(0));
+        fig->setQuantity(1);
+        fig->setCondition(BrickLink::Condition::Used);
+        fig->setRemarks(u"A1"_qs);
+        model->addLots({ fig }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(60);
+
+        auto partOutAndRemove = [&]() {
+            view->toggleMinifigBreakdown(fig);
+            waitMs(60);
+            QWidget *panel = view->minifigBreakdownPanel();
+            QVERIFY(panel);
+            auto *removeAct = panel->findChild<QAction *>(u"CockpitMinifigPartOutRemove"_qs);
+            QVERIFY(removeAct);
+            removeAct->trigger();
+            waitMs(80);
+            view->closeMinifigBreakdown();
+            QCOMPARE(fig->status(), BrickLink::Status::Exclude);
+            QVERIFY(model->rowCount() > 1);
+        };
+        partOutAndRemove();
+
+        // One more piece of a component, merged into the parted out row
+        const BrickLink::Lot *component = model->lots().constLast();
+        auto *scanned = new BrickLink::Lot(component->item(), component->color());
+        scanned->setQuantity(1);
+        scanned->setCondition(component->condition());
+        QVERIFY(view->addLotWithDrawer(scanned, true));
+        waitMs(40);
+        BrickLink::Lot *merged = view->lastAddedLot();
+        QVERIFY(merged);
+        QVERIFY(merged->quantity() >= 2);
+
+        QVERIFY(view->restoreSoftDeletedLot(fig));
+        waitMs(60);
+        QCOMPARE(fig->status(), BrickLink::Status::Include);
+        QCOMPARE(model->rowCount(), 2);
+        QVERIFY(model->lots().contains(merged));
+        QCOMPARE(merged->quantity(), 1);
+
+        // After undo and redo, the old part-out is forgotten: restoring only restores the fig
+        clearModel(model);
+        fig = new BrickLink::Lot(v253Minifig(), BrickLink::core()->color(0));
+        fig->setQuantity(1);
+        fig->setRemarks(u"A1"_qs);
+        model->addLots({ fig }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(60);
+        partOutAndRemove();
+        const int rows = model->rowCount();
+        model->undoStack()->undo();
+        waitMs(40);
+        model->undoStack()->redo();
+        waitMs(40);
+        QVERIFY(view->restoreSoftDeletedLot(fig));
+        QCOMPARE(model->rowCount(), rows);
+
+        endReviewTest(view);
+    }
+
+    void testReviewR5TabSwitchKeepsUndoStack()
+    {
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        const QString layoutKey = u"MainWindow/SortingCockpit/ColumnLayoutId"_qs;
+        const QVariant savedLayout = Config::inst()->value(layoutKey);
+
+        Document *other = Document::create();
+        QVERIFY(other);
+        waitMs(150);
+        Document *doc = view->document();
+
+        const QStringList layouts = { QString(),
+            Document::columnLayoutCommandId(Document::ColumnLayoutCommand::BrickStoreDefault) };
+        for (const QString &layout : layouts) {
+            Config::inst()->setValue(layoutKey, layout);
+            emit doc->requestActivation();
+            waitMs(120);
+            QCOMPARE(mw->activeView(), view);
+            clearModel(view->model());
+            auto *undo = view->model()->undoStack();
+            auto *lot = addToView(view, "3001", BrickLink::core()->color(5));
+            QVERIFY(lot);
+            changeQuantity(view->model(), lot, 5);
+            undo->undo();
+            waitMs(40);
+            const int count = undo->count();
+            const int index = undo->index();
+            QVERIFY(undo->canRedo());
+
+            for (int i = 0; i < 2; ++i) {
+                emit other->requestActivation();
+                waitMs(120);
+                emit doc->requestActivation();
+                waitMs(120);
+            }
+            QCOMPARE(mw->activeView(), view);
+            if (undo->index() != index)
+                qWarning() << "layout" << layout << "pushed:" << undo->text(undo->index() - 1);
+            QCOMPARE(undo->count(), count);
+            QCOMPARE(undo->index(), index);
+            QVERIFY(undo->canRedo());
+        }
+
+        Config::inst()->setValue(layoutKey, savedLayout);
+        other->close(true);
+        waitMs(150);
+        endReviewTest(view);
+    }
+
+    void testReviewR6PartOutKeepsInventoryColors()
+    {
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        auto *model = view->model();
+        const auto *red = BrickLink::core()->color(5);
+
+        const BrickLink::Item *set = nullptr;
+        for (const auto &it : BrickLink::core()->items()) {
+            // Without any traits, "Part out Item" doesn't ask for options
+            if (((it.itemTypeId() != 'S') && (it.itemTypeId() != 'M')) || it.partOutTraits()
+                    || (it.consistsOf().size() > 100)) {
+                continue;
+            }
+            if (!it.hasInventory())
+                continue;
+            QSet<const BrickLink::Color *> colors;
+            for (const auto &co : it.consistsOf()) {
+                if (co.item() && !co.isAlternate() && !co.isCounterPart())
+                    colors.insert(co.color());
+            }
+            if (colors.size() > 3) {
+                set = &it;
+                break;
+            }
+        }
+        QVERIFY(set);
+
+        auto countRed = [&]() {
+            return std::count_if(model->lots().cbegin(), model->lots().cend(),
+                                 [red](const auto *lot) { return lot->color() == red; });
+        };
+        QSet<const BrickLink::Color *> inventoryColors;
+        for (const auto &co : set->consistsOf()) {
+            if (co.item() && !co.isAlternate() && !co.isCounterPart())
+                inventoryColors.insert(co.color());
+        }
+        auto lotColors = [&]() {
+            QSet<const BrickLink::Color *> colors;
+            for (const auto *lot : model->lots())
+                colors.insert(lot->color());
+            return colors;
+        };
+
+        view->setColorLock(true, red);
+
+        // Catalog part-out
+        auto *catalog = mw->cockpitInspector()->catalogSidebar();
+        catalog->openSetExplorer(set);
+        catalog->setPartOutIncludeExtras(true);
+        catalog->setPartOutReplaceSet(false);
+        catalog->triggerPartOutSet();
+        waitMs(120);
+        catalog->exitSetExplorer();
+        QVERIFY(model->rowCount() > 0);
+        QCOMPARE(lotColors(), inventoryColors);
+        QVERIFY(countRed() < model->rowCount());
+
+        // "Part out Item" in place
+        clearModel(model);
+        const auto partOutMode = Config::inst()->partOutMode();
+        Config::inst()->setPartOutMode(Config::PartOutMode::InPlace);
+        auto *setLot = new BrickLink::Lot(set, set->defaultColor());
+        setLot->setQuantity(1);
+        model->addLots({ setLot }, DocumentModel::AddLotMode::AddAsNew);
+        view->selectLot(setLot);
+        waitMs(80);
+        auto *partOut = ActionManager::inst()->qAction("edit_partoutitems");
+        QVERIFY(partOut);
+        partOut->setEnabled(true);
+        partOut->trigger();
+        waitMs(200);
+        QVERIFY(model->rowCount() > 1);
+        QCOMPARE(lotColors(), inventoryColors);
+        Config::inst()->setPartOutMode(partOutMode);
+
+        view->setColorLock(false);
+        endReviewTest(view);
+    }
+
+    void testReviewR7MultiPartPanelSafety()
+    {
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        auto *model = view->model();
+        QScopedPointer<MultiPartScannerDialog> dlg(new MultiPartScannerDialog);
+        dlg->attach(view);
+        dlg->show();
+
+        auto button = [&dlg]() -> QPushButton * {
+            const auto buttons = dlg->findChildren<QPushButton *>();
+            for (auto *b : buttons) {
+                if (b->text() == u"Add"_qs && b->isEnabled())
+                    return b;
+            }
+            return nullptr;
+        };
+
+        // A database update drops the parts and the review rows
+        dlg->loadPhoto(testMat(2));
+        finishScans(scanResultFor("3001", 0.5));
+        QCOMPARE(dlg->needsReviewCount(), 2);
+        QVERIFY(button());
+        auto *db = BrickLink::core()->database();
+        emit db->databaseAboutToBeReset();
+        QCOMPARE(dlg->detectedPartCount(), 0);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(!button());
+        finishScans(scanResultFor("3001", 0.95)); // late results are ignored
+        QCOMPARE(model->rowCount(), 0);
+        emit db->databaseReset();
+        waitMs(80);
+
+        // A cancelled part stays in review
+        dlg->loadPhoto(testMat(1));
+        finishScans(scanResultFor("3001", 0.5));
+        QCOMPARE(dlg->needsReviewCount(), 1);
+        int prompts = 0;
+        duringDrawerPrompt(&prompts, { }, false);
+        QVERIFY(button());
+        button()->click();
+        QCOMPARE(prompts, 1);
+        QCOMPARE(model->rowCount(), 0);
+        QCOMPARE(dlg->needsReviewCount(), 1);
+
+        // A new photo replaces the parts while the prompt is open
+        prompts = 0;
+        dlg->loadPhoto(testMat(2));
+        duringDrawerPrompt(&prompts, [&]() { dlg->loadPhoto(testMat(0)); }, true);
+        finishScans(scanResultFor("3001", 0.95));
+        waitMs(200);
+        QCOMPARE(prompts, 1);
+        QCOMPARE(dlg->detectedPartCount(), 0);
+        QCOMPARE(model->rowCount(), 1);
+
+        // Results for a photo of another document go to review
+        clearModel(model);
+        dlg->loadPhoto(testMat(1));
+        Document *other = Document::create();
+        QVERIFY(other);
+        waitMs(150);
+        const QPointer<View> otherView = mw->activeView();
+        QVERIFY(otherView && (otherView != view));
+        dlg->attach(otherView);
+        finishScans(scanResultFor("3001", 0.95));
+        waitMs(80);
+        QCOMPARE(otherView->model()->rowCount(), 0);
+        QCOMPARE(model->rowCount(), 0);
+        QCOMPARE(dlg->needsReviewCount(), 1);
+        dlg.reset();
+        other->close(true);
+        QTRY_VERIFY(!otherView);
+
+        endReviewTest(view);
+    }
+
+#if defined(BS_HAS_PHONE_CAMERA)
+    void testReviewR8MatPhotoIsOnlyScannedOnce()
+    {
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        auto *qab = mw->quickAddBar();
+        auto *inspector = mw->cockpitInspector();
+        QVERIFY(qab->startPhoneCameraServer());
+        qab->setAutoAddOnScan(true);
+
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        inspector->setScanSource(CockpitInspectorWidget::SourceMultiPart);
+        uint before = probeScanId();
+        emit qab->phoneCameraServer()->imageReceived(testMat(2));
+        QCOMPARE(probeScanId() - before - 1, 2u);
+
+        // Without the mat, the whole photo is scanned as one part
+        inspector->setScanSource(CockpitInspectorWidget::SourcePhone);
+        before = probeScanId();
+        emit qab->phoneCameraServer()->imageReceived(testMat(2));
+        QCOMPARE(probeScanId() - before - 1, 1u);
+
+        qab->stopPhoneCamera();
+        endReviewTest(view);
+    }
+
+    void testReviewR9PhonePlusOneWithDrawerFilter()
+    {
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        auto *qab = mw->quickAddBar();
+        auto *model = view->model();
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(qab->startPhoneCameraServer());
+        auto *server = qab->phoneCameraServer();
+        qab->setAutoAddOnScan(true);
+
+        view->setActiveDrawer(u"A1"_qs);
+        QVERIFY(addToView(view, "3001", red));
+        view->setDrawerFilter(u"L1"_qs);
+
+        emit server->drawerCodeReceived(u"B1"_qs);
+        QCOMPARE(view->drawerFilter(), u"B1"_qs);
+        qab->applyScannedCandidates({ { findPart("3003"), red, 0.9 } });
+        waitMs(80);
+        BrickLink::Lot *scanned = view->lastPhoneScanLot();
+        QVERIFY(scanned);
+        emit server->actionRequested(u"plus1"_qs, -1);
+        waitMs(40);
+        QCOMPARE(scanned->quantity(), 2);
+        QVERIFY(!view->isTableRowHidden(model->index(scanned).row()));
+
+        // Without a selected row, "+1" goes to the last scan
+        view->document()->selectNone();
+        waitMs(40);
+        QVERIFY(view->selectedLots().isEmpty());
+        emit server->actionRequested(u"plus1"_qs, -1);
+        waitMs(40);
+        QCOMPARE(scanned->quantity(), 3);
+
+        emit server->actionRequested(u"nextDrawer"_qs, -1);
+        QCOMPARE(view->drawerFilter(), u"B2"_qs);
+
+        qab->stopPhoneCamera();
+        endReviewTest(view);
+    }
+#endif
+
+    void testReviewR10ShutterWaitsForTheCamera()
+    {
+        auto *inspector = MainWindow::inst()->cockpitInspector();
+        auto *shutter = inspector->shutterPanel();
+        QVERIFY(shutter);
+        const auto realCamera = inspector->shutterCamera();
+
+        bool open = false, ready = false;
+        int opened = 0, captured = 0;
+        inspector->setShutterCameraForTesting({
+            [&]() { return open; },
+            [&]() { return ready; },
+            []() { return true; },
+            [&]() { ++opened; open = true; },
+            [&]() { ++captured; },
+        });
+
+        // Two fast presses on a camera that needs 2 seconds to start
+        inspector->triggerShutterSnap();
+        inspector->triggerShutterSnap();
+        QCOMPARE(opened, 1);
+        QCOMPARE(captured, 0);
+        QCOMPARE(shutter->status(), CockpitShutterWidget::Scanning);
+        waitMs(2000);
+        ready = true;
+        inspector->onShutterCameraReady(true);
+        QCOMPARE(captured, 1);
+        inspector->onShutterCameraReady(true);
+        QCOMPARE(captured, 1);
+
+        inspector->onShutterCaptureFailed(u"test"_qs);
+        QCOMPARE(shutter->status(), CockpitShutterWidget::Live);
+
+        // An open camera that isn't ready is not restarted, and the badge doesn't get stuck
+        ready = false;
+        inspector->setShutterTimeout(100);
+        inspector->triggerShutterSnap();
+        QCOMPARE(shutter->status(), CockpitShutterWidget::Scanning);
+        waitMs(300);
+        QCOMPARE(shutter->status(), CockpitShutterWidget::Live);
+        inspector->onShutterCameraReady(true);
+        QCOMPARE(opened, 1);
+        QCOMPARE(captured, 1);
+
+        inspector->setShutterTimeout(5000);
+        inspector->setShutterCameraForTesting(realCamera);
+        shutter->setStatus(CockpitShutterWidget::Idle);
+    }
+
+    void testReviewR11MatPartsUseTheStickyCondition()
+    {
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        auto *model = view->model();
+        auto *inspector = mw->cockpitInspector();
+        const QString key = u"MainWindow/SortingCockpit/StickyCondition"_qs;
+        const QVariant saved = Config::inst()->value(key);
+        Config::inst()->setValue(key, int(BrickLink::Condition::New));
+        view->setActiveDrawer(u"A1"_qs);
+
+        const uint before = probeScanId();
+        QCOMPARE(inspector->processMultiPartImage(testMat(2)), 2);
+        finishScans(scanResultFor("3001", 0.95), before + 1, before + 1); // added automatically
+        finishScans(scanResultFor("3003", 0.5), before + 2, before + 2);  // left for review
+        waitMs(120);
+        QCOMPARE(model->rowCount(), 1);
+
+        QToolButton *addButton = nullptr;
+        const auto buttons = mw->findChildren<QToolButton *>(u"CockpitSmallBtn"_qs);
+        for (auto *b : buttons) {
+            if (b->text() == u"Add"_qs)
+                addButton = b;
+        }
+        QVERIFY(addButton);
+        addButton->click();
+        waitMs(80);
+        QCOMPARE(model->rowCount(), 2);
+        for (const auto *lot : model->lots())
+            QCOMPARE(lot->condition(), BrickLink::Condition::New);
+
+        Config::inst()->setValue(key, saved);
+        endReviewTest(view);
+    }
 };
 
 int main(int argc, char **argv)

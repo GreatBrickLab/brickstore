@@ -14,6 +14,7 @@
 #include "bricklink/picture.h"
 #include "scanner/core.h"
 #include "scanner/multipartsegmenter.h"
+#include "view.h"
 
 QT_FORWARD_DECLARE_CLASS(QCamera)
 QT_FORWARD_DECLARE_CLASS(QComboBox)
@@ -30,7 +31,7 @@ QT_FORWARD_DECLARE_CLASS(QSplitter)
 QT_FORWARD_DECLARE_CLASS(QToolButton)
 QT_FORWARD_DECLARE_CLASS(QVBoxLayout)
 
-class View;
+class DatabaseResetGuard;
 
 namespace Scanner {
 class CameraPreviewWidget;
@@ -111,6 +112,7 @@ private:
     void skipReviewPart(int partIdx);
     void addAllReviewed();
     bool addLotToDocument(const BrickLink::Item *item, const BrickLink::Color *color);
+    bool isDatabaseResetting() const;
 
     void togglePhoneCamera(bool enabled);
     void toggleWebcam(bool enabled);
@@ -127,6 +129,8 @@ private:
     QHash<uint, int> m_scanIdToPartIdx;
     quint64 m_scanGeneration = 0;
     int m_inFlightCount = 0;
+    View::ScanTarget m_photoTarget; // the view and drawer that the current photo was taken for
+    DatabaseResetGuard *m_resetGuard = nullptr;
 
     // Top controls
     QPushButton *m_loadImageBtn = nullptr;
