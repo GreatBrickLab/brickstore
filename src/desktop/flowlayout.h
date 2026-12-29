@@ -38,12 +38,15 @@ public:
 
     void setGeometry(const QRect &rect) override;
 
+    void setSkipHiddenWidgets(bool skip) { m_skipHiddenWidgets = skip; invalidate(); }
+
 private:
     int smartSpacing(QStyle::PixelMetric pm) const;
     int doLayout(const QRect &rect, bool testOnly) const;
 
     QVector<QLayoutItem *> m_items;
     FlowMode m_mode;
+    bool m_skipHiddenWidgets = false;
     int m_hspace;
     int m_vspace;
 };

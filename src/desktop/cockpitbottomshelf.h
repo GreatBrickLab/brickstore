@@ -133,9 +133,11 @@ private:
     int m_variantCardCount = 0;
 
     QWidget *m_scansContainer = nullptr;
-    QHBoxLayout *m_scansLayout = nullptr;
+    QLayout *m_scansLayout = nullptr;
     QVector<RecentScanEntry> m_recentScans;
     int m_recentFilter = 0; // 0 all, 1 camera, 2 added
+    char m_recentType = 0; // 0 all, P parts, M minifigs, S sets
+    bool m_recentPhotoOnly = false;
 
     QWidget *m_drawersContainer = nullptr;
     QHBoxLayout *m_drawersLayout = nullptr;
@@ -177,6 +179,9 @@ private:
     QWidget *m_container = nullptr;
     QVector<CockpitBottomShelfWidget::RecentScanEntry> m_scans;
     int m_filter = 0; // 0 all, 1 camera, 2 added
+    char m_typeFilter = 0;
+    bool m_photoOnly = false;
+    QLayout *m_cards = nullptr;
     QHBoxLayout *m_filters = nullptr;
 };
 

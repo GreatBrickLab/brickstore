@@ -4,6 +4,10 @@
 #pragma once
 
 #include <QStyledItemDelegate>
+#include <QImage>
+#include <QColor>
+#include <QCache>
+#include <functional>
 
 #include "bricklink/global.h"
 #include "desktop/betteritemdelegate.h"
@@ -55,11 +59,20 @@ public:
     bool show(const Item *item, const Color *color, const Category *category,
               const QPoint &globalPos, QWidget *parent);
 
+    using RenderDone = std::function<void(const QImage &)>;
+    using Renderer = std::function<void(const Item *, const Color *, const QColor &, RenderDone)>;
+    void setRenderer(Renderer renderer) { m_renderer = std::move(renderer); }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private slots:
     void pictureUpdated(const BrickLink::PictureRef &pic);
 
 private:
     QString createItemToolTip(const Item *item, const Picture *pic) const;
+    void applySolidBackground();
+    void refreshToolTip();
     QString createColorToolTip(const Color *color) const;
     QString createCategoryToolTip(const Category *category) const;
 
@@ -67,6 +80,11 @@ private:
 
     static ToolTip *s_inst;
     PictureRef m_tooltip_pic;
+    PictureRef m_shown_pic;
+    QImage m_rendered;
+    quint64 m_showGeneration = 0;
+    Renderer m_renderer;
+    QCache<QString, QImage> m_renderCache{64};
 };
 
 } // namespace BrickLink

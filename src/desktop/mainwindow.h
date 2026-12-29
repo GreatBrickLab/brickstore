@@ -8,6 +8,7 @@
 #include <QAction>
 #include <QStringList>
 #include <QPointer>
+#include <QVariantMap>
 
 #include <QCoro/QCoroTask>
 
@@ -93,6 +94,8 @@ public:
     MultiPartScannerDialog *multiPartScannerDialog() const;
 
     void setSortingCockpitMode(bool enabled);
+    void showDefaultCockpitScanner();
+    void updateCockpitEmptyHint();
     bool isSortingCockpitMode() const { return m_sortingCockpitMode; }
     void clampToAvailableScreenGeometry();
     enum class CockpitLayoutPreset {
@@ -247,6 +250,9 @@ private:
     QVector<QMetaObject::Connection> m_colorPickerViewConns;
     QVector<QDockWidget *> m_cockpitDocks;
     QMenu *m_cockpitPanelsMenu = nullptr;
+    QMenu *m_cockpitMenuBarPanels = nullptr;
+    QLabel *m_cockpitEmptyHint = nullptr;
+    QLabel *m_cockpitHomeHint = nullptr;
     QAction *m_cockpitDrawerModeAct = nullptr;
     QAction *m_cockpitRemarkLockAct = nullptr;
     QAction *m_cockpitAutoColorAct = nullptr;
@@ -257,6 +263,10 @@ private:
     QShortcut *m_shutterShortcut = nullptr;
     void updateCockpitDockOrientation(QDockWidget *dock);
     void rebuildCockpitLayoutsMenu();
+    QVariantMap captureCockpitLayout() const;
+    bool restoreCockpitLayoutData(const QVariantMap &layoutData);
+    void finishSavingCockpitLayout(const QString &name, bool saved = true);
+    void applyDefaultCockpitLayoutPreset(CockpitLayoutPreset preset);
     bool m_cockpitQuickAddExpanded = false;
     QPointer<MultiPartScannerDialog> m_multipart_dialog;
     QDockWidget *m_multipart_dock = nullptr;
@@ -278,4 +288,5 @@ private:
     QByteArray m_defaultDockState;
 
     friend class DocumentDelegate;
+    friend class TestInlineAdd;
 };

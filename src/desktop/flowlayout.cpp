@@ -3,6 +3,7 @@
 
 
 #include <QStyle>
+#include <algorithm>
 #include <QWidget>
 #include <QtDebug>
 
@@ -83,8 +84,14 @@ int FlowLayout::heightForWidth(int width) const
 QSize FlowLayout::minimumSize() const
 {
     QSize s;
-    for (const auto &item : m_items)
+    for (const auto &item : m_items) {
+        if (item->widget() && item->widget()->objectName() == QStringLiteral("CockpitWebcamLock")
+                && item->widget()->isHidden())
+            continue;
+        if (m_skipHiddenWidgets && item->isEmpty())
+            continue;
         s = s.expandedTo(item->minimumSize());
+    }
 
     const auto margins = contentsMargins();
     return s + QSize(margins.left() + margins.right(), margins.top() + margins.bottom());
@@ -131,6 +138,12 @@ int FlowLayout::doLayout(const QRect &rect, bool testOnly) const
     QLayoutItem *lastItem = nullptr;
 
     for (auto item : m_items) {
+        // Only the optional webcam Lock button: preserve the existing behavior of other layouts.
+        if (item->widget() && item->widget()->objectName() == QStringLiteral("CockpitWebcamLock")
+                && item->widget()->isHidden())
+            continue;
+        if (m_skipHiddenWidgets && item->isEmpty())
+            continue;
         const QSize s = item->sizeHint();
         int hspace = horizontalSpacing();
         if (hspace == -1) {
@@ -166,9 +179,13 @@ int FlowLayout::doLayout(const QRect &rect, bool testOnly) const
         case HorizontalFirst: {
             int w = s.width();
             int h = s.height();
+            if (m_skipHiddenWidgets)
+                w = std::min(w, std::max(1, r.width()));
             int nextX = x + w + hspace;
 
-            if (nextX - hspace > r.right() && lineHeight > 0) {
+            const bool overflow = m_skipHiddenWidgets ? (x + w > r.x() + r.width())
+                                                      : (nextX - hspace > r.right());
+            if (overflow && lineHeight > 0) {
                 x = r.x();
                 y = y + lineHeight + vspace;
                 w = std::min(w, r.width());

@@ -47,6 +47,7 @@ class View : public QWidget
     Q_OBJECT
 
 public:
+    bool stepCockpitColorByWheel(const QModelIndex &index, int direction);
     View(Document *document, QWidget *parent = nullptr);
     ~View() override;
 
@@ -72,6 +73,8 @@ public:
     const QStringList &knownDrawers() const { return m_knownDrawers; }
     static QString suggestNextDrawer(const QString &previous);
     bool addLotWithDrawer(BrickLink::Lot *lot, bool merge);
+    void revealAddedLot(BrickLink::Lot *lot);
+    bool preserveViewWhileEditing() const;
     // Adds an item picked from the Comes In panel (drag & drop or Add to Active Drawer) into the active drawer.
     BrickLink::Lot *addComesInItem(const BrickLink::Item *item, const BrickLink::Color *color,
                                   BrickLink::Condition condition,
@@ -227,6 +230,12 @@ public:
     QImage photoPatchForLot(const BrickLink::Lot *lot) const;
 
     void setColorLock(bool locked, const BrickLink::Color *color = nullptr);
+    using DrawerScannerFactory = std::function<void(QWidget *host, QVBoxLayout *layout, int index,
+                                                    std::function<void(const QString &)> onCode)>;
+    static void setDrawerScannerFactory(DrawerScannerFactory factory) { s_drawerScannerFactory = std::move(factory); }
+    static const DrawerScannerFactory &drawerScannerFactory() { return s_drawerScannerFactory; }
+    using DrawerApplier = std::function<void(View *view, const QString &code)>;
+    static void setDrawerApplier(DrawerApplier applier) { s_drawerApplier = std::move(applier); }
     bool isColorLockEnabled() const { return m_colorLockEnabled && m_lockedColor; }
     const BrickLink::Color *lockedColor() const { return m_lockedColor; }
     // Recolors a lot that is about to be added, but isn't part of the document yet. This makes the
@@ -372,7 +381,7 @@ private:
     void applyCockpitTableStyle();
     void applyColumnLayoutToHeader(const QVector<ColumnData> &columnData);
     void applyCockpitColumnLayoutFromId(const QString &layoutId);
-    void showAlternatePartPopup(const QModelIndex &index);
+    void showAlternatePartPopup(const QModelIndex &index, int delayedMs = 0);
     mutable QHash<const BrickLink::Lot *, QVector<const BrickLink::Item *>> m_altSeen;
     void pruneLotScanMeta();
     void rebuildGroups();
@@ -406,6 +415,9 @@ private:
 
     int                  m_latest_row;
     QTimer *             m_latest_timer;
+    QLabel *             m_addedDrawerNote = nullptr;
+    QTimer *             m_addedDrawerNoteTimer = nullptr;
+    quint64              m_addedDrawerSequence = 0;
 
     QObject *            m_actionConnectionContext = nullptr;
     double               m_rowHeightFactor = 1.;
@@ -429,6 +441,8 @@ private:
     bool                 m_drawerModeEnabled = true;
     bool                 m_remarkLockEnabled = false;
     bool                 m_autoApplyColorEnabled = false;
+    static inline DrawerScannerFactory s_drawerScannerFactory;
+    static inline DrawerApplier s_drawerApplier;
     bool                 m_colorLockEnabled = false;
     QHash<BrickLink::Lot *, BrickLink::Lot *> m_minifigInsertAfter;
     struct PartOutLot {
@@ -529,15 +543,19 @@ public:
 
     void setTarget(View *view, BrickLink::Lot *lot);
     void setCloseOnPick(bool closeOnPick);
+    void scrollToCurrentColor();
     void handleTypeToFilter(const QString &text);
     void focusColorSearch();
     bool applyPhotoMatchIndex(int index);
     void refreshSmartSections();
     void setHorizontalMode(bool horizontal);
     bool isHorizontalMode() const;
+    void applyPanelTheme();
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+    void changeEvent(QEvent *event) override;
 
 signals:
     void colorPicked(const BrickLink::Color *color);

@@ -14,6 +14,7 @@
 QT_FORWARD_DECLARE_CLASS(QQuickView)
 QT_FORWARD_DECLARE_CLASS(QQuickWidget)
 QT_FORWARD_DECLARE_CLASS(QQmlEngine)
+QT_FORWARD_DECLARE_CLASS(QLabel)
 
 
 namespace LDraw {
@@ -30,6 +31,10 @@ public:
     RenderController *controller();
 
     static bool isGPUSupported();
+
+    // Recreate the QML 3D scene after moving between native windows.
+    void rebuildScene();
+    void scheduleSceneRebuild();
 
     void clear();
     void setItemAndColor(const BrickLink::Item *item, const BrickLink::Color *color);
@@ -58,9 +63,14 @@ protected:
 private:
     void paletteChange();
     void languageChange();
+    void connectController();
 
     RenderController *m_controller = nullptr;
     std::unique_ptr<QQuickWidget> m_widget;
+    QLabel *m_error = nullptr;
+    bool m_rebuildPending = false;
+    bool m_rebuilding = false;
+    bool m_hasShown = false;
 };
 
 }

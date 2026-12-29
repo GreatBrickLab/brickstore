@@ -1,3 +1,5 @@
+#include <QFileInfo>
+#include <QStandardPaths>
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -723,7 +725,29 @@ Clip piperClip(View::FeedbackTone tone)
     QDir().mkpath(dir);
     const QString wav = dir + u'/' + hash + u".wav"_qs;
     if (!QFile::exists(wav)) {
-        const QString piper = QDir::homePath() + u"/piper-tts/venv/bin/piper"_qs;
+        const QString piperBase = QDir::homePath() + u"/piper-tts/"_qs;
+#if defined(Q_OS_WIN)
+        const QStringList piperCandidates {
+            piperBase + u"venv/Scripts/piper.exe"_qs,
+            piperBase + u"piper/piper.exe"_qs,
+            piperBase + u"piper.exe"_qs
+        };
+#else
+        const QStringList piperCandidates {
+            piperBase + u"venv/bin/piper"_qs,
+            piperBase + u"piper/piper"_qs,
+            piperBase + u"piper"_qs
+        };
+#endif
+        QString piper;
+        for (const QString &candidate : piperCandidates) {
+            if (QFileInfo(candidate).isFile()) {
+                piper = candidate;
+                break;
+            }
+        }
+        if (piper.isEmpty())
+            piper = QStandardPaths::findExecutable(QStringLiteral("piper"));
         const QString model = QDir::homePath() + u"/piper-tts/"_qs + voice + u".onnx"_qs;
         if (!QFile::exists(piper) || !QFile::exists(model))
             return { };

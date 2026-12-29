@@ -1,3 +1,8 @@
+#include <QScrollBar>
+#include <QApplication>
+#include "desktop/mainwindow.h"
+#include "common/config.h"
+#include <QKeySequence>
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -80,6 +85,7 @@ public:
     QButtonGroup *   w_viewmode;
     QSplitter *      w_splitter;
     bool             m_inv_only = false;
+    bool             m_scanButtonsDisabled = false;
     QTimer *         m_filter_delay;
     double           m_zoom = 0;
     const BrickLink::Color *m_colorFilter = nullptr;
@@ -268,6 +274,7 @@ void SelectItem::init()
     });
 
     d->w_itemScan = new QToolButton(this);
+    d->w_itemScan->setObjectName(u"SelectItemCameraScan"_qs);
     d->w_itemScan->setIcon(QIcon::fromTheme(u"camera-photo"_qs));
     d->w_itemScan->setShortcut(tr("Ctrl+D", "Shortcut for opening the webcam scanner"));
     d->w_itemScan->setProperty("iconScaling", true);
@@ -280,6 +287,7 @@ void SelectItem::init()
 
 #if defined(BS_HAS_PHONE_CAMERA)
     d->w_phoneScan = new QToolButton(this);
+    d->w_phoneScan->setObjectName(u"SelectItemPhoneScan"_qs);
     d->w_phoneScan->setIcon(QIcon::fromTheme(u"phone-camera"_qs));
     d->w_phoneScan->setProperty("iconScaling", true);
     connect(d->w_phoneScan, &QToolButton::clicked, this, [this]() {
@@ -307,6 +315,7 @@ void SelectItem::init()
         setZoomFactor((int(std::round(d->m_zoom * 4)) + 1) / 4.); // 25% steps
     });
     d->w_zoomLevel = new QToolButton(this);
+    d->w_zoomLevel->setObjectName(u"SelectItemZoomLevel"_qs);
     d->w_zoomLevel->setToolButtonStyle(Qt::ToolButtonTextOnly);
     d->w_zoomLevel->setPopupMode(QToolButton::MenuButtonPopup);
     d->w_zoomLevel->setProperty("iconScaling", true);
@@ -320,6 +329,8 @@ void SelectItem::init()
         setZoomFactor(double(a->data().toInt()) / 100.);
     });
     d->w_zoomLevel->setMenu(zoomMenu);
+    d->w_zoomLevel->setText(u"500 %"_qs);
+    d->w_zoomLevel->setFixedWidth(d->w_zoomLevel->sizeHint().width());
 
     QToolButton *tb;
     tb = new QToolButton(this);
@@ -491,14 +502,17 @@ void SelectItem::init()
     d->w_splitter->setStretchFactor(1, 100);
     auto topLay = new QVBoxLayout(this);
     topLay->setContentsMargins({ });
-    topLay->addWidget(d->w_splitter);
+    topLay->setSpacing(0);
+    topLay->addWidget(d->w_splitter, 1);
     auto leftWidget = new QWidget(this);
     auto leftLay = new QVBoxLayout(leftWidget);
     leftLay->setContentsMargins({ });
+    leftLay->setSpacing(4);
     d->w_splitter->addWidget(leftWidget);
     auto rightWidget = new QWidget(this);
     auto rightLay = new QVBoxLayout(rightWidget);
     rightLay->setContentsMargins({ });
+    rightLay->setSpacing(4);
     d->w_splitter->addWidget(rightWidget);
 
     auto *ittlay = new QHBoxLayout();
@@ -506,7 +520,7 @@ void SelectItem::init()
     ittlay->addWidget(d->w_item_types, 10);
     ittlay->addWidget(d->w_dateFilter);
     leftLay->addLayout(ittlay);
-    leftLay->addWidget(d->w_categories);
+    leftLay->addWidget(d->w_categories, 1);
 
     auto *viewlay = new QHBoxLayout();
     viewlay->setContentsMargins(0, 0, 0, 0);
@@ -526,12 +540,17 @@ void SelectItem::init()
     rightLay->addLayout(viewlay);
 
     d->m_stack = new QStackedLayout();
-    rightLay->addLayout(d->m_stack);
+    rightLay->addLayout(d->m_stack, 1);
 
     d->m_stack->addWidget(d->w_items);
     d->m_stack->addWidget(d->w_thumbs);
 
     d->m_stack->setCurrentWidget(d->w_items);
+    d->w_items->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    d->w_thumbs->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    // Reserve space so changing picture size doesn't shift the catalog contents.
+    d->w_items->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    d->w_thumbs->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
 
     setFocusProxy(d->w_filter);
     setTabOrder(d->w_item_types, d->w_categories);
@@ -717,6 +736,45 @@ bool SelectItem::setCurrentItem(const BrickLink::Item *item, bool force_items_ca
     return (item);
 }
 
+void SelectItem::selectItemInCategory(const BrickLink::Item *item)
+{
+    {
+        QSignalBlocker block(d->w_filter);
+        d->w_filter->clear();
+    }
+    d->m_filter_delay->stop();
+    d->itemModel->setFilterText(QString());
+    if (d->m_colorFilter) {
+        d->m_colorFilter = nullptr;
+        d->itemModel->setFilterColor(nullptr);
+    }
+    if (!item) {
+        d->w_items->clearSelection();
+        return;
+    }
+    if (currentItemType() != item->itemType())
+        setCurrentItemType(item->itemType());
+    QModelIndex catIdx = d->categoryModel->index(item->category());
+    if (!catIdx.isValid())
+        catIdx = d->categoryModel->index(BrickLink::CategoryModel::AllCategories);
+    d->w_categories->selectionModel()->setCurrentIndex(catIdx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    d->itemModel->setFilterCategory(currentCategory());
+    QModelIndex idx = d->itemModel->index(item);
+    if (!idx.isValid()) {
+        catIdx = d->categoryModel->index(BrickLink::CategoryModel::AllCategories);
+        d->w_categories->selectionModel()->setCurrentIndex(catIdx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        d->itemModel->setFilterCategory(currentCategory());
+        idx = d->itemModel->index(item);
+    }
+    if (idx.isValid()) {
+        d->w_items->selectionModel()->setCurrentIndex(idx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        ensureSelectionVisible();
+    } else {
+        d->w_items->clearSelection();
+    }
+    emit itemSelected(currentItem(), false);
+}
+
 double SelectItem::zoomFactor() const
 {
     return d->m_zoom;
@@ -750,6 +808,9 @@ void SelectItem::setFilterFavoritesModel(QStringListModel *model)
 
 void SelectItem::showPhoneCamera()
 {
+    updateScanButtonsForMode();
+    if (d->m_scanButtonsDisabled)
+        return;
     if (!d->m_phoneCamera) {
         d->m_phoneCamera = new Scanner::PhoneCameraServer(this);
 
@@ -856,7 +917,7 @@ void SelectItem::setPhoneStatus(const QString &text, bool error)
 
 void SelectItem::updatePhoneScanButton()
 {
-    if (!d->w_phoneScan)
+    if (!d->w_phoneScan || d->m_scanButtonsDisabled)
         return;
     const bool running = d->m_phoneCamera && d->m_phoneCamera->isListening();
     d->w_phoneScan->setCheckable(true);
@@ -901,8 +962,40 @@ void SelectItem::applyScannedItems(const QVector<const BrickLink::Item *> &items
         setCurrentItem(oldItem, false);
 }
 
+void SelectItem::updateScanButtonsForMode()
+{
+    const bool cockpit = MainWindow::inst()
+        ? MainWindow::inst()->isSortingCockpitMode()
+        : Config::inst()->value(u"MainWindow/SortingCockpit/ActiveMode"_qs, false).toBool();
+    d->m_scanButtonsDisabled = cockpit && !SelectItemScanButtonsInCockpitEnabled;
+    const bool enabled = !d->m_scanButtonsDisabled;
+
+    d->w_itemScan->setEnabled(enabled);
+    d->w_itemScan->setShortcut(enabled
+        ? QKeySequence(tr("Ctrl+D", "Shortcut for opening the webcam scanner")) : QKeySequence());
+    d->w_itemScan->setVisible(enabled);
+#if defined(BS_HAS_PHONE_CAMERA)
+    if (!enabled)
+        stopPhoneCamera();
+    d->w_phoneScan->setEnabled(enabled);
+    d->w_phoneScan->setVisible(enabled);
+#endif
+    layout()->invalidate();
+}
+
+void SelectItem::updateAllScanButtonsForMode()
+{
+    for (QWidget *w : QApplication::allWidgets()) {
+        if (auto *select = qobject_cast<SelectItem *>(w))
+            select->updateScanButtonsForMode();
+    }
+}
+
 void SelectItem::scanItemInternal()
 {
+    updateScanButtonsForMode();
+    if (d->m_scanButtonsDisabled)
+        return;
     if (d->m_itemScannerDialog) {
         d->m_itemScannerDialog->raise();
         d->m_itemScannerDialog->activateWindow();
@@ -1059,6 +1152,7 @@ void SelectItem::itemConfirmed()
 void SelectItem::showEvent(QShowEvent *e)
 {
     QWidget::showEvent(e);
+    updateScanButtonsForMode();
     ensureSelectionVisible();
 
     if (d->m_itemScannerDialogWasVisible) {
@@ -1093,9 +1187,48 @@ void SelectItem::ensureSelectionVisible()
 
         d->w_items->scrollTo(idx, QAbstractItemView::PositionAtCenter);
         d->w_thumbs->scrollTo(idx, QAbstractItemView::PositionAtCenter);
+        alignItemListToRows(idx);
     }
 }
 
+
+void SelectItem::alignItemListToRows(const QModelIndex &idx)
+{
+    auto *tree = d->w_items;
+    if (!idx.isValid() || !tree || tree->viewport()->height() <= 0)
+        return;
+    QScrollBar *bar = tree->verticalScrollBar();
+    if (!bar)
+        return;
+    if (tree->verticalScrollMode() == QAbstractItemView::ScrollPerItem)
+        return;
+
+    QRect selected = tree->visualRect(idx);
+    if (!selected.isValid())
+        return;
+
+    // Align the top edge to the beginning of a complete row.
+    QModelIndex top = tree->indexAt(QPoint(1, 0));
+    if (!top.isValid())
+        top = tree->indexAt(QPoint(std::max(1, tree->viewport()->width() / 2), 0));
+    if (top.isValid()) {
+        const QRect topRect = tree->visualRect(top);
+        if (topRect.top() < 0) {
+            const QModelIndex next = tree->indexBelow(top);
+            if (next.isValid() && top != idx && next.row() <= idx.row()) {
+                const int delta = tree->visualRect(next).top();
+                bar->setValue(bar->value() + delta);
+            } else {
+                bar->setValue(bar->value() + topRect.top());
+            }
+        }
+    }
+
+    selected = tree->visualRect(idx);
+    if (selected.top() < 0 || selected.bottom() >= tree->viewport()->height()) {
+        tree->scrollTo(idx, QAbstractItemView::PositionAtTop);
+    }
+}
 
 void SelectItem::applyFilter()
 {

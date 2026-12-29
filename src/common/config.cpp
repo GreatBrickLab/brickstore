@@ -48,6 +48,18 @@ static const char * const application = "BrickStore";
 Config::Config()
     : QSettings(QString::fromLatin1(organization), QString::fromLatin1(application))
 {
+    initialize();
+}
+
+Config::Config(IsolatedSettings, const QString &file)
+    : QSettings(file, QSettings::IniFormat)
+{
+    setFallbacksEnabled(false);
+    initialize();
+}
+
+void Config::initialize()
+{
     m_show_input_errors = value(u"General/ShowInputErrors"_qs, true).toBool();
     m_show_difference_indicators = value(u"General/ShowDifferenceIndicators"_qs, false).toBool();
     m_columnSpacing = std::clamp(value(u"Interface/ColumnSpacing"_qs, 1).toInt(), 0, 2);
@@ -59,11 +71,13 @@ Config::Config()
 
     m_mcpPermissions = McpPermissions::fromInt(value(u"MCP/Permissions"_qs, 0).toInt());
 
+    if (qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS")) {
     try {
         auto utf8at = CredentialsManager::load(u"BrickStore"_qs, u"BrickLink-Access-Token"_qs);
         m_brickLinkAccessToken = QString::fromUtf8(utf8at);
     } catch (const Exception &e) {
         qWarning() << "Failed to load BrickLink access token:" << e.errorString();
+    }
     }
 
     const auto passwordKey = u"BrickLink/Login/Password"_qs;
@@ -83,8 +97,16 @@ Config *Config::s_inst = nullptr;
 
 Config *Config::inst()
 {
-    if (!s_inst)
-        s_inst = new Config();
+    if (!s_inst) {
+        const QString testFile = qEnvironmentVariable("BRICKSTORE_TEST_SETTINGS");
+        if (!testFile.isEmpty()) {
+            if (!QDir::isAbsolutePath(testFile))
+                qFatal("BRICKSTORE_TEST_SETTINGS must be an absolute file path");
+            s_inst = new Config(IsolatedSettings::Test, testFile);
+        } else {
+            s_inst = new Config();
+        }
+    }
     return s_inst;
 }
 

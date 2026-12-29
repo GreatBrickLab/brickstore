@@ -1,8 +1,12 @@
+#include <QtCore/QTimer>
+#include <QtQuick/QQuickItem>
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include <QtCore/QCoreApplication>
 #include <QtWidgets/QVBoxLayout>
+#include <QtWidgets/QLabel>
+#include <QtWidgets/QApplication>
 #include <QtGui/QHelpEvent>
 #include <QtQuick3D/QQuick3D>
 #include <QtQuick/QQuickView>
@@ -67,12 +71,46 @@ RenderWidget::RenderWidget(QQmlEngine *engine, QWidget *parent)
     else
         m_controller = new RenderController(this);
 
+    if (!m_widget->rootObject()) {
+        m_error = new QLabel(this);
+        m_error->setObjectName(u"LDrawRenderError"_qs);
+        m_error->setTextFormat(Qt::PlainText);
+        m_error->setWordWrap(true);
+        m_error->setAlignment(Qt::AlignCenter);
+        m_error->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_error->setMinimumSize(100, 100);
+        m_widget->hide();
+
+        QStringList details;
+        if (!isGPUSupported()) {
+            details << tr("The graphics hardware is not supported by the 3D renderer.");
+        } else {
+            for (const auto &error : m_widget->errors())
+                details << error.toString();
+        }
+        QString message = tr("The 3D view could not be loaded. Switch to 2D to see the part picture.");
+        if (!details.isEmpty())
+            message += QString(2, QChar(10)) + details.join(QChar(10));
+        m_error->setText(message);
+    }
+
     paletteChange();
 
     m_widget->setMinimumSize(100, 100);
     m_widget->setFocusPolicy(Qt::NoFocus);
     m_widget->installEventFilter(this);
 
+    connectController();
+
+    if (m_error)
+        layout->addWidget(m_error, 10);
+    else
+        layout->addWidget(m_widget.get(), 10);
+    languageChange();
+}
+
+void RenderWidget::connectController()
+{
     connect(m_controller, &RenderController::canRenderChanged,
             this, &RenderWidget::canRenderChanged);
     connect(m_controller, &RenderController::tumblingAnimationActiveChanged,
@@ -82,9 +120,47 @@ RenderWidget::RenderWidget(QQmlEngine *engine, QWidget *parent)
         auto he = new QHelpEvent(QHelpEvent::ToolTip, pos.toPoint(), mapToGlobal(pos.toPoint()));
         QCoreApplication::postEvent(this, he);
     });
+}
 
-    layout->addWidget(m_widget.get(), 10);
-    languageChange();
+void RenderWidget::scheduleSceneRebuild()
+{
+    if (!m_error && !m_rebuilding)
+        m_rebuildPending = true;
+}
+
+void RenderWidget::rebuildScene()
+{
+    if (m_error || m_rebuilding || !m_widget || !m_widget->rootObject())
+        return;
+    m_rebuilding = true;
+    m_rebuildPending = false;
+
+    const auto *item = m_controller->item();
+    const auto *color = m_controller->color();
+    const bool animation = m_controller->isTumblingAnimationActive();
+    const QColor clear = m_controller->clearColor();
+    const auto rotation = modelRotation();
+    const QVariant lines = m_widget->rootObject()->property("renderLines");
+
+    disconnect(m_controller, nullptr, this, nullptr);
+    m_widget->setSource(QUrl());
+    m_controller = nullptr;
+    m_widget->setSource(QUrl(u"qrc:/LDraw/PartRenderer.qml"_qs));
+    if (auto *ro = m_widget->rootObject())
+        m_controller = ro->property("renderController").value<RenderController *>();
+    if (!m_controller)
+        m_controller = new RenderController(this);
+    connectController();
+    m_controller->setClearColor(clear);
+
+    if (auto *ro = m_widget->rootObject()) {
+        if (rotation)
+            ro->setProperty("modelRotation", QVariant::fromValue(*rotation));
+        ro->setProperty("renderLines", lines);
+    }
+    m_controller->setItemAndColor(item, color);
+    m_controller->setTumblingAnimationActive(animation);
+    m_rebuilding = false;
 }
 
 RenderController *RenderWidget::controller()
@@ -158,6 +234,15 @@ void LDraw::RenderWidget::changeEvent(QEvent *e)
 void RenderWidget::paletteChange()
 {
     m_controller->setClearColor(palette().color(QPalette::Active, backgroundRole()));
+    if (m_error) {
+        QColor bg = QApplication::palette().color(QPalette::Active, QPalette::Window);
+        bg.setAlpha(255);
+        m_error->setAutoFillBackground(true);
+        QPalette pal = m_error->palette();
+        pal.setColor(QPalette::Window, bg);
+        pal.setColor(QPalette::WindowText, bg.lightness() < 128 ? Qt::white : Qt::black);
+        m_error->setPalette(pal);
+    }
 }
 
 void RenderWidget::languageChange()
@@ -168,6 +253,29 @@ void RenderWidget::languageChange()
 
 bool RenderWidget::eventFilter(QObject *o, QEvent *e)
 {
+    if (o == m_widget.get()) {
+        switch (e->type()) {
+        case QEvent::WindowAboutToChangeInternal:
+            if (m_hasShown)
+                scheduleSceneRebuild();
+            break;
+        case QEvent::WindowChangeInternal:
+            if (m_rebuildPending && m_widget->isVisible()) {
+                QTimer::singleShot(0, this, [this]() {
+                    if (m_rebuildPending)
+                        rebuildScene();
+                });
+            }
+            break;
+        case QEvent::Show:
+            if (m_rebuildPending)
+                rebuildScene();
+            m_hasShown = true;
+            break;
+        default:
+            break;
+        }
+    }
     if ((o == m_widget.get()) && ((e->type() == QEvent::Leave) || (e->type() == QEvent::Hide))) {
         // PartRenderer.qml's HoverHandler sets Qt::SizeAllCursor on the QQuickWidget;
         // on Windows Qt 6, leaving QQuickWidget onto a sibling widget with no explicit cursor

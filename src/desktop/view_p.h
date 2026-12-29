@@ -51,6 +51,7 @@ public:
     explicit TableView(QWidget *parent = nullptr);
 
     void editCurrentItem(int column);
+    bool isEditingCell() const { return state() == EditingState; }
 
     using QTableView::initViewItemOption;
 

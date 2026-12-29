@@ -1,3 +1,6 @@
+#include "utility/addperf.h"
+#include "desktop/picturewidget.h"
+#include "common/multipartscanfeature.h"
 #include <QFocusEvent>
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
@@ -8,12 +11,15 @@
 
 #include <QAbstractItemView>
 #include <QApplication>
+#include <QBuffer>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QCompleter>
 #include <QDialog>
+#include <QListWidget>
+#include <memory>
 #include <QDialogButtonBox>
 #include <QVBoxLayout>
 #include <QEvent>
@@ -29,22 +35,36 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QWheelEvent>
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QTimer>
+#include <QElapsedTimer>
+#include <QLoggingCategory>
 #include <QToolButton>
 
 #include "bricklink/color.h"
 #include "bricklink/core.h"
+#include "bricklink/picture.h"
+#include "bricklink/priceguide.h"
 #include "bricklink/item.h"
+#include "bricklink/relationship.h"
 #include "bricklink/itemtype.h"
 #include "bricklink/lot.h"
 #include "common/config.h"
 #include "common/documentmodel.h"
 #include "view.h"
 #include "quickaddbar.h"
+#include "desktop/scanscores.h"
+#include "desktop/scanflyup.h"
+#include "desktop/wheelguard.h"
+#include "phoneaddfeedback.h"
+#if defined(BS_HAS_PHONE_CAMERA)
+#  include "desktop/phonesessionmemory.h"
+#endif
 #if defined(BS_HAS_PHONE_CAMERA)
 #  include "scanner/core.h"
+#  include "desktop/sortingcockpit.h"
 #  include "scanner/phonecamera.h"
 #if defined(BS_HAS_PHONE_RELAY)
 #  include "scanner/phonecamerarelay.h"
@@ -77,6 +97,14 @@ QString formatSuggestionLabel(const BrickLink::Item *item)
 }
 
 } // namespace
+
+static QJsonArray phoneCandidateList(const QVector<QuickAddBar::ScanCandidate> &cands, int activeIndex,
+                                     QVector<QByteArray> &thumbs, bool &show, const BrickLink::Color *lotColor,
+                                     bool loadThumbs = true);
+static QByteArray phoneCandidateThumb(const BrickLink::Item *item, const BrickLink::Color *color);
+static QByteArray encodePhonePicture(const QImage &image, int size, int quality);
+static QByteArray phoneBannerCatalog(const BrickLink::Item *item, const BrickLink::Color *color);
+static void phoneDocCounts(const View *view, QJsonObject &obj);
 
 QuickAddBar::QuickAddBar(QWidget *parent)
     : QFrame(parent)
@@ -159,6 +187,9 @@ QuickAddBar::QuickAddBar(QWidget *parent)
     m_qtySpin->setMinimumWidth(78);
     m_qtySpin->setMaximumWidth(98);
     m_qtySpin->installEventFilter(this);
+    if (m_qtySpin->findChild<QLineEdit *>())
+        m_qtySpin->findChild<QLineEdit *>()->installEventFilter(this);
+    m_colorCombo->installEventFilter(this);
 
     m_condCombo = new QComboBox(this);
     m_condCombo->setObjectName(u"quickAddCondition"_qs);
@@ -307,6 +338,8 @@ QuickAddBar::QuickAddBar(QWidget *parent)
     connect(m_newDrawerButton, &QToolButton::clicked, this, &QuickAddBar::promptNewDrawer);
     connect(m_addDockButton, &QToolButton::clicked, this, &QuickAddBar::toggleAddItemsRequested);
     connect(m_scanButton, &QToolButton::clicked, this, &QuickAddBar::multiPartScanRequested);
+    if (!MultiPartScanEnabled)
+        m_scanButton->hide();
 
     m_resetGuard = new DatabaseResetGuard(this, [this]() { dropDatabasePointers(); },
                                           [this]() { restoreDatabasePointers(); });
@@ -410,6 +443,21 @@ void QuickAddBar::setActiveDrawer(const QString &drawer)
         m_view->setActiveDrawer(trimmed);
 }
 
+void QuickAddBar::applyScannedDrawer(const QString &code)
+{
+#if defined(BS_HAS_PHONE_CAMERA)
+    handlePhoneDrawerCode(code);
+#else
+    const QString trimmed = code.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    setActiveDrawer(trimmed);
+    if (m_view && m_view->hasDrawerFilter())
+        m_view->setDrawerFilter(trimmed);
+    showScanMessage(tr("Drawer set: %1").arg(trimmed));
+#endif
+}
+
 void QuickAddBar::promptNewDrawer()
 {
     const QString current = activeDrawer();
@@ -460,6 +508,7 @@ const BrickLink::Color *QuickAddBar::currentColor() const
 
 void QuickAddBar::selectItem(const BrickLink::Item *item)
 {
+    ADD_PERF("quickadd_select");
     if (isDatabaseResetting())
         item = nullptr;
     m_currentItem = item;
@@ -678,6 +727,63 @@ bool QuickAddBar::eventFilter(QObject *watched, QEvent *event)
                 dismissSuggestions();
         });
     }
+    if (event->type() == QEvent::Wheel && ((watched == m_qtySpin) || (watched == m_colorCombo) || (m_qtySpin && m_qtySpin->isAncestorOf(qobject_cast<QWidget *>(watched))) || (m_colorCombo && m_colorCombo->isAncestorOf(qobject_cast<QWidget *>(watched))))) {
+        auto *we = static_cast<QWheelEvent *>(event);
+        // An open dropdown scrolls; its wheel events must not change the selected color.
+        auto *wheelWidget = qobject_cast<QWidget *>(watched);
+        if (QApplication::activePopupWidget()
+            || (m_colorCombo && m_colorCombo->view() && wheelWidget
+                && (wheelWidget == m_colorCombo->view() || m_colorCombo->view()->isAncestorOf(wheelWidget)
+                    || wheelWidget == m_colorCombo->view()->window())))
+            return QFrame::eventFilter(watched, event);
+        const bool qtyFocused = m_qtySpin && (m_qtySpin->hasFocus() || m_qtySpin->isAncestorOf(QApplication::focusWidget()));
+        const bool colorFocused = m_colorCombo && (m_colorCombo->hasFocus() || m_colorCombo->isAncestorOf(QApplication::focusWidget()));
+        const bool onQty = (watched == m_qtySpin) || (m_qtySpin && m_qtySpin->isAncestorOf(qobject_cast<QWidget *>(watched)));
+        const bool onColor = (watched == m_colorCombo) || (m_colorCombo && m_colorCombo->isAncestorOf(qobject_cast<QWidget *>(watched)));
+        if ((onQty && !qtyFocused) || (onColor && !colorFocused))
+            return QFrame::eventFilter(watched, event);
+        int dy = we->angleDelta().y();
+        if (dy == 0)
+            dy = we->pixelDelta().y();
+        if (dy == 0)
+            return true;
+        if (onQty) {
+            m_qtySpin->setProperty("quickAddWheelQty", true);
+            m_qtySpin->stepBy(dy > 0 ? 1 : -1);
+            return true;
+        }
+        if (onColor && m_colorCombo->isEnabled()) {
+            QVector<int> rows;
+            for (int i = 0; i < m_colorCombo->count(); ++i) {
+                if (!m_colorCombo->itemData(i, ColorActionRole).toString().isEmpty())
+                    continue;
+                if (m_colorCombo->itemText(i).isEmpty() && !m_colorCombo->itemData(i, ColorIdRole).isValid())
+                    continue;
+                if (!m_colorCombo->itemData(i, ColorIdRole).isValid())
+                    continue;
+                rows.append(i);
+            }
+            if (rows.isEmpty())
+                return true;
+            const int recommended = rows.constFirst();
+            const int cur = m_colorCombo->currentIndex();
+            int pos = rows.indexOf(cur);
+            int next = recommended;
+            if (cur == recommended || m_colorCombo->property("quickAddColorWheelStarted").toBool()) {
+                if (pos < 0)
+                    pos = 0;
+                pos += (dy > 0 ? -1 : 1); // wheel down moves downward
+                if (pos < 0)
+                    pos = rows.size() - 1;
+                if (pos >= rows.size())
+                    pos = 0;
+                next = rows.at(pos);
+            }
+            m_colorCombo->setProperty("quickAddColorWheelStarted", true);
+            m_colorCombo->setCurrentIndex(next);
+            return true;
+        }
+    }
     if (event->type() == QEvent::KeyPress) {
         auto *down = static_cast<QKeyEvent *>(event);
         if (watched == m_searchEdit && down->key() == Qt::Key_Down && m_searchEdit->text().trimmed().isEmpty()
@@ -761,9 +867,11 @@ void QuickAddBar::languageChange()
 
 void QuickAddBar::populateColorsForItem(const BrickLink::Item *item)
 {
+    ADD_PERF("quickadd_colors");
     const uint preferredColorId = m_lastColorId;
     const bool cockpit = m_compactCockpitMode || (m_view && m_view->isCockpitMode());
 
+    m_colorCombo->setProperty("quickAddColorWheelStarted", false);
     m_colorCombo->blockSignals(true);
     m_colorCombo->clear();
 
@@ -1037,8 +1145,10 @@ const BrickLink::Item *QuickAddBar::resolveCurrentInput()
     return nullptr;
 }
 
-bool QuickAddBar::addCurrentItem(const QString &scanDrawer)
+bool QuickAddBar::addCurrentItem(const QString &scanDrawer, const BrickLink::Color *forcedColor,
+                                 int boxCount, const QString &boxNote)
 {
+    AddPerf::Root addPerfRoot;
     if (!m_view || !m_view->model())
         return false;
 
@@ -1046,9 +1156,10 @@ bool QuickAddBar::addCurrentItem(const QString &scanDrawer)
     if (!item)
         return false;
 
-    const BrickLink::Color *color = currentColor();
+    const BrickLink::Color *color = forcedColor ? forcedColor : currentColor();
     auto *lot = new BrickLink::Lot(item, color);
-    lot->setQuantity(m_qtySpin->value());
+    // A verified multi-part box is one lot change, so one undo removes all of it.
+    lot->setQuantity(boxCount > 1 ? boxCount : (!boxNote.isEmpty() ? 1 : m_qtySpin->value()));
     lot->setCondition(static_cast<BrickLink::Condition>(m_condCombo->currentData().toInt()));
     if (lot->itemType() && lot->itemType()->hasSubConditions())
         lot->setSubCondition(BrickLink::SubCondition::Complete);
@@ -1091,9 +1202,15 @@ bool QuickAddBar::addCurrentItem(const QString &scanDrawer)
     const QString fullMsg = (!colorName.isEmpty() && color && color->id() != 0)
             ? tr("Added %1× %2 (%3)").arg(qty).arg(itemId, colorName)
             : tr("Added %1× %2").arg(qty).arg(itemId);
-    m_statusLabel->setToolTip(fullMsg);
-    m_statusIsError = false;
-    showStatus(tr("✓ %1× %2").arg(qty).arg(itemId));
+    if (boxNote.isEmpty()) {
+        m_statusLabel->setToolTip(fullMsg);
+        m_statusIsError = false;
+        showStatus(tr("✓ %1× %2").arg(qty).arg(itemId));
+    } else {
+        m_statusLabel->setToolTip(fullMsg + u" — "_qs + boxNote);
+        m_statusIsError = false;
+        showStatus(tr("✓ %1× %2").arg(qty).arg(itemId) + u" — "_qs + boxNote);
+    }
 
     rememberQuickAddHistory(item, color);
 
@@ -1101,8 +1218,9 @@ bool QuickAddBar::addCurrentItem(const QString &scanDrawer)
         m_searchEdit->clear();
         m_currentItem = nullptr;
         updateAddEnabled();
-        m_searchEdit->setFocus();
-    } else {
+        if (!PhoneAddFeedback::keepFocus)
+            m_searchEdit->setFocus();
+    } else if (!PhoneAddFeedback::keepFocus) {
         m_searchEdit->setFocus();
         m_searchEdit->selectAll();
     }
@@ -1124,7 +1242,8 @@ void QuickAddBar::updateAddEnabled()
 void QuickAddBar::showStatus(const QString &text, int durationMs)
 {
     m_statusLabel->setText(text);
-    const bool suppressForRunnerUp = m_compactCockpitMode && !m_lastCandidates.isEmpty() && !m_statusIsError;
+    const bool suppressForRunnerUp = m_compactCockpitMode && !m_statusIsError
+            && (!m_lastCandidates.isEmpty() || PhoneAddFeedback::active);
     m_statusLabel->setVisible(!text.isEmpty() && !suppressForRunnerUp);
     const bool isDark = palette().color(QPalette::Window).lightness() < 128;
     if (m_statusIsError) {
@@ -1183,7 +1302,7 @@ void QuickAddBar::setCompactCockpitMode(bool compact)
     if (m_addDockButton)
         m_addDockButton->setVisible(!compact);
     if (m_scanButton)
-        m_scanButton->setVisible(!compact);
+        m_scanButton->setVisible(MultiPartScanEnabled && !compact);
 #if defined(BS_HAS_PHONE_CAMERA)
     if (m_phoneButton)
         m_phoneButton->setVisible(!compact);
@@ -1222,9 +1341,214 @@ void QuickAddBar::clearScanCandidates()
     emit scanCandidatesChanged();
 }
 
-void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidates, const QImage &photo,
-                                         const View::ScanTarget &target)
+void QuickAddBar::showNextScanChoice()
 {
+    const auto dialogs = findChildren<QDialog *>(u"ScanConfidencePick"_qs, Qt::FindDirectChildrenOnly);
+    QDialog *next = nullptr;
+    for (auto *d : dialogs) {
+        if (d->property("scanChoiceDone").toBool())
+            continue;
+        if (d->isVisible())
+            return;
+        if (!next)
+            next = d;
+    }
+    if (next) {
+        next->show();
+        next->raise();
+    }
+}
+
+void QuickAddBar::holdScanForChoice(const QVector<ScanCandidate> &candidates, const QImage &photo,
+                                    const View::ScanTarget &target, const QJsonObject &phoneScan)
+{
+    struct HeldCandidate {
+        SavedItem item;
+        SavedColor color;
+        double score;
+    };
+    auto held = std::make_shared<QVector<HeldCandidate>>();
+    const QString scanLog = ScanScores::state().current;
+    if (auto *entry = ScanScores::find(scanLog)) {
+        entry->action = u"pick"_qs;
+        ScanScores::write(*entry);
+    }
+    double topScore = 0.0;
+    for (const auto &c : candidates) {
+        if (c.item && std::isfinite(c.score))
+            topScore = std::max(topScore, c.score);
+    }
+    auto *dialog = new QDialog(this);
+    dialog->setObjectName(u"ScanConfidencePick"_qs);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowModality(Qt::NonModal);
+    if (!phoneScan.isEmpty())
+        dialog->setAttribute(Qt::WA_ShowWithoutActivating);
+    dialog->setWindowTitle(tr("Choose the scanned part"));
+
+    auto *layout = new QVBoxLayout(dialog);
+    auto *heading = new QLabel(tr("Top match: %1. The auto-add threshold is %2%. Nothing was added. Choose the correct part to add it.")
+                               .arg(ScanScores::percent(topScore)).arg(ScanScores::thresholdPercent()), dialog);
+    heading->setObjectName(u"ScanConfidencePickScore"_qs);
+    heading->setWordWrap(true);
+    layout->addWidget(heading);
+
+    if (!photo.isNull()) {
+        auto *picture = new QLabel(dialog);
+        picture->setAlignment(Qt::AlignCenter);
+        picture->setPixmap(QPixmap::fromImage(photo.scaled(240, 140, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+        layout->addWidget(picture);
+    }
+
+    auto *list = new QListWidget(dialog);
+    list->setObjectName(u"ScanConfidencePickList"_qs);
+    list->setIconSize(QSize(36, 36));
+    layout->addWidget(list);
+
+    const BrickLink::Item *first = nullptr;
+    double firstScore = 0.0;
+    for (const auto &c : candidates) {
+        if (!c.item)
+            continue;
+        if (!first) {
+            first = c.item;
+            firstScore = c.score;
+        }
+        bool duplicate = false;
+        for (const auto &h : std::as_const(*held)) {
+            if (h.item.resolve() == c.item && h.color.resolve() == c.color)
+                duplicate = true;
+        }
+        if (duplicate || held->size() >= 16)
+            continue;
+        held->append({ SavedItem(c.item), SavedColor(c.color), c.score });
+        QString text = u"%1 — %2 (%3%)"_qs.arg(QString::fromLatin1(c.item->id()), QString(c.item->name()))
+                           .arg(qBound(0, qRound(c.score * 100.0), 100));
+        if (c.color && c.color->id() != 0)
+            text += u" · "_qs + QString(c.color->name());
+        auto *row = new QListWidgetItem(itemThumbnailIcon(c.item, c.color), text, list);
+        row->setSizeHint(QSize(360, 44));
+    }
+    list->setCurrentRow(0);
+    list->setMinimumSize(360, qMin(5, qMax(1, list->count())) * 46 + 8);
+
+    auto *selectedPicture = new QLabel(dialog);
+    selectedPicture->setObjectName(u"ScanConfidencePickPicture"_qs);
+    selectedPicture->setFixedHeight(110);
+    selectedPicture->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    selectedPicture->setAlignment(Qt::AlignCenter);
+    selectedPicture->setCursor(Qt::PointingHandCursor);
+    selectedPicture->setToolTip(tr("Click to switch between 2D and 3D"));
+    layout->addWidget(selectedPicture);
+    auto showSelected = [this, list, held, selectedPicture](int row) {
+        if (isDatabaseResetting() || row < 0 || row >= held->size())
+            return;
+        const auto *it = held->at(row).item.resolve();
+        const auto *co = held->at(row).color.resolve();
+        PictureWidget::attachInline3D(selectedPicture, it, co);
+        selectedPicture->clear();
+        if (it && BrickLink::core() && BrickLink::core()->pictureCache()) {
+            if (auto pic = BrickLink::core()->pictureCache()->picture(it, co, true);
+                pic && pic->isValid() && !pic->image().isNull())
+                selectedPicture->setPixmap(QPixmap::fromImage(
+                    pic->image().scaled(180, 106, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+        }
+        if (selectedPicture->pixmap().isNull() && it)
+            selectedPicture->setText(QString::fromLatin1(it->id()));
+    };
+    connect(list, &QListWidget::currentRowChanged, dialog, showSelected);
+    showSelected(0);
+
+    auto *buttons = new QDialogButtonBox(dialog);
+    auto *add = buttons->addButton(tr("Add selected part"), QDialogButtonBox::AcceptRole);
+    add->setObjectName(u"ScanConfidencePickAdd"_qs);
+    auto *discard = buttons->addButton(tr("Discard scan"), QDialogButtonBox::RejectRole);
+    discard->setObjectName(u"ScanConfidencePickDiscard"_qs);
+    layout->addWidget(buttons);
+
+    connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    connect(list, &QListWidget::itemClicked, dialog, [dialog](QListWidgetItem *) { dialog->accept(); });
+
+    connect(dialog, &QDialog::finished, this, [this, dialog, list, held, photo, target, phoneScan, scanLog](int result) {
+        if (dialog->property("scanChoiceDone").toBool())
+            return;
+        ScanScores::Scope scanLogScope(scanLog);
+        dialog->setProperty("scanChoiceDone", true);
+        dialog->hide();
+        QPointer<QuickAddBar> self(this);
+        const int index = list->currentRow();
+        if (result == QDialog::Accepted && index >= 0 && index < held->size()) {
+            if (isDatabaseResetting()) {
+                showScanMessage(tr("Database update in progress — try again"), true);
+            } else {
+                const auto &h = held->at(index);
+                const auto *item = h.item.resolve();
+                if (item) {
+                    ScanScores::choose(scanLog, item, h.color.resolve());
+                    ScanCandidate chosen { item, h.color.resolve(), h.score };
+                    QVector<ScanCandidate> selected { chosen };
+                    for (int i = 0; i < held->size(); ++i) {
+                        if (i == index)
+                            continue;
+                        const auto &other = held->at(i);
+                        if (const auto *oi = other.item.resolve())
+                            selected.append(ScanCandidate { oi, other.color.resolve(), other.score, true });
+                    }
+                    applyScannedCandidates(selected, photo, target, phoneScan, true);
+                } else {
+                    showScanMessage(tr("The selected part is no longer available — scan again"), true);
+                }
+            }
+        }
+        if (self)
+            QTimer::singleShot(0, this, &QuickAddBar::showNextScanChoice);
+    });
+
+    connect(dialog, &QDialog::rejected, dialog, [scanLog]() {
+        ScanScores::decision(scanLog, u"discarded"_qs);
+    });
+
+    const QString message = tr("Not added — choose the scanned part (%1%)")
+                                .arg(qBound(0, qRound(firstScore * 100.0), 100));
+    showScanMessage(message);
+#if defined(BS_HAS_PHONE_CAMERA)
+    if (!phoneScan.isEmpty()) {
+        QJsonObject fb {
+            { u"status"_qs, u"variant"_qs },
+            { u"cue"_qs, tr("Choose the part in BrickStore") },
+            { u"itemId"_qs, QString() },
+            { u"itemName"_qs, tr("Not added — choose the part in BrickStore") },
+            { u"phoneScanId"_qs, phoneScan.value(u"phoneScanId"_qs).toInt() },
+            { u"activeDrawer"_qs, m_view ? m_view->activeDrawer() : QString() },
+        };
+        if (phoneScan.contains(u"clientScan"_qs))
+            fb.insert(u"clientScan"_qs, phoneScan.value(u"clientScan"_qs));
+        pushPhoneFeedback(fb);
+    }
+#endif
+    showNextScanChoice();
+}
+
+double QuickAddBar::AutoAddMinimumScore()
+{
+    return ScanScores::threshold();
+}
+
+void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidates, const QImage &photo,
+                                         const View::ScanTarget &target, const QJsonObject &phoneScan, bool chosenCandidate,
+                                         int boxCount, const QString &boxNote, bool confirmedPick)
+{
+    AddPerf::Root addPerfRoot;
+    int effectiveBoxCount = std::max(1, boxCount);
+    QString effectiveBoxNote = boxNote;
+    QString scanLog = ScanScores::state().current;
+    if (scanLog.isEmpty()) {
+        scanLog = ScanScores::begin(candidates,
+                                    phoneScan.isEmpty() ? u"scanner"_qs : u"phone"_qs,
+                                    chosenCandidate ? u"pick"_qs : u"scan"_qs);
+    }
+    ScanScores::Scope scanLogScope(scanLog);
     if (isDatabaseResetting()) {
         showScanMessage(tr("Database update in progress — try again"), true);
         return;
@@ -1235,20 +1559,29 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
         const auto generation = BrickLink::Database::generation();
         View::runAfterDrawerPrompt(this, [=, this]() {
             if (generation == BrickLink::Database::generation()) // otherwise the pointers are stale
-                applyScannedCandidates(candidates, photo, waitFor);
+            {
+                    ScanScores::Scope deferredLog(scanLog);
+                    applyScannedCandidates(candidates, photo, waitFor, phoneScan, chosenCandidate, effectiveBoxCount, effectiveBoxNote, confirmedPick);
+                }
         });
         return;
     }
     if (!target.matches(m_view)) {
+        ScanScores::decision(scanLog, u"not_added"_qs);
         showScanMessage(tr("The scan was for another document — scan again"), true);
         return;
     }
 
     QVector<ScanCandidate> valid;
+    QVector<ScanCandidate> phoneExtras;
     valid.reserve(candidates.size());
     for (const auto &c : candidates) {
-        if (c.item)
-            valid.append(c);
+        if (c.item) {
+            if (c.phoneExtra)
+                phoneExtras.append(c);
+            else
+                valid.append(c);
+        }
     }
 
     if (valid.isEmpty()) {
@@ -1262,6 +1595,14 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
         return;
     }
 
+    // Phone scans always add the top match. Users correct them on the phone or in the table.
+    if (phoneScan.isEmpty() && m_autoAddOnScan && !chosenCandidate && m_view && m_view->model()
+            && !(valid.constFirst().score >= AutoAddMinimumScore())) {
+        const View::ScanTarget bound = target.isBound() ? target : View::ScanTarget(m_view);
+        holdScanForChoice(candidates, photo, bound, phoneScan);
+        return;
+    }
+
     m_lastCandidates = valid;
     if (!photo.isNull())
         m_lastScanPhoto = photo;
@@ -1272,6 +1613,11 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
     const ScanCandidate best = valid.constFirst();
     const QImage scanPhoto = m_lastScanPhoto;
     const QPointer<View> view = m_view;
+    const bool fromPhone = !phoneScan.isEmpty();
+    // Automatic phone scans must keep the user's keyboard focus where it was.
+    const bool keepFocus = fromPhone && !chosenCandidate;
+    PhoneAddFeedback::Scope phoneFeedback(fromPhone, fromPhone);
+    phoneFeedback.setKeepFocus(keepFocus);
     selectItem(best.item);
     emit partScanned(best.item, best.color);
 
@@ -1296,8 +1642,48 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
     const int pct = qBound(0, qRound(best.score * 100.0), 100);
     const auto *col = currentColor();
 
-    if (m_autoAddOnScan && m_view && m_view->model()) {
-        const bool added = addCurrentItem(target.drawer());
+    if ((m_autoAddOnScan || chosenCandidate) && m_view && m_view->model()) {
+        // An explicitly chosen candidate keeps the color it was shown in.
+        const BrickLink::Color *chosenColor = nullptr;
+        if (chosenCandidate && hasColors && best.color && best.color->id() != 0
+                && !m_view->isColorLockEnabled()
+                && !(View::itemUsesNotApplicableColor(best.item) && col && col->id() == 0))
+            chosenColor = BrickLink::core()->color(best.color->id());
+        if (view->property("FlyUpListener").toBool() && view->isCockpitMode() && ScanFlyUp::enabled())
+            view->setProperty("FlyUpPreparing", QDateTime::currentMSecsSinceEpoch());
+        const bool phoneNeedsCheck = fromPhone && !chosenCandidate && m_autoAddOnScan
+                && !(best.score >= AutoAddMinimumScore());
+        int quantityToAdd = effectiveBoxCount;
+        QString noteToShow = effectiveBoxNote;
+        if (quantityToAdd > 1) {
+            const auto *actualColor = chosenColor ? chosenColor : currentColor();
+            const bool userConfirmed = chosenCandidate && confirmedPick;
+            if ((!userConfirmed && (!m_autoAddOnScan || !(best.score >= AutoAddMinimumScore())))
+                    || (best.color && actualColor != best.color)) {
+                const QString reason = !userConfirmed && !m_autoAddOnScan
+                        ? tr("automatic adding is off")
+                        : !userConfirmed && !(best.score >= AutoAddMinimumScore())
+                        ? tr("the match is below the automatic adding threshold")
+                        : tr("the selected color differs");
+                noteToShow = tr("%1 seen, added 1 because %2").arg(quantityToAdd).arg(reason);
+                if (const auto *entry = ScanScores::find(scanLog)) {
+                    const QString diagnostic = entry->boxDiagnostic;
+                    ScanScores::boxDecision(scanLog, diagnostic, QStringLiteral("single_add_fallback"));
+                }
+                quantityToAdd = 1;
+            }
+        }
+        view->setProperty("PendingBoxScanCount", quantityToAdd);
+        view->setProperty("PendingBoxScanNote", noteToShow);
+        const bool added = addCurrentItem(target.drawer(), chosenColor, quantityToAdd, noteToShow);
+        if (view) {
+            view->setProperty("PendingBoxScanCount", QVariant());
+            view->setProperty("PendingBoxScanNote", QVariant());
+        }
+        if (quantityToAdd != effectiveBoxCount) {
+            effectiveBoxCount = quantityToAdd;
+            effectiveBoxNote = noteToShow;
+        }
         if (!view || (view != m_view))
             return; // the document was switched or closed while the drawer prompt was open
         if (added) {
@@ -1305,6 +1691,27 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
             m_lastScanWasAutoAdded = (addedLot != nullptr);
             view->setLastPhoneScanLot(addedLot, view->lastAddMergedQuantity());
             if (addedLot) {
+                if (auto *entry = ScanScores::find(scanLog)) {
+                    if (!chosenCandidate) {
+                        // The configured color settings can differ from the camera's color;
+                        // only a later user edit counts as a change.
+                        entry->action = u"auto_added"_qs;
+                        entry->selectedPart = ScanScores::partId(addedLot->item());
+                        entry->selectedColor = ScanScores::colorId(addedLot->color());
+                        entry->outcome = u"accepted"_qs;
+                        ScanScores::write(*entry);
+                    } else if (entry->outcome == u"pending"_qs) {
+                        ScanScores::choose(scanLog, addedLot->item(), addedLot->color());
+                    }
+                    ScanScores::attach(scanLog, view->model(), addedLot);
+                }
+                if (phoneNeedsCheck) {
+                    if (auto *entry = ScanScores::find(scanLog)) {
+                        entry->needsCheck = true;
+                        entry->outcome = u"added_check_it"_qs;
+                        ScanScores::write(*entry);
+                    }
+                }
                 QVector<View::LotScanCandidate> viewCands;
                 viewCands.reserve(valid.size());
                 for (const auto &c : std::as_const(valid))
@@ -1330,7 +1737,9 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
                     const auto *lotCol = addedLot->color();
                     QString cue = (view->lastAddMergedQuantity() > 0)
                             ? u"Quantity increased"_qs : u"New part added"_qs;
-                    if (isVar) {
+                    if (phoneNeedsCheck) {
+                        cue += u" · Added, check it"_qs;
+                    } else if (isVar) {
                         cue += u" · Needs double check"_qs;
                     } else if (const auto *it = addedLot->item()) {
                         const auto *c = view->suggestedColorForLot(addedLot);
@@ -1342,23 +1751,206 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
                                 cue += u" · Rare color"_qs;
                         }
                     }
-                    pushPhoneFeedback({
+                    const bool deferPhoneDetails = phoneScan.contains(u"clientScan"_qs);
+                    if (!deferPhoneDetails) {
+                    QImage shown;
+                    if (addedLot->item() && BrickLink::core() && BrickLink::core()->pictureCache()) {
+                        if (auto pic = BrickLink::core()->pictureCache()->picture(addedLot->item(), addedLot->color(), true);
+                            pic && pic->isValid() && !pic->image().isNull()) {
+                            shown = pic->image();
+                        }
+                    }
+                    const bool bannerCatalog = !shown.isNull();
+                    if (shown.isNull())
+                        shown = scanPhoto;
+                    QByteArray jpeg;
+                    if (!shown.isNull()) {
+                        QBuffer buf(&jpeg);
+                        buf.open(QIODevice::WriteOnly);
+                        shown.scaled(160, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                            .save(&buf, "JPEG", 82);
+                    }
+                    m_phoneCamera->setLastScanImage(jpeg, bannerCatalog);
+                    } else {
+                        m_phoneCamera->setLastScanImage({}, false);
+                    }
+                    QVector<QByteArray> candThumbs;
+                    bool showCands = false;
+                    // Add the extra recognition alternatives to the shared desktop list after
+                    // recording the original warning, so phone and desktop show the same items.
+                    if (!phoneExtras.isEmpty()) {
+                        auto shared = viewCands;
+                        for (const auto &extra : std::as_const(phoneExtras))
+                            shared.append(View::LotScanCandidate { extra.item, extra.color, extra.score });
+                        view->setLotScanCandidates(addedLot, shared, scanPhoto);
+                    }
+                    const auto catalogAlternates = view->alternateItemsForLot(addedLot);
+                    QVector<ScanCandidate> phoneCands;
+                    int phoneActive = 0;
+                    for (const auto *alternate : catalogAlternates) {
+                        if (!alternate)
+                            continue;
+                        ScanCandidate candidate { alternate, lotCol, 0.0 };
+                        bool recognized = false;
+                        for (const auto &c : std::as_const(valid)) {
+                            if (c.item == alternate) {
+                                candidate = c;
+                                recognized = true;
+                                break;
+                            }
+                        }
+                        if (!recognized) {
+                            for (const auto &c : std::as_const(phoneExtras)) {
+                                if (c.item == alternate) {
+                                    candidate = c;
+                                    break;
+                                }
+                            }
+                        }
+                        if (alternate == addedLot->item())
+                            phoneActive = static_cast<int>(phoneCands.size());
+                        phoneCands.append(candidate);
+                    }
+                    m_lastCandidates = phoneCands;
+                    m_activeCandidateIndex = phoneActive;
+                    QVector<const BrickLink::Item *> directAlternates;
+                    for (const auto *rm : best.item->relationshipMatches()) {
+                        if (rm) {
+                            for (const auto *alternate : rm->items()) {
+                                if (alternate && alternate != best.item && !directAlternates.contains(alternate))
+                                    directAlternates.append(alternate);
+                            }
+                        }
+                    }
+                    QString checkReason;
+                    if (isVar) {
+                        if (best.score < 0.70) {
+                            checkReason = u"Check: low match %1%"_qs.arg(qBound(0, qRound(best.score * 100.0), 100));
+                        } else if (secondScore > 0.0 && (best.score - secondScore) <= 0.10) {
+                            const auto *other = valid.at(1).item;
+                            checkReason = u"Check: close match "_qs + QString::fromLatin1(other->id()) + u" "_qs + other->name();
+                        } else {
+                            auto reasonAlternates = directAlternates;
+                            reasonAlternates += catalogAlternates;
+                            const BrickLink::Item *similar = nullptr;
+                            for (const auto *alternate : std::as_const(reasonAlternates)) {
+                                if (alternate && alternate != addedLot->item()) {
+                                    similar = alternate;
+                                    break;
+                                }
+                            }
+                            if (similar)
+                                checkReason = u"Check: %1 alternates, like %2 "_qs
+                                    .arg(catalogAlternates.size() - 1)
+                                    .arg(QString::fromLatin1(similar->id())) + similar->name();
+                        }
+                    }
+                    const QJsonArray candList = phoneCandidateList(phoneCands, phoneActive, candThumbs, showCands, lotCol, !deferPhoneDetails);
+                    m_phoneCamera->setCandidateImages(candThumbs);
+                    {
+                        // Catalog pictures may still be downloading; refresh the chip pictures a few times.
+                        static int phoneCandGen = 0;
+                        const int gen = ++phoneCandGen;
+                        QVector<std::pair<const BrickLink::Item *, const BrickLink::Color *>> picList;
+                        auto bannerPics = QVector<std::pair<const BrickLink::Item *, const BrickLink::Color *>>();
+                        for (int ci = 0; ci < static_cast<int>(phoneCands.size()); ++ci) {
+                            picList.append({ phoneCands.at(ci).item, View::variantPictureColor(phoneCands.at(ci).item, lotCol) });
+                            bannerPics.append({ phoneCands.at(ci).item, phoneCands.at(ci).color ? phoneCands.at(ci).color : lotCol });
+                        }
+                        if (!bannerPics.isEmpty() && bannerPics.at(phoneActive).first == addedLot->item())
+                            bannerPics[phoneActive] = { addedLot->item(), addedLot->color() };
+                        const auto databaseGeneration = BrickLink::Database::generation();
+                        const QList<int> delays = deferPhoneDetails ? QList<int>{ 0, 700, 1800, 4000, 8000 }
+                                                                   : QList<int>{ 700, 1800, 4000, 8000 };
+                        for (int delay : delays) {
+                            QTimer::singleShot(delay, this, [this, gen, picList, bannerPics, databaseGeneration, scanPhoto, deferPhoneDetails, phoneActive, delay]() {
+                                if (databaseGeneration != BrickLink::Database::generation() || isDatabaseResetting())
+                                    return;
+                                if (gen != phoneCandGen || !m_phoneCamera)
+                                    return;
+                                QVector<QByteArray> thumbs;
+                                for (const auto &pc : picList)
+                                    thumbs.append(pc.first ? phoneCandidateThumb(pc.first, pc.second) : QByteArray());
+                                m_phoneCamera->setCandidateImages(thumbs);
+                                const QJsonObject fb = m_phoneCamera->lastScanFeedback();
+                                if (deferPhoneDetails && delay == 0 && phoneActive >= 0
+                                    && phoneActive < bannerPics.size()
+                                    && fb.value(u"activeCandidate"_qs).toInt() == phoneActive
+                                    && !fb.value(u"preliminary"_qs).toBool()) {
+                                    QImage shown;
+                                    const auto *item = bannerPics.at(phoneActive).first;
+                                    const auto *color = bannerPics.at(phoneActive).second;
+                                    if (item && fb.value(u"itemId"_qs).toString() == QString::fromLatin1(item->id())) {
+                                        const BrickLink::Lot *lot = m_view ? m_view->lastPhoneScanLot() : nullptr;
+                                        if (lot && lot->item() == item)
+                                            color = lot->color();
+                                        if (BrickLink::core() && BrickLink::core()->pictureCache()) {
+                                            if (auto pic = BrickLink::core()->pictureCache()->picture(item, color, true);
+                                                pic && pic->isValid() && !pic->image().isNull())
+                                                shown = pic->image();
+                                        }
+                                        const bool catalog = !shown.isNull();
+                                        if (shown.isNull())
+                                            shown = scanPhoto;
+                                        if (!shown.isNull())
+                                            m_phoneCamera->setLastScanImage(encodePhonePicture(shown, 160, 82), catalog);
+                                    }
+                                }
+                                const QString fbStatus = fb.value(u"status"_qs).toString();
+                                const int active = fb.value(u"activeCandidate"_qs).toInt();
+                                if ((fbStatus == u"matched"_qs || fbStatus == u"variant"_qs)
+                                    && !m_phoneCamera->lastScanImageIsCatalog()
+                                    && active >= 0 && active < bannerPics.size()) {
+                                    const BrickLink::Item *item = bannerPics.at(active).first;
+                                    const BrickLink::Color *color = bannerPics.at(active).second;
+                                    const BrickLink::Lot *lot = m_view ? m_view->lastPhoneScanLot() : nullptr;
+                                    if (lot && lot->item() == item)
+                                        color = lot->color();
+                                    if (item && fb.value(u"itemId"_qs).toString() == QString::fromLatin1(item->id())) {
+                                        const QByteArray catalog = phoneBannerCatalog(item, color);
+                                        if (!catalog.isEmpty())
+                                            m_phoneCamera->setLastScanImage(catalog, true);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    const QString drawerWarn = drawerLookAlikeWarning(addedLot);
+                    QJsonObject finalPhoneFeedback({
+                        { u"candidates"_qs, candList },
+                        { u"showCandidates"_qs, showCands || (isVar && candList.size() >= 2) },
+                        { u"variantWarning"_qs, isVar },
+                        { u"boundingBox"_qs, phoneScan.value(u"boundingBox"_qs) },
+                        { u"phoneScanId"_qs, phoneScan.value(u"phoneScanId"_qs).toInt() },
+                        { u"activeCandidate"_qs, phoneActive },
                         { u"status"_qs, isVar ? u"variant"_qs : u"matched"_qs },
                         { u"cue"_qs, cue },
                         { u"itemId"_qs, QString::fromLatin1(best.item->id()) },
                         { u"itemName"_qs, best.item->name() },
-                        { u"colorName"_qs, lotCol ? lotCol->name() : QString() },
+                        { u"colorName"_qs, (lotCol && lotCol->id() != 0 && best.item->itemType() && best.item->itemType()->hasColors()) ? lotCol->name() : QString() },
                         { u"colorHex"_qs, lotCol ? lotCol->color().name() : u"#475569"_qs },
                         { u"confidence"_qs, best.score },
                         { u"qty"_qs, addedLot->quantity() },
+                        { u"drawerLookAlike"_qs, drawerWarn },
                         { u"activeDrawer"_qs, view->activeDrawer() },
                     });
+                    if (deferPhoneDetails)
+                        finalPhoneFeedback.insert(u"clientScan"_qs, phoneScan.value(u"clientScan"_qs));
+                    pushPhoneFeedback(finalPhoneFeedback);
+                    if (!drawerWarn.isEmpty() && view->isCockpitMode() && !isVar)
+                        View::playFeedbackTone(View::FeedbackTone::VariantOrLowConfidence);
                     publishPhoneColorSync();
                 }
             }
             QString msg = (best.score > 0.0)
                     ? tr("Auto-added %1 (%2%)").arg(itemId).arg(pct)
                     : tr("Auto-added %1").arg(itemId);
+            if (effectiveBoxCount > 1)
+                msg += tr(" ×%1").arg(effectiveBoxCount);
+            if (!effectiveBoxNote.isEmpty())
+                msg += u" — "_qs + effectiveBoxNote;
+            if (phoneNeedsCheck)
+                msg += tr(" — added, check it");
             if (hasColors && col && (col->id() != 0))
                 msg += u" "_qs + col->name();
             m_statusLabel->setToolTip(tr("%1 — %2. Click a runner-up or press Ctrl+Alt+N to swap.").arg(msg, best.item->name()));
@@ -1375,11 +1967,17 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
         showStatus(msg + tr(" — Enter to add"), 12000);
     }
 
-    m_searchEdit->setFocus(Qt::OtherFocusReason);
-    m_searchEdit->selectAll();
+    if (!keepFocus) {
+        m_searchEdit->setFocus(Qt::OtherFocusReason);
+        m_searchEdit->selectAll();
+    } else if (m_searchEdit->hasFocus()) {
+        m_searchEdit->selectAll();
+    }
     if (m_completer->popup())
         m_completer->popup()->hide();
 
+    setProperty("LastBoxScanCount", effectiveBoxCount);
+    setProperty("LastBoxScanNote", effectiveBoxNote);
     emit cameraScanRecorded(best.item, col ? col : best.color, scanPhoto, best.score, lastAutoAddedLot());
     emit scanCandidatesChanged();
 }
@@ -1544,8 +2142,252 @@ static QString phoneDrawerCue(const View *view)
     return u"New drawer"_qs;
 }
 
+
+#if defined(BS_HAS_PHONE_CAMERA)
+// Small catalog picture (JPEG) for one phone "other matches" chip. Empty if not cached yet.
+static QByteArray encodePhonePicture(const QImage &image, int size, int quality)
+{
+    static QHash<QString, QByteArray> cache;
+    const QString key = QString::number(image.cacheKey()) + u':' + QString::number(size);
+    const auto found = cache.constFind(key);
+    if (found != cache.cend())
+        return found.value();
+    QByteArray jpeg;
+    QBuffer buf(&jpeg);
+    buf.open(QIODevice::WriteOnly);
+    const QImage scaled = (image.width() > size || image.height() > size)
+        ? image.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation) : image;
+    scaled.save(&buf, "JPEG", quality);
+    if (cache.size() >= 256)
+        cache.clear();
+    cache.insert(key, jpeg);
+    return jpeg;
+}
+
+static QByteArray phoneCandidateThumb(const BrickLink::Item *item, const BrickLink::Color *color)
+{
+    QByteArray jpeg;
+    if (!item || !BrickLink::core() || !BrickLink::core()->pictureCache())
+        return jpeg;
+    const auto pic = BrickLink::core()->pictureCache()->picture(item, color, true);
+    if (!pic || !pic->isValid() || pic->image().isNull())
+        return jpeg;
+    return encodePhonePicture(pic->image(), 96, 78);
+}
+
+static QByteArray phoneBannerCatalog(const BrickLink::Item *item, const BrickLink::Color *color)
+{
+    QByteArray jpeg;
+    if (!item || !BrickLink::core() || !BrickLink::core()->pictureCache())
+        return jpeg;
+    const auto pic = BrickLink::core()->pictureCache()->picture(item, color, true);
+    if (!pic || !pic->isValid() || pic->image().isNull())
+        return jpeg;
+    return encodePhonePicture(pic->image(), 160, 82);
+}
+
+// Candidates for the phone chips (recognition matches, then catalog variants), plus whether to show the chips.
+static QJsonArray phoneCandidateList(const QVector<QuickAddBar::ScanCandidate> &cands, int activeIndex,
+                                     QVector<QByteArray> &thumbs, bool &show, const BrickLink::Color *lotColor,
+                                     bool loadThumbs)
+{
+    QJsonArray arr;
+    thumbs.clear();
+    const int n = static_cast<int>(cands.size());
+    for (int i = 0; i < n; ++i) {
+        const auto &c = cands.at(i);
+        if (!c.item) {
+            thumbs.append(QByteArray());
+            continue;
+        }
+        thumbs.append(loadThumbs ? phoneCandidateThumb(c.item, View::variantPictureColor(c.item, lotColor))
+                                 : QByteArray());
+        arr.append(QJsonObject {
+            { u"index"_qs, i },
+            { u"itemId"_qs, QString::fromLatin1(c.item->id()) },
+            { u"itemName"_qs, c.item->name() },
+            { u"score"_qs, c.score },
+            { u"img"_qs, true }, // phone retries until the catalog picture is ready
+        });
+    }
+    Q_UNUSED(activeIndex);
+    // Show the chips whenever there is another match. A single candidate has nothing to switch to.
+    show = (arr.size() >= 2);
+    return arr;
+}
+
+// Current document totals for the phone counter. Counts and quantities only, never values or costs.
+static void phoneDocCounts(const View *view, QJsonObject &obj)
+{
+    int lots = 0, pcs = 0;
+    if (view && view->model()) {
+        for (const BrickLink::Lot *lot : view->model()->lots()) {
+            if (!lot || lot->status() == BrickLink::Status::Exclude)
+                continue;
+            ++lots;
+            pcs += std::max(0, lot->quantity());
+        }
+    }
+    obj.insert(u"docLots"_qs, lots);
+    obj.insert(u"docPcs"_qs, pcs);
+}
+#endif
+
+static QString phoneColorAbbrev(const BrickLink::Color *color)
+{
+    if (!color || color->id() == 0)
+        return { };
+    static const QHash<QString, QString> abbr {
+        { u"white"_qs, u"wht"_qs }, { u"black"_qs, u"blk"_qs }, { u"red"_qs, u"red"_qs },
+        { u"light bluish gray"_qs, u"lbg"_qs }, { u"dark bluish gray"_qs, u"dbg"_qs },
+        { u"tan"_qs, u"tan"_qs }, { u"dark tan"_qs, u"dtn"_qs }, { u"reddish brown"_qs, u"rbr"_qs },
+        { u"brown"_qs, u"brn"_qs }, { u"dark brown"_qs, u"dbr"_qs }, { u"yellow"_qs, u"yel"_qs },
+        { u"orange"_qs, u"org"_qs }, { u"dark orange"_qs, u"dor"_qs }, { u"green"_qs, u"grn"_qs },
+        { u"dark green"_qs, u"dgr"_qs }, { u"light green"_qs, u"lgn"_qs }, { u"bright green"_qs, u"bgr"_qs },
+        { u"sand green"_qs, u"sgr"_qs }, { u"olive green"_qs, u"olv"_qs }, { u"blue"_qs, u"blu"_qs },
+        { u"dark blue"_qs, u"dbl"_qs }, { u"light blue"_qs, u"lbl"_qs }, { u"medium blue"_qs, u"mbl"_qs },
+        { u"sand blue"_qs, u"sbl"_qs }, { u"dark red"_qs, u"drd"_qs }, { u"pink"_qs, u"pnk"_qs },
+        { u"purple"_qs, u"pur"_qs }, { u"lime"_qs, u"lim"_qs }, { u"light gray"_qs, u"lgy"_qs },
+        { u"dark gray"_qs, u"dgy"_qs }, { u"trans-clear"_qs, u"tcl"_qs }, { u"trans-red"_qs, u"trd"_qs },
+        { u"trans-blue"_qs, u"tbl"_qs }, { u"trans-yellow"_qs, u"tyl"_qs }, { u"dark azure"_qs, u"daz"_qs },
+        { u"medium azure"_qs, u"maz"_qs }, { u"light aqua"_qs, u"laq"_qs },
+    };
+    const QString name = color->name().toLower().replace(u"grey"_qs, u"gray"_qs).trimmed();
+    if (abbr.contains(name))
+        return abbr.value(name);
+    if (name.startsWith(u"trans-"_qs)) {
+        QString rest = name.mid(6);
+        rest.removeIf([](QChar ch) { return !ch.isLetterOrNumber(); });
+        return u"t"_qs + rest.left(2);
+    }
+    QString letters;
+    const QStringList words = name.split(u' ', Qt::SkipEmptyParts);
+    if (words.size() == 1)
+        return words.first().left(3);
+    for (const QString &w : words)
+        letters += w.left(1);
+    letters = letters.left(3);
+    if (letters.size() < 3 && !words.isEmpty())
+        letters += words.last().mid(1, 3 - letters.size());
+    return letters;
+}
+
+void QuickAddBar::publishPhoneInventory(bool details)
+{
+    ADD_PERF("phone_inventory");
+#if defined(BS_HAS_PHONE_CAMERA)
+    if (!m_phoneCamera)
+        return;
+    QJsonObject inv;
+    QVector<QByteArray> images;
+    const BrickLink::Lot *lot = m_view ? m_view->lastPhoneScanLot() : nullptr;
+    const QJsonObject fb = m_phoneCamera->lastScanFeedback();
+    const QString status = fb.value(u"status"_qs).toString();
+    const bool scanShown = (status == u"matched"_qs || status == u"variant"_qs);
+    bool has = false;
+    if (lot && lot->item() && scanShown
+        && fb.value(u"itemId"_qs).toString() == QString::fromLatin1(lot->item()->id())) {
+        const BrickLink::Item *item = lot->item();
+        if (!details) {
+            for (const auto &comp : item->consistsOf()) {
+                if (!comp.isAlternate() && comp.item()) {
+                    has = true;
+                    break;
+                }
+            }
+            inv.insert(u"hasInventory"_qs, has);
+            m_phoneCamera->setPhoneInventory(inv, {});
+            return;
+        }
+        QJsonArray parts;
+        double total = 0.0;
+        bool pending = false;
+        auto *cache = BrickLink::core() ? BrickLink::core()->priceGuideCache() : nullptr;
+        for (const auto &comp : item->consistsOf()) {
+            if (comp.isAlternate() || !comp.item())
+                continue;
+            const BrickLink::Item *ci = comp.item();
+            const BrickLink::Color *cc = comp.color();
+            const int qty = std::max(1, comp.quantity());
+            const double unit = m_view->priceGuideValueFor(ci, cc, lot->condition());
+            bool waiting = false;
+            if (unit <= 0.0 && cache) {
+                const auto pg = cache->priceGuide(ci, cc);
+                const auto st = pg ? pg->updateStatus() : BrickLink::UpdateStatus::UpdateFailed;
+                waiting = (st == BrickLink::UpdateStatus::Loading || st == BrickLink::UpdateStatus::Updating);
+            }
+            QJsonObject row {
+                { u"index"_qs, parts.size() },
+                { u"itemId"_qs, QString::fromLatin1(ci->id()) },
+                { u"itemName"_qs, ci->name() },
+                { u"colorName"_qs, (cc && cc->id() != 0) ? cc->name() : QString() },
+                { u"colorHex"_qs, cc ? cc->color().name() : u"#475569"_qs },
+                { u"qty"_qs, qty },
+                { u"pending"_qs, waiting },
+            };
+            if (unit > 0.0) {
+                row.insert(u"unitPrice"_qs, unit);
+                row.insert(u"linePrice"_qs, unit * qty);
+                total += unit * qty;
+            }
+            if (waiting)
+                pending = true;
+            parts.append(row);
+            images.append(phoneCandidateThumb(ci, cc));
+        }
+        has = !parts.isEmpty();
+        if (has) {
+            inv.insert(u"itemId"_qs, QString::fromLatin1(item->id()));
+            inv.insert(u"itemName"_qs, item->name());
+            inv.insert(u"parts"_qs, parts);
+            inv.insert(u"total"_qs, total);
+            inv.insert(u"pending"_qs, pending);
+            inv.insert(u"currency"_qs, m_view->model() ? m_view->model()->currencyCode() : QString());
+        }
+    }
+    inv.insert(u"hasInventory"_qs, has);
+    m_phoneCamera->setPhoneInventory(inv, images);
+#endif
+}
+
+QString QuickAddBar::drawerLookAlikeWarning(const BrickLink::Lot *lot) const
+{
+    if (!lot || !lot->item() || !m_view || !m_view->model())
+        return { };
+    const QString drawer = lot->remarks().trimmed();
+    const auto lookAlikes = View::lookAlikeColorSets();
+    for (const BrickLink::Lot *other : m_view->model()->lots()) {
+        if (!other || other == lot || !other->item() || other->status() == BrickLink::Status::Exclude)
+            continue;
+        if (other->remarks().trimmed().compare(drawer, Qt::CaseInsensitive) != 0)
+            continue;
+        bool conflict = false;
+        if (other->item() == lot->item()) {
+            if (other->color() && lot->color() && other->color() != lot->color()) {
+                for (const auto &set : lookAlikes) {
+                    if (set.contains(other->color()->id()) && set.contains(lot->color()->id())) {
+                        conflict = true;
+                        break;
+                    }
+                }
+            }
+        } else if (m_view->alternateItemsForLot(other).contains(lot->item())) {
+            conflict = true;
+        }
+        if (!conflict)
+            continue;
+        QString line = u"drawer has "_qs + QString::fromLatin1(other->item()->id());
+        const QString ab = phoneColorAbbrev(other->color());
+        if (!ab.isEmpty())
+            line += u" in "_qs + ab;
+        return line;
+    }
+    return { };
+}
+
 void QuickAddBar::pushPhoneFeedback(const QJsonObject &obj)
 {
+    ADD_PERF("phone_feedback");
     if (m_phoneCamera)
         m_phoneCamera->setLastScanFeedback(obj);
 #if defined(BS_HAS_PHONE_RELAY)
@@ -1588,6 +2430,38 @@ void QuickAddBar::handlePhoneAction(const QString &action, int colorId)
         const bool applied = lot && col && m_view->changeLastPhoneScanLot(lot->item(), col);
         if (applied)
             m_view->noteRecentColor(col);
+#if defined(BS_HAS_PHONE_CAMERA)
+        if (applied && col && m_phoneCamera) {
+            const BrickLink::Lot *changed = m_view->lastPhoneScanLot();
+            if (changed && changed->item()) {
+                const BrickLink::Item *item = changed->item();
+                const QByteArray catalog = phoneBannerCatalog(item, col);
+                if (!catalog.isEmpty()) {
+                    m_phoneCamera->setLastScanImage(catalog, true);
+                } else {
+                    QByteArray jpeg;
+                    if (!m_lastScanPhoto.isNull()) {
+                        QBuffer buf(&jpeg);
+                        buf.open(QIODevice::WriteOnly);
+                        m_lastScanPhoto.scaled(160, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation).save(&buf, "JPEG", 82);
+                    }
+                    m_phoneCamera->setLastScanImage(jpeg, false);
+                    for (int delay : { 700, 1800, 4000, 8000 }) {
+                        QTimer::singleShot(delay, this, [this, item, col]() {
+                            if (!m_phoneCamera || !m_view || m_phoneCamera->lastScanImageIsCatalog())
+                                return;
+                            const BrickLink::Lot *current = m_view->lastPhoneScanLot();
+                            if (!current || current->item() != item || current->color() != col)
+                                return;
+                            const QByteArray ready = phoneBannerCatalog(item, col);
+                            if (!ready.isEmpty())
+                                m_phoneCamera->setLastScanImage(ready, true);
+                        });
+                    }
+                }
+            }
+        }
+#endif
         QString banner;
         if (applied && col)
             banner = tr("Color set: %1").arg(col->name());
@@ -1596,14 +2470,84 @@ void QuickAddBar::handlePhoneAction(const QString &action, int colorId)
         publishPhoneColorSync(applied, banner);
         return;
     }
+    if (action == u"pick_candidate"_qs) {
+#if defined(BS_HAS_PHONE_CAMERA)
+        // Replace the last added part with the chosen runner-up (same in-place swap as the desktop).
+        const bool swapped = (colorId > 0) && m_lastScanWasAutoAdded && swapLastAddedToCandidate(colorId);
+        if (m_phoneCamera) {
+            QJsonObject fb = m_phoneCamera->lastScanFeedback();
+            fb.remove(u"seq"_qs);
+            const BrickLink::Lot *lot = m_view->lastPhoneScanLot();
+            if (swapped && lot && lot->item()) {
+                const auto *lotCol = lot->color();
+                fb.insert(u"status"_qs, u"matched"_qs);
+                fb.insert(u"cue"_qs, u"Match changed"_qs);
+                fb.insert(u"itemId"_qs, QString::fromLatin1(lot->item()->id()));
+                fb.insert(u"itemName"_qs, lot->item()->name());
+                fb.insert(u"colorName"_qs, (lotCol && lotCol->id() != 0 && lot->item()->itemType() && lot->item()->itemType()->hasColors()) ? lotCol->name() : QString());
+                fb.insert(u"colorHex"_qs, lotCol ? lotCol->color().name() : u"#475569"_qs);
+                fb.insert(u"qty"_qs, lot->quantity());
+                fb.remove(u"confidence"_qs);
+                fb.remove(u"checkReason"_qs);
+                QImage shown;
+                if (BrickLink::core() && BrickLink::core()->pictureCache()) {
+                    if (auto pic = BrickLink::core()->pictureCache()->picture(lot->item(), lotCol, true);
+                        pic && pic->isValid() && !pic->image().isNull())
+                        shown = pic->image();
+                }
+                const bool bannerCatalog = !shown.isNull();
+                if (shown.isNull())
+                    shown = m_lastScanPhoto;
+                QByteArray jpeg;
+                if (!shown.isNull()) {
+                    QBuffer buf(&jpeg);
+                    buf.open(QIODevice::WriteOnly);
+                    shown.scaled(160, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation).save(&buf, "JPEG", 82);
+                }
+                m_phoneCamera->setLastScanImage(jpeg, bannerCatalog);
+                if (!bannerCatalog) {
+                    const BrickLink::Item *item = lot->item();
+                    const BrickLink::Color *color = lotCol;
+                    for (int delay : { 700, 1800, 4000, 8000 }) {
+                        QTimer::singleShot(delay, this, [this, item, color, swappedIndex = colorId]() {
+                            if (!m_phoneCamera || m_phoneCamera->lastScanImageIsCatalog())
+                                return;
+                            const QJsonObject current = m_phoneCamera->lastScanFeedback();
+                            const QString status = current.value(u"status"_qs).toString();
+                            if (status != u"matched"_qs && status != u"variant"_qs)
+                                return;
+                            if (current.value(u"activeCandidate"_qs).toInt() != swappedIndex
+                                || current.value(u"itemId"_qs).toString() != QString::fromLatin1(item->id()))
+                                return;
+                            const QByteArray catalog = phoneBannerCatalog(item, color);
+                            if (!catalog.isEmpty())
+                                m_phoneCamera->setLastScanImage(catalog, true);
+                        });
+                    }
+                }
+            }
+            fb.insert(u"activeCandidate"_qs, m_activeCandidateIndex);
+            fb.insert(u"activeDrawer"_qs, m_view->activeDrawer());
+            if (!swapped)
+                fb.insert(u"pickFailed"_qs, true);
+            else
+                fb.remove(u"pickFailed"_qs);
+            m_phoneCamera->setLastScanFeedback(fb);
+            publishPhoneColorSync();
+        }
+#endif
+        return;
+    }
     if (action == u"plus1"_qs) {
         if (m_view->selectedLots().isEmpty())
             m_view->stepLotQuantity(m_view->lastPhoneScanLot(), 1);
         else
             m_view->stepSelectedLotQuantity(1);
+        publishPhoneColorSync(); // refresh the phone document counter
     } else if (action == u"undo"_qs) {
         if (auto *a = ActionManager::inst()->qAction("edit_undo"))
             a->trigger();
+        publishPhoneColorSync(); // refresh the phone document counter
     } else if (action == u"nextDrawer"_qs) {
         const QString nextDr = View::suggestNextDrawer(m_view->activeDrawer());
         if (!nextDr.isEmpty()) {
@@ -1639,6 +2583,37 @@ void QuickAddBar::syncPhoneRelayConnection()
                 [this](Scanner::PhoneCameraRelayClient::Status, const QString &) {
             emit phoneRelayStateChanged();
         });
+        {
+            // The existing relay does not send a phone id. Keep one desktop record per relay,
+            // rather than per temporary pairing room, so a new pairing can restore it.
+            auto inspector = std::make_shared<QPointer<CockpitInspectorWidget>>();
+            auto *relay = m_phoneRelay;
+            auto *memory = new PhoneSessionMemory(relay,
+                [this]() -> View * { return m_view.data(); },
+                [inspector]() -> CockpitInspectorWidget * {
+                    if (!*inspector)
+                        *inspector = findPhoneSessionInspector();
+                    return inspector->data();
+                },
+                [this, relay](const QString &drawer) {
+                    relay->setActiveDrawer(drawer);
+#if defined(BS_HAS_PHONE_CAMERA)
+                    if (m_phoneCamera)
+                        m_phoneCamera->setActiveDrawer(drawer);
+#endif
+                });
+            connect(relay, &Scanner::PhoneCameraRelayClient::phoneConnectedChanged, memory,
+                    [memory, relay, this](bool connected) {
+                const QString key = PhoneSessionMemory::hash(u"relay:"_qs + phoneRelayUrl());
+                if (connected) {
+                    memory->handle(u"connect"_qs, key);
+                    relay->sendResultJson({ { u"type"_qs, u"session"_qs },
+                                            { u"session"_qs, memory->handle(u"get"_qs, key) } });
+                } else {
+                    memory->handle(u"disconnect"_qs, key);
+                }
+            });
+        }
         connect(m_phoneRelay, &Scanner::PhoneCameraRelayClient::phoneConnectedChanged, this,
                 [this](bool connected) {
             m_phoneConnected = connected;
@@ -1665,6 +2640,32 @@ bool QuickAddBar::startPhoneCameraServer()
 {
     if (!m_phoneCamera) {
         m_phoneCamera = new Scanner::PhoneCameraServer(this);
+        {
+            auto *server = m_phoneCamera;
+            auto inspector = std::make_shared<QPointer<CockpitInspectorWidget>>();
+            auto *memory = new PhoneSessionMemory(server,
+                [this]() -> View * { return m_view.data(); },
+                [inspector]() -> CockpitInspectorWidget * {
+                    if (!*inspector)
+                        *inspector = findPhoneSessionInspector();
+                    return inspector->data();
+                },
+                [this, server](const QString &drawer) {
+                    server->setActiveDrawer(drawer);
+#if defined(BS_HAS_PHONE_RELAY)
+                    if (m_phoneRelay)
+                        m_phoneRelay->setActiveDrawer(drawer);
+#endif
+                });
+            QPointer<PhoneSessionMemory> guarded(memory);
+            server->setSessionHandler([guarded](const QString &op, const QString &key, const QJsonObject &patch) {
+                return guarded ? guarded->handle(op, key, patch) : QJsonObject();
+            });
+        }
+        m_phoneCamera->enableFastPhoneScans([this]() {
+            if (!isDatabaseResetting())
+                publishPhoneInventory(true);
+        });
         m_phoneCamera->setAutoAddEnabled(m_autoAddOnScan);
 
         connect(m_phoneCamera, &Scanner::PhoneCameraServer::clientConnected, this, [this]() {
@@ -1676,6 +2677,20 @@ bool QuickAddBar::startPhoneCameraServer()
         });
         connect(m_phoneCamera, &Scanner::PhoneCameraServer::imageReceived,
                 this, &QuickAddBar::scanPhoneImage);
+        connect(m_phoneCamera, &Scanner::PhoneCameraServer::imageWithFallbackReceived,
+                this, &QuickAddBar::scanPhoneImageWithFallback);
+        connect(m_phoneCamera, &Scanner::PhoneCameraServer::clientImageReceived,
+                this, &QuickAddBar::handlePhoneClientImage);
+        connect(m_phoneCamera, &Scanner::PhoneCameraServer::fullFrameReceived,
+                this, &QuickAddBar::handlePhoneFullFrame);
+        connect(m_phoneCamera, &Scanner::PhoneCameraServer::stillPhotoReceived,
+                this, [this](const QImage &image) {
+                    if (image.isNull())
+                        return;
+                    setPhoneStatus(tr("Photo received - scan it in the Photo tab"));
+                    showScanMessage(tr("Photo received"));
+                    emit phoneStillPhotoReceived(image);
+                });
         connect(m_phoneCamera, &Scanner::PhoneCameraServer::drawerCodeReceived,
                 this, &QuickAddBar::handlePhoneDrawerCode);
         if (m_view) {
@@ -1683,6 +2698,19 @@ bool QuickAddBar::startPhoneCameraServer()
                 publishPhoneColorSync();
             });
         }
+        connect(m_phoneCamera, &Scanner::PhoneCameraServer::documentCountsRequested, this, [this]() {
+            publishPhoneInventory(false);
+            QJsonObject counts;
+            phoneDocCounts(m_view, counts);
+            m_phoneCamera->setDocumentCounts(counts.value(u"docLots"_qs).toInt(), counts.value(u"docPcs"_qs).toInt());
+            const BrickLink::Lot *lot = m_view ? m_view->lastPhoneScanLot() : nullptr;
+            const QJsonObject fb = m_phoneCamera->lastScanFeedback();
+            if (lot && lot->item() && m_view->model()
+                && fb.value(u"itemId"_qs).toString() == QString::fromLatin1(lot->item()->id()))
+                m_phoneCamera->setPhoneLotPrice(lot->price(), m_view->model()->currencyCode());
+            else
+                m_phoneCamera->setPhoneLotPrice(0, QString());
+        });
         connect(m_phoneCamera, &Scanner::PhoneCameraServer::actionRequested,
                 this, &QuickAddBar::handlePhoneAction);
         connect(Scanner::core(), &Scanner::Core::detailedScanFinished, this,
@@ -1691,19 +2719,62 @@ bool QuickAddBar::startPhoneCameraServer()
                 return;
             const QImage scannedPhoto = m_phoneScanImages.take(scanId);
             const View::ScanTarget target = m_phoneScanTargets.take(scanId);
+            const QImage fullFrame = m_phoneScanFallbacks.take(scanId);
+            const bool fullFrameRetry = m_phoneScanRetried.remove(scanId);
+            const QString clientScan = m_phoneScanClients.take(scanId);
+            QElapsedTimer resultTimer;
+            resultTimer.start();
             if (result.items.isEmpty() || !result.items.constFirst().item) {
+                if (m_deferredPhoneScans.remove(scanId) && !fullFrameRetry && !clientScan.isEmpty()) {
+                    m_phoneFullFrameWaits.insert(clientScan, PhoneFullFrameWait { scannedPhoto, target, false });
+                    m_phoneCamera->requestPhoneFullFrame(clientScan, false);
+                    QTimer::singleShot(30000, this, [this, clientScan]() {
+                        if (m_phoneFullFrameWaits.contains(clientScan))
+                            handlePhoneFullFrame(clientScan, {});
+                    });
+                    return;
+                }
+                if (!fullFrame.isNull() && !fullFrameRetry) {
+                    const uint retryId = Scanner::core()->scanDetailed(fullFrame, nullptr, true, QByteArray(), true);
+                    if (retryId) {
+                        m_phoneScanIds.insert(retryId);
+                        m_phoneScanImages.insert(retryId, fullFrame);
+                        m_phoneScanTargets.insert(retryId, target);
+                        m_phoneScanRetried.insert(retryId);
+                        if (!clientScan.isEmpty())
+                            m_phoneScanClients.insert(retryId, clientScan);
+                        return;
+                    }
+                }
+                ScanScores::begin(QVector<ScanCandidate>(), u"phone"_qs, u"not_recognized"_qs);
                 setPhoneStatus(tr("No matching item found - try again."), true);
                 showScanMessage(tr("No match — try again"), true);
                 if (m_view && m_view->isCockpitMode())
                     View::playFeedbackTone(View::FeedbackTone::NotRecognized);
-                pushPhoneFeedback({
+                QJsonObject fb {
                     { u"status"_qs, u"nomatch"_qs },
                     { u"cue"_qs, u"Not recognized"_qs },
                     { u"activeDrawer"_qs, m_view ? m_view->activeDrawer() : QString() },
-                });
+                };
+                if (!clientScan.isEmpty())
+                    fb.insert(u"clientScan"_qs, clientScan);
+                pushPhoneFeedback(fb);
                 return;
             }
+            m_deferredPhoneScans.remove(scanId);
             const auto &best = result.items.constFirst();
+            if (!clientScan.isEmpty() && m_phoneCamera) {
+                // Send the identification before desktop updates, pictures, prices and alternatives.
+                m_phoneCamera->setLastScanImage({}, false);
+                m_phoneCamera->setLastScanFeedback(QJsonObject {
+                    { u"status"_qs, u"matched"_qs },
+                    { u"preliminary"_qs, true },
+                    { u"itemId"_qs, detachedFromDatabase(QString::fromLatin1(best.item->id())) },
+                    { u"itemName"_qs, detachedFromDatabase(best.item->name()) },
+                    { u"phoneScanId"_qs, int(scanId) },
+                    { u"clientScan"_qs, clientScan },
+                });
+            }
             const BrickLink::Color *color = nullptr;
             if (!result.colors.isEmpty())
                 color = result.colors.constFirst().color;
@@ -1714,15 +2785,68 @@ bool QuickAddBar::startPhoneCameraServer()
                 if (result.items.at(i).item)
                     candidates.append(ScanCandidate { result.items.at(i).item, color, result.items.at(i).score });
             }
+            // Fill up to three recognition alternatives, skipping unresolved and duplicate items.
+            auto contains = [&candidates](const BrickLink::Item *item) {
+                for (const auto &c : std::as_const(candidates))
+                    if (c.item == item)
+                        return true;
+                return false;
+            };
+            auto appendExtra = [&](const QVector<Scanner::Core::DetailedItemMatch> &items, int from) {
+                for (int i = from; i < items.size(); ++i) {
+                    QSet<const BrickLink::Item *> unique;
+                    for (const auto &candidate : std::as_const(candidates))
+                        unique.insert(candidate.item);
+                    if (unique.size() >= 4)
+                        break;
+                    const auto &m = items.at(i);
+                    if (m.item && !contains(m.item))
+                        candidates.append(ScanCandidate { m.item, color, m.score, true });
+                }
+            };
+            appendExtra(result.items, maxCands);
+            appendExtra(result.extraAlternates, 0);
+            QJsonObject phoneScan {
+                { u"phoneScanId"_qs, int(scanId) },
+                { u"fullFrameRetry"_qs, fullFrameRetry },
+                { u"boundingBox"_qs, QJsonValue(QJsonValue::Null) },
+            };
+            {
+                const auto &bb = result.boundingBox;
+                const double baseW = bb.imageSize.width() > 0 ? bb.imageSize.width() : double(scannedPhoto.width());
+                const double baseH = bb.imageSize.height() > 0 ? bb.imageSize.height() : double(scannedPhoto.height());
+                if (bb.isValid() && baseW > 0 && baseH > 0) {
+                    const QRectF n = QRectF(bb.rect.x() / baseW, bb.rect.y() / baseH,
+                                            bb.rect.width() / baseW, bb.rect.height() / baseH)
+                                         .intersected(QRectF(0, 0, 1, 1));
+                    if (!n.isEmpty()) {
+                        phoneScan.insert(u"boundingBox"_qs, QJsonObject {
+                            { u"left"_qs, n.left() },
+                            { u"top"_qs, n.top() },
+                            { u"right"_qs, n.right() },
+                            { u"bottom"_qs, n.bottom() },
+                            { u"imageWidth"_qs, scannedPhoto.width() },
+                            { u"imageHeight"_qs, scannedPhoto.height() },
+                        });
+                    }
+                }
+            }
+            if (!clientScan.isEmpty())
+                phoneScan.insert(u"clientScan"_qs, clientScan);
             applyScannedCandidates(candidates, Scanner::Core::cropPhotoToBoundingBox(scannedPhoto, result.boundingBox),
-                                   target);
-            setPhoneStatus(tr("Last scan: %1 (%2)").arg(best.item->name(),
-                                                       QString::fromLatin1(best.item->id())));
-            if (View::isDrawerPromptOpen())
-                return; // don't steal the focus from the prompt
-            if (window())
-                window()->activateWindow();
-            m_searchEdit->setFocus(Qt::OtherFocusReason);
+                                   target, phoneScan);
+            if (!clientScan.isEmpty() && m_phoneCamera) {
+                qCInfo(LogScanner) << "Phone scan" << scanId << "desktop result processing"
+                                   << resultTimer.elapsed() << "ms";
+                m_phoneCamera->finishPhoneClient(clientScan);
+            }
+            if (m_autoAddOnScan && !(best.score >= AutoAddMinimumScore()))
+                setPhoneStatus(tr("Last scan: %1 (%2) — added, check it").arg(best.item->name(),
+                                                                          QString::fromLatin1(best.item->id())));
+            else
+                setPhoneStatus(tr("Last scan: %1 (%2)").arg(best.item->name(),
+                                                           QString::fromLatin1(best.item->id())));
+            // Do not activate the window or move focus when a phone scan finishes.
         });
         connect(Scanner::core(), &Scanner::Core::detailedScanFailed, this,
                 [this](uint scanId, const QString &error) {
@@ -1730,19 +2854,27 @@ bool QuickAddBar::startPhoneCameraServer()
                 return;
             m_phoneScanImages.remove(scanId);
             m_phoneScanTargets.remove(scanId);
+            m_phoneScanFallbacks.remove(scanId);
+            m_phoneScanRetried.remove(scanId);
+            m_deferredPhoneScans.remove(scanId);
+            const QString clientScan = m_phoneScanClients.take(scanId);
             setPhoneStatus(tr("An error occurred:") + u' ' + error, true);
             showScanMessage(tr("Scan failed"), true);
             if (m_view && m_view->isCockpitMode())
                 View::playFeedbackTone(View::FeedbackTone::NotRecognized);
             m_statusLabel->setToolTip(error);
-            pushPhoneFeedback({
+            QJsonObject fb {
                 { u"status"_qs, u"nomatch"_qs },
                 { u"cue"_qs, u"Not recognized"_qs },
                 { u"activeDrawer"_qs, m_view ? m_view->activeDrawer() : QString() },
-            });
+            };
+            if (!clientScan.isEmpty())
+                fb.insert(u"clientScan"_qs, clientScan);
+            pushPhoneFeedback(fb);
         });
     }
 
+    publishPhoneColorSync();
     const bool started = m_phoneCamera->start();
     if (m_view)
         m_phoneCamera->setActiveDrawer(m_view->activeDrawer());
@@ -1806,6 +2938,11 @@ void QuickAddBar::stopPhoneCamera()
     m_phoneScanIds.clear();
     m_phoneScanImages.clear();
     m_phoneScanTargets.clear();
+    m_phoneScanFallbacks.clear();
+    m_phoneScanRetried.clear();
+    m_phoneScanClients.clear();
+    m_deferredPhoneScans.clear();
+    m_phoneFullFrameWaits.clear();
     m_phoneConnected = false;
     m_phoneStatus.clear();
     m_phoneStatusError = false;
@@ -1820,28 +2957,116 @@ void QuickAddBar::stopPhoneCamera()
 
 void QuickAddBar::scanPhoneImage(const QImage &image)
 {
-    if (!isPhoneCameraRunning())
-        return;
+    scanPhoneImageWithFallback(image, QImage());
+}
 
-    bool handled = false;
-    emit phonePhotoReceived(image, &handled);
-    if (handled) {
-        setPhoneStatus(tr("Mat photo received - check the Multi-Part list"));
-        showScanMessage(tr("Mat photo received"));
+void QuickAddBar::scanPhoneImageWithFallback(const QImage &image, const QImage &fullFrame)
+{
+    const QString clientScan = std::exchange(m_incomingPhoneClient, QString());
+    const bool deferred = std::exchange(m_incomingPhoneDeferred, false);
+    if (!isPhoneCameraRunning()) {
+        if (m_phoneCamera)
+            m_phoneCamera->finishPhoneClient(clientScan);
         return;
     }
 
-    const uint scanId = Scanner::core()->scanDetailed(image, nullptr, true);
+    if (deferred && m_view && m_view->isCockpitMode()) {
+        for (QWidget *widget : QApplication::allWidgets()) {
+            auto *cockpit = qobject_cast<CockpitInspectorWidget *>(widget);
+            if (cockpit && cockpit->currentTab() == CockpitInspectorWidget::TabScan
+                && cockpit->scanSource() == CockpitInspectorWidget::SourceMultiPart) {
+                m_phoneFullFrameWaits.insert(clientScan,
+                    PhoneFullFrameWait { image, View::ScanTarget(m_view), true });
+                m_phoneCamera->requestPhoneFullFrame(clientScan, true);
+                QTimer::singleShot(30000, this, [this, clientScan]() {
+                    if (m_phoneFullFrameWaits.contains(clientScan))
+                        handlePhoneFullFrame(clientScan, {});
+                });
+                return;
+            }
+        }
+    }
+
+    bool handled = false;
+    emit phonePhotoReceived(fullFrame.isNull() ? image : fullFrame, &handled);
+    if (handled) {
+        if (m_phoneCamera)
+            m_phoneCamera->finishPhoneClient(clientScan);
+        setPhoneStatus(tr("Photo received - scan it in the Photo tab"));
+        showScanMessage(tr("Photo received"));
+        return;
+    }
+
+    const uint scanId = Scanner::core()->scanDetailed(image, nullptr, true, QByteArray(), true);
     if (!scanId) {
+        if (m_phoneCamera)
+            m_phoneCamera->finishPhoneClient(clientScan);
         setPhoneStatus(tr("Scanning failed"), true);
         showScanMessage(tr("Scanning failed"), true);
         return;
     }
     m_phoneScanIds.insert(scanId);
+    if (!clientScan.isEmpty()) {
+        m_phoneScanClients.insert(scanId, clientScan);
+        if (deferred)
+            m_deferredPhoneScans.insert(scanId);
+    }
     m_phoneScanImages.insert(scanId, image);
     m_phoneScanTargets.insert(scanId, View::ScanTarget(m_view));
+    if (!fullFrame.isNull())
+        m_phoneScanFallbacks.insert(scanId, fullFrame);
     setPhoneStatus(tr("Identifying part..."));
-    showScanMessage(tr("Identifying part..."));
+    if (!m_compactCockpitMode)
+        showScanMessage(tr("Identifying part..."));
+}
+
+void QuickAddBar::handlePhoneClientImage(const QImage &image, const QImage &fullFrame,
+                                         const QString &clientScan, bool deferred)
+{
+    m_incomingPhoneClient = clientScan;
+    m_incomingPhoneDeferred = deferred;
+    scanPhoneImageWithFallback(image, fullFrame);
+}
+
+void QuickAddBar::handlePhoneFullFrame(const QString &clientScan, const QImage &image)
+{
+    if (!m_phoneCamera || !m_phoneFullFrameWaits.contains(clientScan))
+        return;
+    const PhoneFullFrameWait waiting = m_phoneFullFrameWaits.take(clientScan);
+    if (waiting.multipart && !image.isNull()) {
+        bool handled = false;
+        emit phonePhotoReceived(image, &handled);
+        if (handled) {
+            setPhoneStatus(tr("Photo received - scan it in the Photo tab"));
+            showScanMessage(tr("Photo received"));
+        } else if (waiting.target.matches(m_view)) {
+            // The desktop left multi-part mode while the full frame was being uploaded.
+            m_incomingPhoneClient = clientScan;
+            scanPhoneImageWithFallback(waiting.crop, image);
+            return;
+        }
+        m_phoneCamera->finishPhoneClient(clientScan);
+        return;
+    }
+    if (!waiting.multipart && !image.isNull()) {
+        const uint retryId = Scanner::core()->scanDetailed(image, nullptr, true, QByteArray(), true);
+        if (retryId) {
+            m_phoneScanIds.insert(retryId);
+            m_phoneScanImages.insert(retryId, image);
+            m_phoneScanTargets.insert(retryId, waiting.target);
+            m_phoneScanRetried.insert(retryId);
+            m_phoneScanClients.insert(retryId, clientScan);
+            return;
+        }
+    }
+    setPhoneStatus(tr("No matching item found - try again."), true);
+    showScanMessage(tr("No match — try again"), true);
+    pushPhoneFeedback({
+        { u"status"_qs, u"nomatch"_qs },
+        { u"cue"_qs, u"Not recognized"_qs },
+        { u"activeDrawer"_qs, m_view ? m_view->activeDrawer() : QString() },
+        { u"clientScan"_qs, clientScan },
+    });
 }
 
 void QuickAddBar::setPhoneStatus(const QString &text, bool error)
@@ -1871,6 +3096,12 @@ QString QuickAddBar::verifyDrawerCode(const QString &proposed, const QString &ti
     edit->setAccessibleName(tr("Drawer code"));
     edit->selectAll();
     lay->addWidget(edit);
+    if (m_view && m_view->isCockpitMode() && View::drawerScannerFactory()) {
+        View::drawerScannerFactory()(&dlg, lay, -1, [edit, &dlg](const QString &code) {
+            edit->setText(code);
+            dlg.accept();
+        });
+    }
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dlg);
     auto *okBtn = buttons->addButton(tr("Confirm"), QDialogButtonBox::AcceptRole);
     okBtn->setDefault(true);
@@ -1894,9 +3125,86 @@ void QuickAddBar::publishPhoneColorSync(bool ok, const QString &bannerText)
 
     QJsonArray tops;
     if (lot && lot->item()) {
-        const QImage photo = m_view ? m_view->photoPatchForLot(lot) : QImage();
-        const auto colors = View::photoMatchTopColors(lot->item(), photo, 4);
-        for (const auto *c : colors) {
+        // Same order as the desktop Colors list: recommended, pinned, then known colors by set count.
+        const BrickLink::Item *item = lot->item();
+        QVector<const BrickLink::Color *> known;
+        const auto appears = item->appearsIn();
+        for (auto it = appears.cbegin(); it != appears.cend(); ++it) {
+            if (it.key() && it.key()->id() != 0 && static_cast<int>(it.value().size()) > 0)
+                known.append(it.key());
+        }
+        if (View::itemUsesNotApplicableColor(item)) {
+            if (const auto *na = BrickLink::core()->color(0); na && !known.contains(na))
+                known.append(na);
+        }
+        for (const auto *obs : View::observedColorsForItem(item)) {
+            if (obs && !known.contains(obs))
+                known.append(obs);
+        }
+        const bool showAll = known.isEmpty()
+            || Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerShowAll"_qs, false).toBool();
+        QVector<const BrickLink::Color *> source = known;
+        if (showAll) {
+            source.clear();
+            for (const auto &c : BrickLink::core()->colors())
+                source.append(&c);
+        }
+        const auto *suggested = m_view ? m_view->suggestedColorForLot(lot) : nullptr;
+        QVector<const BrickLink::Color *> ordered;
+        if (suggested && (suggested->id() != 0 || known.contains(suggested)) && (showAll || known.contains(suggested)))
+            ordered.append(suggested);
+        const QSet<uint> pinned = Config::inst()->pinnedColorIds();
+        for (uint pid : pinned) {
+            if (const auto *c = BrickLink::core()->color(pid)) {
+                if ((showAll || known.contains(c)) && !ordered.contains(c))
+                    ordered.append(c);
+            }
+        }
+        QVector<const BrickLink::Color *> rest;
+        for (const auto *c : source) {
+            if (c && !ordered.contains(c))
+                rest.append(c);
+        }
+        QHash<const BrickLink::Color *, int> colorCounts;
+        for (auto it = appears.cbegin(); it != appears.cend(); ++it)
+            colorCounts.insert(it.key(), static_cast<int>(it.value().size()));
+        std::sort(rest.begin(), rest.end(), [&colorCounts](const BrickLink::Color *a, const BrickLink::Color *b) {
+            const int ca = colorCounts.value(a);
+            const int cb = colorCounts.value(b);
+            if (ca != cb)
+                return ca > cb;
+            return a->name() < b->name();
+        });
+        ordered.append(rest);
+        QJsonArray allCols;
+        for (const auto *c : std::as_const(ordered)) {
+            if (!c)
+                continue;
+            allCols.append(QJsonObject {
+                { u"id"_qs, int(c->id()) },
+                { u"name"_qs, c->name() },
+                { u"shortName"_qs, View::colorShortName(c) },
+                { u"hex"_qs, c->color().name() },
+                { u"sets"_qs, colorCounts.value(c) },
+            });
+        }
+        bool colorless = !item->itemType() || !item->itemType()->hasColors();
+        if (!colorless && View::itemUsesNotApplicableColor(item)
+            && (!lot->color() || lot->color()->id() == 0)) {
+            colorless = true;
+            for (const auto *c : known) {
+                if (c && c->id() != 0) { colorless = false; break; }
+            }
+        }
+        sync.insert(u"colorless"_qs, colorless);
+        if (colorless) {
+            ordered.clear();
+            allCols = QJsonArray();
+        }
+        sync.insert(u"allColors"_qs, allCols);
+        if (ordered.size() > 4)
+            ordered.resize(4);
+        for (const auto *c : ordered) {
             if (!c)
                 continue;
             tops.append(QJsonObject {
@@ -1925,6 +3233,7 @@ void QuickAddBar::publishPhoneColorSync(bool ok, const QString &bannerText)
     }
     if (!bannerText.isEmpty())
         sync.insert(u"bannerText"_qs, bannerText);
+    phoneDocCounts(m_view, sync);
     m_phoneCamera->setColorSync(sync);
 #else
     Q_UNUSED(ok)
@@ -1935,6 +3244,7 @@ void QuickAddBar::publishPhoneColorSync(bool ok, const QString &bannerText)
 
 void QuickAddBar::rememberQuickAddHistory(const BrickLink::Item *item, const BrickLink::Color *color)
 {
+    ADD_PERF("quickadd_history");
     if (!item)
         return;
     const QString entry = QString(QChar::fromLatin1(item->itemTypeId())) + u":"_qs

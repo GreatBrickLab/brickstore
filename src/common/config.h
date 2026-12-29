@@ -35,6 +35,9 @@ class Config : public QSettings
 
 private:
     Config();
+    enum class IsolatedSettings { Test };
+    Config(IsolatedSettings, const QString &file);
+    void initialize();
     static Config *s_inst;
 
 public:

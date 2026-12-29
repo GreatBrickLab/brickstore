@@ -56,6 +56,13 @@
 #include "desktop/mainwindow.h"
 #include "desktop/smartvalidator.h"
 
+#include <QCoro/QCoroTask>
+#include "bricklink/core.h"
+#include "bricklink/delegate.h"
+#include "bricklink/database.h"
+#include "ldraw/library.h"
+#include "ldraw/partimagerenderer.h"
+#include "ldraw/renderwidget.h"
 #include "desktopapplication.h"
 
 
@@ -167,6 +174,32 @@ void DesktopApplication::init()
         }
         return EventFilter::ContinueEventProcessing;
     });
+
+    if (BrickLink::core() && LDraw::canRenderPartImages) {
+        BrickLink::ToolTip::inst()->setRenderer(
+            [](const BrickLink::Item *item, const BrickLink::Color *color, const QColor &background,
+               BrickLink::ToolTip::RenderDone done) {
+                if (!item || !LDraw::library() || !LDraw::library()->isValid()
+                        || !LDraw::RenderWidget::isGPUSupported())
+                    return;
+                if (QGuiApplication::platformName() == u"offscreen"_qs
+                        || QGuiApplication::platformName() == u"minimal"_qs)
+                    return;
+
+                LDraw::PartImageOptions opts;
+                opts.size = QSize(320, 240);
+                opts.supersample = 2;
+                opts.margin = 5;
+                opts.background = background;
+                opts.renderLines = true;
+                const auto generation = BrickLink::Database::generation();
+                QCoro::connect(LDraw::renderPartImage(item, color, opts), BrickLink::ToolTip::inst(),
+                               [done, generation](const QImage &image) {
+                    if (generation == BrickLink::Database::generation())
+                        done(image);
+                });
+            });
+    }
 
     ScriptManager::create(m_engine);
 

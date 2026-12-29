@@ -1,3 +1,4 @@
+#include "desktop/shutterpanel.h"
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -394,7 +395,7 @@ CockpitHelpCard::CockpitHelpCard(QWidget *parent)
     // Search box ("Ask about this...")
     m_searchEdit = new QLineEdit(this);
     m_searchEdit->setObjectName(u"CockpitHelpSearch"_qs);
-    m_searchEdit->setPlaceholderText(tr("Ask about this… (e.g. part out, shutter, fig, rare, color)"));
+    m_searchEdit->setPlaceholderText((ShutterPanelEnabled ? tr("Ask about this… (e.g. part out, shutter, fig, rare, color)") : tr("Ask about this… (e.g. part out, scanner, fig, rare, color)")));
     m_searchEdit->setClearButtonEnabled(true);
     connect(m_searchEdit, &QLineEdit::textChanged, this, &CockpitHelpCard::searchQueryChanged);
     lay->addWidget(m_searchEdit);
@@ -820,7 +821,15 @@ void CockpitHelpController::populateEntries()
     auto add = [this](const QString &id, const QString &cat, const QString &title,
                       const QString &summary, const QStringList &steps, const QString &tip,
                       const QStringList &related, const QStringList &kw, const QStringList &objs) {
-        m_entries.append(CockpitHelpEntry{ id, cat, title, summary, steps, tip, related, kw, objs });
+        CockpitHelpEntry entry{ id, cat, title, summary, steps, tip, related, kw, objs };
+        if (!ShutterPanelEnabled) {
+            const QStringList removed { u"shutter"_qs, u"shutter_camera_switcher"_qs, u"shutter_hotkey"_qs };
+            if (removed.contains(id))
+                return;
+            for (const auto &removedId : removed)
+                entry.relatedIds.removeAll(removedId);
+        }
+        m_entries.append(entry);
     };
 
     // --- Scanning & Camera ---
@@ -835,15 +844,15 @@ void CockpitHelpController::populateEntries()
         { u"shutter"_qs, u"snap"_qs, u"camera"_qs, u"webcam"_qs, u"switch camera"_qs, u"f9"_qs, u"hotkey"_qs, u"preview"_qs },
         { u"CockpitShutterWidget"_qs, u"CockpitDockShutter"_qs, u"CockpitShutterHotkeyBtn"_qs });
 
-    add(u"scanner"_qs, catScan, tr("Scanner Panel (Cam · Phone · Multi · Photo)"),
-        tr("Identifies physical LEGO parts using your USB webcam, phone camera over Wi-Fi, multi-part mat scan, or an imported photo."),
-        { tr("Pick a source tab: Cam (USB webcam), Phone (Wi-Fi QR), Multi (tray/mat), or Photo (file)."),
-          tr("Click Start to open your webcam, then click Snap Part for one piece or Snap Mat for many pieces."),
-          tr("Review top Brickognize matches and click any alternate if the #1 guess isn't exact.") },
-        tr("Use the compact Shutter dock when you only want a live viewfinder + F9 snap without taking sidebar space."),
+    add(u"scanner"_qs, catScan, tr("Scanner Panel (Cam · Phone · Photo)"),
+        tr("Identifies physical parts using your USB webcam, phone camera over Wi-Fi, or a still photo."),
+        { tr("Pick a source tab: Cam (USB webcam), Phone (Wi-Fi QR), or Photo (a still picture)."),
+          tr("Click Start to open your webcam. Move the mouse over a part; the green box follows it. Click a part or paint over it and let go."),
+          tr("Resize the box with the mouse wheel. Right-click the picture to undo the last add.") },
+        tr("Click Help in the Scanner's top row for every scanner gesture."),
         { u"shutter"_qs, u"phone_qr"_qs, u"auto_add"_qs },
-        { u"scanner"_qs, u"webcam"_qs, u"camera"_qs, u"brickognize"_qs, u"snap"_qs, u"mat"_qs, u"multi"_qs, u"photo"_qs },
-        { u"CockpitDockScanner"_qs, u"CockpitDockWebcam"_qs, u"CockpitWebcamPanel"_qs, u"CockpitOpenWebcamBtn"_qs, u"CockpitScannerPanel"_qs, u"CockpitWebcamToggleBtn"_qs, u"CockpitWebcamSnapSingleBtn"_qs, u"CockpitWebcamSnapMatBtn"_qs });
+        { u"scanner"_qs, u"webcam"_qs, u"camera"_qs, u"brickognize"_qs, u"snap"_qs, u"box"_qs, u"point and click"_qs, u"paint"_qs, u"photo"_qs },
+        { u"CockpitDockScanner"_qs, u"CockpitDockWebcam"_qs, u"CockpitWebcamPanel"_qs, u"CockpitOpenWebcamBtn"_qs, u"CockpitScannerPanel"_qs, u"CockpitWebcamToggleBtn"_qs, u"CockpitWebcamPreview"_qs, u"CockpitWebcamMode"_qs, u"ScannerTopHelp"_qs, u"ScannerTopFitFill"_qs });
 
     add(u"phone_qr"_qs, catScan, tr("Phone Camera QR"),
         tr("Pairs your iPhone or Android phone over local Wi-Fi as a wireless handheld part scanner and drawer barcode reader."),
@@ -857,7 +866,7 @@ void CockpitHelpController::populateEntries()
 
     add(u"auto_add"_qs, catScan, tr("Auto-Add Scans"),
         tr("Controls whether each camera snap immediately adds the #1 Brickognize match to your list or waits for manual confirmation."),
-        { tr("Turn Auto-Add ON for high-speed sorting — every snap adds a row right away."),
+        { tr("Turn Auto-Add ON for high-speed sorting — matches of 90% or higher are added right away. Below 90%, choose the correct part."),
           tr("Turn Auto-Add OFF if you prefer to inspect matches before adding.") },
         tr("Even with Auto-Add ON, you can click the +N Variants badge or Bottom Shelf → Recent Scans to swap or undo in 1 click."),
         { u"shutter"_qs, u"variants_badge"_qs, u"bottom_shelf_recent_scans"_qs },
@@ -967,7 +976,7 @@ void CockpitHelpController::populateEntries()
 
     add(u"bottom_shelf_recent_scans"_qs, catShelf, tr("Bottom Shelf: Recent Scans Filmstrip"),
         tr("Horizontal filmstrip of your last 15 camera snaps showing match photos, part IDs, confidence %, and 1-click Row / Undo / Del buttons."),
-        { tr("Scan parts rapidly with Shutter or Phone Camera."),
+        { (ShutterPanelEnabled ? tr("Scan parts rapidly with Shutter or Phone Camera.") : tr("Scan parts rapidly with Scanner or Phone Camera.")),
           tr("Glance at the filmstrip to audit recent matches without pausing."),
           tr("Click Row to jump to that lot, Undo to revert, or Del to remove a mis-scan.") },
         tr("Pairs with Auto-Add ON so you can scan fast and catch any low-confidence match right away."),
@@ -988,14 +997,14 @@ void CockpitHelpController::populateEntries()
         tr("Compact horizontal strip of known colors for the selected part — click any chip to apply that color immediately."),
         { tr("Select any row in your parts list."),
           tr("Click a color chip to recolor the selected lot in 1 click.") },
-        tr("For Era Compare (old vs bluish gray) or the Color Wheel, open the full Smart Colors dock."),
+        tr("For Era Compare (old vs bluish gray) or the full color list, open the full Smart Colors dock."),
         { u"smart_colors"_qs, u"catalog_color_sync"_qs },
         { u"colors strip"_qs, u"swatch"_qs, u"recolor"_qs },
         { u"BottomShelfTab_Colors"_qs, u"BottomShelfColorsStrip"_qs });
 
     // --- Colors & Variants ---
     add(u"smart_colors"_qs, catColor, tr("Smart Colors Panel"),
-        tr("Full color picker with Known vs All filter, Wheel / Groups / List views, shorthand search (lbg, dbg, rbrn), Look-Alike Era Compare, and Batch Color Lock."),
+        tr("Full color picker with Known vs All filter, a per-part color list, shorthand search (lbg, dbg, rbrn), Look-Alike Era Compare, and Batch Color Lock."),
         { tr("Use Known mode to see only colors this part actually exists in, or toggle All for every BrickLink color."),
           tr("Type shorthand like 'lbg', 'dbg', 'rb', or 'trans-blue' in the color search box and press Enter."),
           tr("When a gray/brown/blue/red part is selected, Look-Alike Era Compare shows old vs new shades side-by-side.") },
@@ -1118,16 +1127,16 @@ void CockpitHelpController::populateEntries()
     // --- Layouts & Sounds ---
     add(u"layouts"_qs, catLayout, tr("1-Click Layouts ▾ & Custom Saved Layouts"),
         tr("Instantly arranges all Cockpit docks for your exact workflow, and lets you save and restore your own named layouts."),
-        { tr("Click Layouts ▾ in the top bar and pick a built-in plan: Eyes-Off Phone, Desk Webcam & Catalog, Part-Out & Color Cleanup, Flat Catalog, Wide Visual Catalog, or Bottom Shelf Studio."),
-          tr("Arrange docks however you like, then click Save Current Layout… to store it by name."),
-          tr("Remove old custom layouts anytime from the Delete Saved Layout submenu.") },
+        { tr("Click Layouts ▾ in the top bar and pick a built-in plan: Eyes-Off Phone, PC Cam & Catalog, Part-Out & Color Cleanup, Flat Catalog, Wide Visual Catalog, or Bottom Shelf Studio."),
+          tr("Arrange docks however you like, then click Save Layout As… to add a numbered layout, or Save Current Layout Over ▸ to replace an existing one."),
+          tr("Rename or delete your own layouts from the Layouts menu. Use Reset to Default to bring back the original built-in layouts.") },
         tr("Docks automatically switch between vertical sidebars and horizontal bottom strips when you drag them to Top/Bottom!"),
         { u"panels"_qs, u"bottom_shelf"_qs, u"classic_mode"_qs },
         { u"layouts"_qs, u"presets"_qs, u"save layout"_qs, u"arrange"_qs, u"workspace"_qs, u"bottom shelf studio"_qs },
         { u"CockpitLayoutsBtn"_qs });
 
     add(u"panels"_qs, catLayout, tr("Panels ▾ Menu"),
-        tr("Shows or hides any individual Sorting Cockpit dock (Drawers, Scanner, Shutter, 3D Viewer, Variants, Analytics, Catalog, Comes In, Colors, Bottom Shelf)."),
+        (ShutterPanelEnabled ? tr("Shows or hides any individual Sorting Cockpit dock (Drawers, Scanner, Shutter, 3D Viewer, Variants, Analytics, Catalog, Comes In, Colors, Bottom Shelf).") : tr("Shows or hides any individual Sorting Cockpit dock (Drawers, Scanner, 3D Viewer, Variants, Analytics, Catalog, Comes In, Colors, Bottom Shelf).")),
         { tr("Click Panels ▾ in the top bar and check or uncheck any dock."),
           tr("Drag any dock's title bar to dock Left, Right, Top, Bottom, tab-stack, or float it on a second monitor.") },
         tr("Every dock position and open/closed state is saved automatically when you exit."),
@@ -1220,18 +1229,18 @@ void CockpitHelpController::populateEntries()
         { u"hotkey"_qs, u"f9"_qs, u"shortcut"_qs, u"foot pedal"_qs, u"status"_qs },
         { u"CockpitShutterHotkeyBtn"_qs, u"CockpitShutterStatusLabel"_qs });
 
-    add(u"scanner_tabs"_qs, catScan, tr("Scanner Controls (Cam · Phone · Multi · Photo)"),
-        tr("Choose your camera source, start/stop live preview, or snap single parts, a full sorting mat, or an existing photo."),
+    add(u"scanner_tabs"_qs, catScan, tr("Scanner Controls (Cam · Phone · Photo)"),
+        tr("Choose your source, start/stop the webcam, or open a still photo."),
         {
-            tr("Pick Cam for USB/built-in webcams, Phone for your iPhone/Android over Wi-Fi, Multi for multi-part mats, or Photo for image files."),
+            tr("Pick Cam for USB/built-in webcams, Phone for your iPhone/Android over Wi-Fi, or Photo for a still picture."),
             tr("Use the camera dropdown + Start/Stop to select and toggle your webcam."),
-            tr("Click Snap Part for one part, or Snap Mat to detect multiple parts in a single photo.")
-        },
-        tr("Pro Tip: Once your camera is lined up, close Scanner and keep the tiny resizable Shutter dock open instead."),
+            tr("The green box follows your mouse. Click a part or paint over it to scan. Resize the box with the mouse wheel.")
+    },
+        tr("Use the Scanner's Cam, Phone, and Photo tabs to switch between scanning sources."),
         { u"scanner"_qs, u"shutter"_qs, u"phone_qr"_qs },
-        { u"cam"_qs, u"phone"_qs, u"multi"_qs, u"photo"_qs, u"snap"_qs, u"mat"_qs, u"webcam"_qs },
-        { u"CockpitWebcamCombo"_qs, u"CockpitWebcamStartBtn"_qs, u"CockpitWebcamSnapBtn"_qs, u"CockpitSnapMatBtn"_qs,
-          u"CockpitMultiPartBtn"_qs, u"CockpitPhotoUploadBtn"_qs, u"CockpitScannerSourceBar"_qs });
+        { u"cam"_qs, u"phone"_qs, u"photo"_qs, u"snap"_qs, u"box"_qs, u"point and click"_qs, u"webcam"_qs },
+        { u"CockpitWebcamCombo"_qs, u"CockpitWebcamStartBtn"_qs, u"CockpitWebcamCenter"_qs, u"CockpitWebcamPoint"_qs,
+          u"CockpitPhotoUploadBtn"_qs, u"CockpitScannerSourceBar"_qs });
 
     add(u"phone_qr_firewall"_qs, catScan, tr("Phone QR Popover & Wi-Fi Firewall Helper"),
         tr("Connect your phone camera over local Wi-Fi in seconds — includes first-time HTTPS and Windows Firewall helpers."),
@@ -1311,16 +1320,16 @@ void CockpitHelpController::populateEntries()
         { u"part out"_qs, u"partout"_qs, u"extras"_qs, u"replace"_qs, u"figs"_qs },
         { u"CatalogSetPartOutBtn"_qs, u"CatalogPartOutExtrasChk"_qs, u"CatalogPartOutFigsChk"_qs, u"CatalogPartOutReplaceChk"_qs });
 
-    add(u"smart_colors_modes"_qs, catColor, tr("Smart Colors Modes, Known vs All & Era Compare"),
-        tr("Switch between Color Wheel, Groups, and List views, filter to Known (>0 sets) colors, and compare look-alikes."),
+    add(u"smart_colors_modes"_qs, catColor, tr("Smart Colors List, Known vs All & Era Compare"),
+        tr("Pick from the part's color list, filter to Known (>0 sets) colors, and compare look-alikes."),
         {
-            tr("Use Wheel, Groups, or List tabs to pick the color layout you recognize fastest."),
+            tr("Click a color in the list, or scroll the mouse wheel over a row's Color cell to step through colors."),
             tr("Keep Known (>0 sets) ON so BrickStore hides impossible colors for the selected part."),
             tr("Use Era Compare cards (e.g. Old vs New Gray, Dark Bluish Gray vs Black) and Custom Look-Alike Sets to nail tricky shades.")
         },
         tr("Pro Tip: Turn on ⇄ Sync in the Catalog sidebar so picking a color here updates Catalog photos too."),
         { u"smart_colors"_qs, u"catalog_color_sync"_qs, u"auto_color"_qs },
-        { u"wheel"_qs, u"groups"_qs, u"list"_qs, u"known"_qs, u"era"_qs, u"look-alike"_qs, u"gray"_qs },
+        { u"wheel"_qs, u"scroll"_qs, u"list"_qs, u"known"_qs, u"era"_qs, u"look-alike"_qs, u"gray"_qs },
         { u"CockpitColorMode"_qs, u"CockpitColorKnownToggle"_qs, u"CockpitColorEraCompare"_qs,
           u"CockpitColorCustomSets"_qs, u"CockpitColorCameraMatch"_qs, u"CockpitColorPicker"_qs });
 
@@ -1363,7 +1372,7 @@ void CockpitHelpController::populateEntries()
     add(u"col_picture"_qs, catTable, tr("Image Column (+N Variant Popout & Wheel Step)"),
         tr("Displays each lot's photo in its exact BrickLink color — plus a clickable +N badge when mold or print variants exist."),
         {
-            tr("Click an image cell with a +N badge to open the picture-only Variant Popout."),
+            tr("Click a picture to select its row. If the part has a 3D model, click the 3D button in the upper-left corner of its picture to rotate and zoom it. Double-click a picture to change the part. Click its +N badge to open the picture-only Variant Popout."),
             tr("Scroll your mouse wheel over the popout to step through alternate molds/prints and click to swap in place."),
             tr("Use the Zoom slider in the sub-bar to scale row photos from compact to extra-large.")
         },
@@ -1560,7 +1569,7 @@ QString CockpitHelpController::resolveHelpId(QWidget *widget, const QPoint &loca
         const QString txt = (idx >= 0 ? tb->tabText(idx) : QString()).toLower();
         if (txt.contains(u"catalog"_qs))      return u"catalog"_qs;
         if (txt.contains(u"bottom shelf"_qs)) return u"bottom_shelf"_qs;
-        if (txt.contains(u"shutter"_qs))      return u"shutter"_qs;
+        if (ShutterPanelEnabled && txt.contains(u"shutter"_qs)) return u"shutter"_qs;
         if (txt.contains(u"scanner"_qs))      return u"scanner"_qs;
         if (txt.contains(u"color"_qs))        return u"smart_colors"_qs;
         if (txt.contains(u"drawer"_qs))       return u"drawers"_qs;
@@ -1682,6 +1691,42 @@ bool CockpitHelpController::isInsideMainWindow(QWidget *w) const
     if (!w || !m_mainWindow)
         return false;
     return (w == m_mainWindow) || m_mainWindow->isAncestorOf(w);
+}
+
+QString CockpitHelpController::scannerInstructionsHtml()
+{
+    struct Group { QString title; QStringList lines; };
+    const QString pasteKey = QKeySequence(QKeySequence::Paste).toString(QKeySequence::NativeText);
+    QString modKey = QKeySequence(Qt::CTRL | Qt::Key_A).toString(QKeySequence::NativeText).chopped(1);
+    if (modKey.endsWith(u'+'))
+        modKey.chop(1);
+    const QVector<Group> groups {
+        { QString(), {
+            tr("Scroll to size the box; it's also your paintbrush."),
+            tr("Shift + scroll to zoom; double-click to reset."),
+            tr("Fit shows the whole picture; Fill fills the panel."),
+            tr("Right-click to undo."),
+            tr("Choose a numbered result by clicking it or pressing 1–N."),
+            tr("Scroll over the result popup to change color."),
+            tr("Drag a popup's corner, or %1 + scroll, to resize its pictures; T hides or shows text.").arg(modKey),
+            tr("Drag a popup by its dotted grip or background to move it; double-click that grip or click Auto to restore automatic placement."),
+            tr("Photo tab: Send Photo from the phone, open an image, or paste with %1.").arg(pasteKey),
+            tr("Use Scan a Drawer to read a label, or click the drawer chip to set a drawer."),
+        } },
+    };
+    QString html;
+    for (const auto &g : groups) {
+        html += u"<p style='margin:4px 0 0 0'>"_qs;
+        if (!g.title.isEmpty())
+            html += u"<b>"_qs + g.title.toHtmlEscaped() + u"</b>"_qs;
+        for (int i = 0; i < g.lines.size(); ++i) {
+            if (i > 0 || !g.title.isEmpty())
+                html += u"<br>"_qs;
+            html += u"&bull; "_qs + g.lines.at(i).toHtmlEscaped();
+        }
+        html += u"</p>"_qs;
+    }
+    return html;
 }
 
 void CockpitHelpController::setActive(bool active)

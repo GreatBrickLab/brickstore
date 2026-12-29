@@ -68,6 +68,7 @@ public:
 
     struct DetailedScanResult {
         QVector<DetailedItemMatch> items;
+        QVector<DetailedItemMatch> extraAlternates;
         QVector<DetailedColorMatch> colors;
         BoundingBox boundingBox;
     };
@@ -91,7 +92,8 @@ public:
     // Supports multiple concurrent in-flight requests and optionally requests Brickognize color
     // prediction (predict_color=true) plus bounding box metadata.
     uint scanDetailed(const QImage &image, const BrickLink::ItemType *filter = nullptr,
-                      bool predictColor = true, const QByteArray &backendId = { });
+                      bool predictColor = true, const QByteArray &backendId = { },
+                      bool includeExtraAlternates = false);
 
 signals:
     void scanFinished(uint id, const QVector<Scanner::Core::Result> &itemsAndScores);

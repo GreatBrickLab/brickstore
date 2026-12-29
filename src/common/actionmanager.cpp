@@ -1,3 +1,4 @@
+#include "common/multipartscanfeature.h"
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -257,6 +258,8 @@ void ActionManager::updateActions(int updateReason)
                     break;
             }
         }
+        if (!MultiPartScanEnabled && qstrcmp(a.name(), "edit_multipart_scan") == 0)
+            b = false;
         if (a.m_qaction) {
             a.m_qaction->setEnabled(b);
         }
@@ -294,6 +297,11 @@ void ActionManager::setChecked(const char *name, bool b)
 void ActionManager::updateShortcuts(Action *aa)
 {
 #if defined(BS_DESKTOP)
+    if (!MultiPartScanEnabled && qstrcmp(aa->name(), "edit_multipart_scan") == 0) {
+        if (aa->m_qaction)
+            aa->m_qaction->setShortcuts({ });
+        return;
+    }
     if (aa->m_qaction) {
         aa->m_qaction->setShortcuts(aa->m_shortcuts);
         if (!aa->m_shortcuts.isEmpty())
@@ -611,6 +619,11 @@ void ActionManager::setupQAction(Action &aa)
         a->setProperty("bsFlags", int(aa.needs()));
     const auto text = aa.text();
     auto shortcuts = aa.shortcuts();
+    if (!MultiPartScanEnabled && qstrcmp(aa.name(), "edit_multipart_scan") == 0) {
+        shortcuts.clear();
+        a->setVisible(false);
+        a->setEnabled(false);
+    }
     if (aa.hasText())
         a->setText(text);
 

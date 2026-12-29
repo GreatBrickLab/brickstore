@@ -1111,6 +1111,16 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     m_optionsBtn = new QToolButton(m_controlsPanel);
     m_optionsBtn->setObjectName(u"CatalogOptionsBtn"_qs);
     m_optionsBtn->setText(u"⚙"_qs);
+    {
+        const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+        const QString bg = dark ? u"#1c2128"_qs : u"#ffffff"_qs;
+        const QString fg = dark ? u"#e6edf3"_qs : u"#0f172a"_qs;
+        const QString border = dark ? u"#30363d"_qs : u"#cbd5e1"_qs;
+        m_optionsBtn->setStyleSheet(QStringLiteral(
+            "QToolButton#CatalogOptionsBtn { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; "
+            "font-size: 18px; min-width: 28px; min-height: 26px; padding: 2px 6px; }")
+            .arg(bg, fg, border));
+    }
     m_optionsBtn->setToolTip(tr("Catalog view, sort, photo size & scan options"));
     m_optionsBtn->setCursor(Qt::PointingHandCursor);
     m_optionsBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -1486,7 +1496,7 @@ CatalogSidebarWidget::CatalogSidebarWidget(QWidget *parent)
     m_setPartOutBtn->setCursor(Qt::PointingHandCursor);
     m_setPartOutBtn->setStyleSheet(
         u"QToolButton { background: #EEAC28; color: #111827; border: 1px solid #d97706; border-radius: 6px; padding: 3px 8px; font-weight: 700; font-size: 11px; }"
-        "QToolButton:hover { background: #f5bf49; }"_qs);
+        u"QToolButton:hover { background: #f5bf49; }"_qs);
     connect(m_setPartOutBtn, &QToolButton::clicked, this, &CatalogSidebarWidget::triggerPartOutSet);
     seRow1->addWidget(m_setPartOutBtn, 0);
 

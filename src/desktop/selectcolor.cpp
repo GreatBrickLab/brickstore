@@ -64,6 +64,7 @@ SelectColor::SelectColor(const QVector<Feature> &features, QWidget *parent)
     w_filter->setMaxVisibleItems(w_filter->count());
 
     w_lock = new QToolButton(this);
+    w_lock->setObjectName(u"SelectColorLock"_qs);
     w_lock->setProperty("iconScaling", true);
     w_lock->setCheckable(true);
     w_lock->setChecked(false);

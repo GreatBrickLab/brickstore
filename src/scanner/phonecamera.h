@@ -3,11 +3,14 @@
 
 #pragma once
 
+#include <QByteArray>
 #include <QImage>
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
+#include <QVector>
 #include <QUrl>
+#include <functional>
 
 #include <memory>
 
@@ -44,6 +47,12 @@ public:
     QImage qrImage(int size) const;
     QString lastError() const;
 
+    // Desktop-side session memory. Operations are "connect", "get", "set" and "save".
+    // The phone key is a hash; pairing tokens are never stored.
+    using SessionHandler = std::function<QJsonObject(const QString &operation, const QString &phoneKey,
+                                                     const QJsonObject &patch)>;
+    void setSessionHandler(SessionHandler handler);
+
     // Active drawer (Remarks) shown on the phone page and set by drawer barcode scans.
     QString activeDrawer() const;
     void setActiveDrawer(const QString &drawer);
@@ -51,6 +60,20 @@ public:
     // Push latest desktop recognition result back to the phone viewfinder (/api/last-scan).
     void setLastScanFeedback(const QJsonObject &feedback);
     QJsonObject lastScanFeedback() const;
+    void setLastScanImage(const QByteArray &jpeg, bool catalog = false);
+    bool lastScanImageIsCatalog() const;
+    void setDocumentCounts(int lots, int pieces);
+    void setPhoneLotPrice(double price, const QString &currency);
+    // Small catalog pictures for the phone "other matches" chips, indexed like the candidates list.
+    void setCandidateImages(const QVector<QByteArray> &jpegs);
+    // Read-only catalog inventory (part-out list) of the last scanned item, for the phone Parts sheet.
+    void setPhoneInventory(const QJsonObject &inventory, const QVector<QByteArray> &jpegs);
+
+    // Opt-in fast path for the single-part desktop scanner. Other phone servers keep
+    // the original upload protocol.
+    void enableFastPhoneScans(std::function<void()> inventoryLoader);
+    void requestPhoneFullFrame(const QString &clientScan, bool multipart);
+    void finishPhoneClient(const QString &clientScan);
 
     // v2.5 color sync shared by /upload, /status, /api/last-scan and set_color.
     void setColorSync(const QJsonObject &sync);
@@ -71,7 +94,16 @@ public:
 
 signals:
     void imageReceived(const QImage &image);
+    void imageWithFallbackReceived(const QImage &image, const QImage &fullFrame);
+    void clientImageReceived(const QImage &image, const QImage &fullFrame,
+                             const QString &clientScan, bool deferred);
+    void fullFrameReceived(const QString &clientScan, const QImage &image);
+    // A full-size still sent by the phone's Send Photo button.
+    void stillPhotoReceived(const QImage &image);
+    // Live preview frame; never triggers recognition by itself.
+    void liveFrameReceived(const QImage &image);
     void clientConnected();
+    void documentCountsRequested();
     // A drawer code arrived from the phone (barcode scan or manual entry). The desktop
     // decides whether to accept it (after the verify prompt) and calls setActiveDrawer().
     void drawerCodeReceived(const QString &code);

@@ -167,6 +167,7 @@ if (MACOS)
     )
     target_link_libraries(desktop_module PRIVATE
         "-framework AppKit"
+        "-framework CoreImage"
     )
 endif()
 

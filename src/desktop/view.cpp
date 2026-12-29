@@ -1,7 +1,16 @@
-#include <QPainterPath>
+#include "utility/addperf.h"
+#include "desktop/databaseresetguard.h"
+#include "common/eventfilter.h"
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
+#include <QPainterPath>
+#include "phoneaddfeedback.h"
+#include "picturewidget.h"
+#include "minifigbreakdownlayout.h"
+#include "ldraw/partimagerenderer.h"
+#include "ldraw/library.h"
+#include <memory>
 #include <cmath>
 #include <algorithm>
 #include <QJsonDocument>
@@ -95,6 +104,10 @@
 #include <QToolButton>
 #include <QCheckBox>
 #include "view.h"
+#include "desktop/wheelguard.h"
+#include "desktop/scanflyup.h"
+#include <QStatusBar>
+#include <QStyledItemDelegate>
 #include "cockpitsounds.h"
 #include "view_p.h"
 
@@ -681,13 +694,37 @@ View::View(Document *document, QWidget *parent)
     m_remarkLockEnabled = Config::inst()->value(u"MainWindow/SortingCockpit/RemarkLock"_qs, false).toBool();
     m_autoApplyColorEnabled = Config::inst()->value(u"MainWindow/SortingCockpit/AutoApplyBrickognizeColor"_qs, false).toBool();
 
+    m_table->setProperty("BrickStoreDocumentTable", true);
+    ScrollOnlyWheelGuard::install();
+    PictureWidget::attach3DTable(m_table,
+        [this](const QModelIndex &idx) -> QRect {
+            if (!m_cockpitMode || !m_model)
+                return { };
+            const auto *lot = m_model->lot(idx);
+            if (!lot || lot->status() == BrickLink::Status::Exclude)
+                return { };
+            const int count = variantCountForLot(lot);
+            if (count <= 0)
+                return { };
+            QFont f = m_table->font();
+            f.setBold(true);
+            f.setPointSizeF(std::max(6.5, std::min(8.0, f.pointSizeF() - 1.5)));
+            const QFontMetrics fm(f);
+            const int bw = std::max(18, fm.horizontalAdvance(u"+%1"_qs.arg(count)) + 8);
+            const int bh = fm.height() + 2;
+            const QRect cell = m_table->visualRect(idx);
+            return QRect(cell.right() - bw - 2, cell.bottom() - bh - 1, bw, bh);
+        },
+        [this](const QModelIndex &idx) { showAlternatePartPopup(idx, QApplication::doubleClickInterval()); },
+        [this](const QModelIndex &idx) -> int {
+            const auto *lot = m_model ? m_model->lot(idx) : nullptr;
+            return lot ? variantCountForLot(lot) : 0;
+        });
     connect(m_table, &QTableView::clicked, this, [this](const QModelIndex &idx) {
         if (!m_cockpitMode || !idx.isValid())
             return;
         if (idx.column() == DocumentModel::Color) {
             showQuickColorPopup(idx);
-        } else if (idx.column() == DocumentModel::Picture) {
-            showAlternatePartPopup(idx);
         } else if (idx.column() == DocumentModel::Status) {
             if (auto *lot = m_model->lot(idx))
                 toggleSoftDeleteLot(lot);
@@ -825,6 +862,7 @@ void View::languageChange()
 
 void View::updateCaption()
 {
+    ADD_PERF("view_refresh");
     QString cap = m_document->filePathOrTitle();
     if (cap.isEmpty())
         cap = tr("Untitled");
@@ -837,6 +875,26 @@ void View::updateCaption()
 
 void View::ensureLatestVisible()
 {
+    setProperty("JumpToDrawerActive", m_cockpitMode && m_drawerModeEnabled);
+    if (m_latest_row >= 0 && preserveViewWhileEditing()) {
+        m_latest_row = -1;
+        return;
+    }
+    if (m_latest_row >= 0 && ScanFlyUp::holdScroll(this)) {
+        const QModelIndex idx = m_model->index(m_latest_row, 0);
+        BrickLink::Lot *lot = idx.isValid() ? m_model->lot(idx) : nullptr;
+        if (lot && !ScanFlyUp::rowVisible(m_table, m_model, lot)) {
+            // The fly-up animation scrolls to the row when it lands.
+            if (property("FlyUpActive").toInt() == 0) {
+                // No animation started yet; retry briefly in case the add is still pending.
+                m_latest_timer->start();
+                setProperty("FlyUpDeferredScroll", true);
+            } else {
+                m_latest_row = -1;
+            }
+            return;
+        }
+    }
     if (m_latest_row >= 0) {
         int xOffset = m_table->horizontalScrollBar()->value();
         m_table->scrollTo(m_model->index(m_latest_row, m_header->logicalIndexAt(-xOffset)));
@@ -1023,8 +1081,20 @@ void View::contextMenu(const QPoint &pos)
         }
     }
 
+    if (idx.isValid() && m_model && m_cockpitMode && idx.column() == DocumentModel::Picture) {
+        const auto *lot = m_model->lot(idx);
+        if (lot && lot->item() && variantCountForLot(lot) > 0) {
+            auto *variants = m_contextMenu->addAction(tr("Show Alternate Parts"));
+            const QPersistentModelIndex persistent(idx);
+            connect(variants, &QAction::triggered, this, [this, persistent]() {
+                if (persistent.isValid())
+                    showAlternatePartPopup(persistent);
+            });
+        }
+    }
+
     if (idx.isValid()) {
-        if (const auto *lot = m_model ? m_model->lot(idx) : nullptr; lot && lot->item()) {
+        if (const auto *lot = m_model && m_cockpitMode ? m_model->lot(idx) : nullptr; lot && lot->item()) {
             if (!m_contextMenu->isEmpty())
                 m_contextMenu->addSeparator();
             auto *catAct = m_contextMenu->addAction(tr("Show in Catalog (Category & Nearby)"));
@@ -1200,11 +1270,35 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
         return false;
 
     m_lastAddMergedQuantity = 0;
+    const bool phoneAdd = PhoneAddFeedback::active;
+    const auto phoneSound = phoneAdd ? PhoneAddFeedback::sound : nullptr;
+    auto playAddTone = [phoneSound](FeedbackTone tone) {
+        PhoneAddFeedback::Scope normal(false);
+        if (phoneSound) {
+            if (!phoneSound->emitTone)
+                phoneSound->emitTone = [](int value) {
+                    PhoneAddFeedback::Scope direct(false);
+                    View::playFeedbackTone(static_cast<FeedbackTone>(value));
+                };
+            phoneSound->normal = static_cast<int>(tone);
+            phoneSound->flush();
+        } else {
+            playFeedbackTone(tone);
+        }
+    };
 
-    if (m_cockpitMode && m_drawerModeEnabled && m_activeDrawer.isEmpty() && lot->remarks().isEmpty()
-        && !confirmDrawerBeforeAdd()) {
-        delete lot;
-        return false;
+    if (m_cockpitMode && m_drawerModeEnabled && m_activeDrawer.isEmpty() && lot->remarks().isEmpty()) {
+        bool confirmed = false;
+        {
+            // The modal prompt can run nested events; let unrelated actions keep their sounds.
+            PhoneAddFeedback::Scope prompt(false);
+            prompt.setKeepFocus(PhoneAddFeedback::keepFocus);
+            confirmed = confirmDrawerBeforeAdd();
+        }
+        if (!confirmed) {
+            delete lot;
+            return false;
+        }
     }
 
     if ((!m_cockpitMode || m_drawerModeEnabled) && lot->remarks().isEmpty() && !m_activeDrawer.isEmpty())
@@ -1235,6 +1329,7 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
                 delete lot;
                 m_lastAddedLot = existing;
                 m_lastAddMergedQuantity = addedQty;
+                revealAddedLot(existing);
                 emit lotAdded(existing);
                 const QModelIndex idx = m_model->index(existing);
                 if (idx.isValid())
@@ -1245,7 +1340,11 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
                     applyGroupRowVisibility();
                 if (m_cockpitMode) {
                     flashLotRow(existing, tr("+%1 (now %2)").arg(addedQty).arg(existing->quantity()));
-                    playFeedbackTone(FeedbackTone::MergedPart);
+                    if (phoneAdd) {
+                        playAddTone(FeedbackTone::MergedPart);
+                    } else {
+                        playFeedbackTone(FeedbackTone::MergedPart);
+                    }
                 }
                 return true;
             }
@@ -1253,16 +1352,35 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
         // No matching lot in the same drawer: add as a new row rather than merging into another drawer
         m_lastAddedLot = lot;
         m_model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew)
-            .then([view = QPointer<View>(this)](int lastAddedRow) {
+            .then([view = QPointer<View>(this), lot, phoneAdd, playAddTone](int lastAddedRow) {
+                if (view && lastAddedRow < 0 && view->m_model->lots().contains(lot)
+                        && view->m_cockpitMode && view->m_drawerModeEnabled
+                        && ScanFlyUp::jumpEnabled() && !view->m_model->filter().isEmpty()) {
+                    view->m_lastAddedLot = lot;
+                    view->revealAddedLot(lot);
+                    emit view->lotAdded(lot);
+                    if (view->preserveViewWhileEditing()) {
+                        view->m_latest_row = -1;
+                    } else if (const QModelIndex idx = view->m_model->index(lot); idx.isValid()) {
+                        view->setLatestRow(idx.row());
+                    }
+                    playAddTone(FeedbackTone::NewPart);
+                }
                 if (view && lastAddedRow >= 0) {
                     view->setLatestRow(lastAddedRow);
                     if (auto *added = view->model()->lot(view->model()->index(lastAddedRow, 0))) {
                         view->m_lastAddedLot = added;
+                        view->revealAddedLot(added);
                         emit view->lotAdded(added);
                         if (view->m_cockpitMode) {
                             view->flashLotRow(added, tr("Added %1× %2").arg(added->quantity())
                                 .arg(added->item() ? QString::fromLatin1(added->item()->id()) : QString()));
-                            playFeedbackTone(FeedbackTone::NewPart);
+                            if (phoneAdd)
+                                playAddTone(FeedbackTone::NewPart);
+                            else {
+                                PhoneAddFeedback::Scope normal(false);
+                                playFeedbackTone(FeedbackTone::NewPart);
+                            }
                         }
                     }
                     if (view->m_drawerFilter.has_value())
@@ -1286,19 +1404,178 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
             m_lastAddMergedQuantity = lot->quantity();
         }
     }
+    const bool phoneMerged = phoneAdd && m_lastAddMergedQuantity > 0;
+    BrickLink::Lot *expectedLot = m_lastAddedLot;
     m_model->addLots({ lot }, mode)
-        .then([view = QPointer<View>(this)](int lastAddedRow) {
+        .then([view = QPointer<View>(this), expectedLot, phoneAdd, phoneMerged, playAddTone](int lastAddedRow) {
+            if (view && lastAddedRow < 0 && view->m_cockpitMode && view->m_drawerModeEnabled
+                    && ScanFlyUp::jumpEnabled() && !view->m_model->filter().isEmpty()
+                    && expectedLot && view->m_model->lots().contains(expectedLot))
+                view->revealAddedLot(expectedLot);
             if (view && lastAddedRow >= 0) {
-                view->setLatestRow(lastAddedRow);
-                if (auto *added = view->model()->lot(view->model()->index(lastAddedRow, 0))) {
+                auto *initialLot = view->model()->lot(view->model()->index(lastAddedRow, 0));
+                if (initialLot) {
+                    view->revealAddedLot(initialLot);
+                    const QModelIndex current = view->model()->index(initialLot);
+                    if (current.isValid())
+                        lastAddedRow = current.row();
+                }
+                if (!view->preserveViewWhileEditing())
+                    view->setLatestRow(lastAddedRow);
+                if (auto *added = initialLot) {
                     view->m_lastAddedLot = added;
                     emit view->lotAdded(added);
+                    if (phoneAdd && view->m_cockpitMode) {
+                        playAddTone(phoneMerged ? FeedbackTone::MergedPart : FeedbackTone::NewPart);
+                    }
                 }
                 if (view->m_drawerFilter.has_value())
                     view->applyGroupRowVisibility();
             }
         });
     return true;
+}
+
+bool View::preserveViewWhileEditing() const
+{
+    if (!m_cockpitMode || !m_drawerModeEnabled || !m_table || !ScanFlyUp::jumpEnabled())
+        return false;
+    return ScanFlyUp::editingTable(m_table);
+}
+
+void View::revealAddedLot(BrickLink::Lot *lot)
+{
+    ADD_PERF("jump_to_drawer");
+    if (!m_cockpitMode || !m_drawerModeEnabled || !lot || !m_model || !m_table
+            || !m_model->lots().contains(lot))
+        return;
+
+    setProperty("JumpToDrawerActive", true);
+    const QString drawer = lot->remarks().trimmed();
+    QString note = drawer.isEmpty() ? tr("Added to No drawer")
+                                    : tr("Added to drawer %1").arg(drawer);
+    const int boxCount = property("PendingBoxScanCount").toInt();
+    const QString boxNote = property("PendingBoxScanNote").toString();
+    setProperty("PendingBoxScanCount", QVariant());
+    setProperty("PendingBoxScanNote", QVariant());
+    if (boxCount > 1)
+        note = tr("Added %1 ×%2").arg(QString::fromLatin1(lot->item() ? lot->item()->id() : QByteArray())).arg(boxCount)
+               + u" — "_qs + (drawer.isEmpty() ? tr("No drawer") : tr("drawer %1").arg(drawer));
+    if (!boxNote.isEmpty())
+        note += u" — "_qs + boxNote;
+    const bool jump = ScanFlyUp::jumpEnabled();
+    const bool editing = jump && ScanFlyUp::editingTable(m_table);
+    const quint64 sequence = ++m_addedDrawerSequence;
+
+    auto scrollToAdded = [this, lot]() {
+        const QModelIndex idx = ScanFlyUp::rowIndex(m_table, m_model, lot);
+        if (!idx.isValid())
+            return;
+        const int x = m_table->horizontalScrollBar()->value();
+        const QRect r = ScanFlyUp::rowRect(m_table, m_model, lot);
+        if (r.isEmpty() || r.top() < 0 || r.bottom() >= m_table->viewport()->height())
+            m_table->scrollTo(idx, QAbstractItemView::PositionAtCenter);
+        m_table->horizontalScrollBar()->setValue(x);
+    };
+
+    auto placeNote = [this, lot, sequence]() {
+        if (!m_addedDrawerNote || !m_table)
+            return;
+        QWidget *vp = m_table->viewport();
+        m_addedDrawerNote->adjustSize();
+        const int w = std::min(m_addedDrawerNote->width(), std::max(1, vp->width() - 16));
+        const int h = m_addedDrawerNote->height();
+        int y = std::max(0, vp->height() - h - 8);
+        if (sequence == m_addedDrawerSequence && m_model->lots().contains(lot)) {
+            const QRect row = ScanFlyUp::rowRect(m_table, m_model, lot);
+            const QRect bottom(std::max(0, vp->width() - w - 8), y, w, h);
+            if (!row.isEmpty() && bottom.intersects(row))
+                y = 8;
+        }
+        m_addedDrawerNote->setGeometry(std::max(0, vp->width() - w - 8), y, w, h);
+        m_addedDrawerNote->raise();
+    };
+
+    if (jump && !editing) {
+        if (!m_model->index(lot).isValid() && !m_model->filter().isEmpty()) {
+            // A stale filter may only need reapplying; otherwise clear it.
+            if (!m_model->isFiltered())
+                m_model->reFilter();
+            if (!m_model->index(lot).isValid())
+                m_model->setFilter({ });
+        }
+
+        const QString key = drawer.isEmpty() ? u"__EMPTY__"_qs : drawer;
+        if (m_drawerFilter.has_value() && *m_drawerFilter != key) {
+            if (drawer.isEmpty())
+                setDrawerFilter(QString());
+            else
+                setDrawerFilter(drawer);
+        }
+        if (m_groupBy != GroupBy::None) {
+            const QString group = groupKeyForLot(lot);
+            if (m_collapsedGroups.contains(group))
+                setGroupCollapsed(group, false);
+        }
+        applyGroupRowVisibility();
+        const QModelIndex idx = m_model->index(lot);
+        if (idx.isValid()) {
+            if (m_table->isRowHidden(idx.row()))
+                m_table->setRowHidden(idx.row(), false);
+            scrollToAdded();
+        }
+    } else if (editing) {
+        m_latest_row = -1;
+        m_latest_timer->stop();
+    }
+
+    if (!m_addedDrawerNote) {
+        m_addedDrawerNote = new QLabel(m_table->viewport());
+        m_addedDrawerNote->setObjectName(u"AddedDrawerStatus"_qs);
+        m_addedDrawerNote->setTextFormat(Qt::PlainText);
+        m_addedDrawerNote->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_addedDrawerNote->setFocusPolicy(Qt::NoFocus);
+        m_addedDrawerNote->setStyleSheet(u"QLabel#AddedDrawerStatus { background: palette(window); color: palette(window-text); border: 1px solid palette(window-text); border-radius: 4px; padding: 4px 8px; }"_qs);
+        m_addedDrawerNoteTimer = new QTimer(this);
+        m_addedDrawerNoteTimer->setSingleShot(true);
+        m_addedDrawerNoteTimer->setInterval(3500);
+        connect(m_addedDrawerNoteTimer, &QTimer::timeout, m_addedDrawerNote, &QLabel::hide);
+    }
+    m_addedDrawerNote->setText(note);
+    m_addedDrawerNote->setAccessibleName(note);
+    placeNote();
+    m_addedDrawerNote->show();
+    m_addedDrawerNote->raise();
+    m_addedDrawerNoteTimer->start();
+    if (auto *mw = MainWindow::inst(); mw && mw->statusBar())
+        mw->statusBar()->showMessage(note, 3500);
+
+    if (jump && !editing) {
+        // Layout and drawer changes may finish after the add returns.
+        const QString expectedFilter = drawerFilter();
+        const bool expectedFiltered = hasDrawerFilter();
+        QTimer::singleShot(0, this, [this, lot, sequence, scrollToAdded, placeNote,
+                                     expectedFilter, expectedFiltered]() {
+            if (sequence != m_addedDrawerSequence || !m_cockpitMode || !m_drawerModeEnabled
+                    || !ScanFlyUp::jumpEnabled() || !m_model || !m_table
+                    || !m_model->lots().contains(lot) || preserveViewWhileEditing())
+                return;
+            if (hasDrawerFilter() != expectedFiltered || drawerFilter() != expectedFilter)
+                return;
+            const QModelIndex idx = m_model->index(lot);
+            if (!idx.isValid())
+                return;
+            const QString group = groupKeyForLot(lot);
+            if (m_table->isRowHidden(idx.row())) {
+                if (m_groupBy != GroupBy::None)
+                    m_collapsedGroups.remove(group);
+                applyGroupRowVisibility();
+            }
+            scrollToAdded();
+            flashLotRow(lot, tr("Added"));
+            placeNote();
+        });
+    }
 }
 
 void View::setupGroupingUi()
@@ -1365,6 +1642,7 @@ void View::setupGroupingUi()
 
 void View::setDrawerFilter(const QString &drawer)
 {
+    ADD_PERF("filter");
     const QString key = drawer.trimmed().isEmpty() ? u"__EMPTY__"_qs : drawer.trimmed();
     if (m_drawerFilter.has_value() && *m_drawerFilter == key)
         return;
@@ -1605,6 +1883,7 @@ bool View::stepLotQuantity(BrickLink::Lot *lot, int delta)
 
 void View::flashLotRow(BrickLink::Lot *lot, const QString &badgeText)
 {
+    ADD_PERF("view_refresh");
     emit rowFlashed(lot, badgeText);
     if (!m_table || !m_model || !lot)
         return;
@@ -1810,6 +2089,14 @@ void View::playFeedbackTone(FeedbackTone tone)
 {
     if (isAudioMuted())
         return;
+    if (PhoneAddFeedback::active) {
+        if (auto pending = PhoneAddFeedback::sound; pending && pending->collecting
+                && (tone == FeedbackTone::VariantOrLowConfidence || tone == FeedbackTone::RareColor)) {
+            if (pending->warning < 0 || tone == FeedbackTone::VariantOrLowConfidence)
+                pending->warning = static_cast<int>(tone);
+        }
+        return;
+    }
     const int toneIdx = static_cast<int>(tone);
     if (toneIdx >= 0 && toneIdx < 9)
         ++s_feedbackToneCounts[toneIdx];
@@ -1890,91 +2177,6 @@ void View::applyCockpitTableStyle()
 namespace {
 void showLookAlikeSetsDialog(QWidget *parent);
 
-enum class ColorTintFamily : int {
-    Blues = 0,
-    Teals,
-    Greens,
-    Limes,
-    Yellows,
-    Oranges,
-    Reds,
-    Purples,
-    Browns,
-    Tans,
-    WBGrays,
-    Count
-};
-
-struct TintFamilyMeta {
-    ColorTintFamily family;
-    const char *label;
-    const char *arcLabel;
-    const char *dotHex;
-};
-
-static const TintFamilyMeta kTintFamilies[] = {
-    { ColorTintFamily::Blues,   "Blues",     "Blues",  "#2B7DE9" },
-    { ColorTintFamily::Teals,   "Teals",     "Teals",  "#00A3A6" },
-    { ColorTintFamily::Greens,  "Greens",    "Greens", "#2E7D32" },
-    { ColorTintFamily::Limes,   "Limes",     "Limes",  "#A5D610" },
-    { ColorTintFamily::Yellows, "Yellows",   "Yellow", "#F4C430" },
-    { ColorTintFamily::Oranges, "Oranges",   "Orange", "#F57C00" },
-    { ColorTintFamily::Reds,    "Reds",      "Reds",   "#D32F2F" },
-    { ColorTintFamily::Purples, "Purples",   "Purple", "#8E24AA" },
-    { ColorTintFamily::Browns,  "Browns",    "Browns", "#6D4C41" },
-    { ColorTintFamily::Tans,    "Tans",      "Tans",   "#D7B889" },
-    { ColorTintFamily::WBGrays, "W/B/Grays", "W/B/G",  "#F1F5F9" },
-};
-
-static ColorTintFamily classifyColorFamily(const BrickLink::Color *col)
-{
-    if (!col)
-        return ColorTintFamily::WBGrays;
-    const QString name = col->name().toLower();
-    const QColor c = col->color();
-    int h = 0, sat = 0, l = 0;
-    c.getHsl(&h, &sat, &l);
-
-    if (col->id() == 1 || col->id() == 11 || col->id() == 86 || col->id() == 85)
-        return ColorTintFamily::WBGrays;
-    if (col->isTransparent() && (sat < 35 || name.contains(u"clear"_qs) || name.contains(u"black"_qs)))
-        return ColorTintFamily::WBGrays;
-    if (sat < 26 || l < 24 || l > 240
-        || name.contains(u"gray"_qs) || name.contains(u"grey"_qs)
-        || name.contains(u"white"_qs) || name.contains(u"black"_qs)
-        || name.contains(u"silver"_qs) || name.contains(u"chrome"_qs))
-        return ColorTintFamily::WBGrays;
-
-    if (name.contains(u"tan"_qs) || name.contains(u"nougat"_qs) || name.contains(u"flesh"_qs)
-        || (name.contains(u"sand"_qs) && (h >= 20 && h <= 55)))
-        return ColorTintFamily::Tans;
-    if (name.contains(u"brown"_qs) || name.contains(u"sienna"_qs) || name.contains(u"umber"_qs))
-        return ColorTintFamily::Browns;
-    if (name.contains(u"turquoise"_qs) || name.contains(u"teal"_qs) || name.contains(u"aqua"_qs)
-        || (h >= 165 && h < 196))
-        return ColorTintFamily::Teals;
-    if (name.contains(u"lime"_qs) || name.contains(u"yellowish green"_qs) || name.contains(u"olive"_qs)
-        || (h >= 66 && h < 105))
-        return ColorTintFamily::Limes;
-
-    if (h >= 196 && h < 258)
-        return ColorTintFamily::Blues;
-    if (h >= 105 && h < 165)
-        return ColorTintFamily::Greens;
-    if (h >= 44 && h < 66)
-        return ColorTintFamily::Yellows;
-    if (h >= 18 && h < 44) {
-        if (l < 95)
-            return ColorTintFamily::Browns;
-        if (sat < 120 && l > 155)
-            return ColorTintFamily::Tans;
-        return ColorTintFamily::Oranges;
-    }
-    if (h >= 258 && h < 342)
-        return ColorTintFamily::Purples;
-    return ColorTintFamily::Reds;
-}
-
 static QIcon makeColorSquareIcon(const BrickLink::Color *col, int sz = 14)
 {
     QPixmap pm(sz, sz);
@@ -1984,24 +2186,6 @@ static QIcon makeColorSquareIcon(const BrickLink::Color *col, int sz = 14)
     p.setBrush(col ? col->color() : QColor(u"#64748b"_qs));
     p.setPen(QPen(QColor(255, 255, 255, 90), 1.0));
     p.drawRoundedRect(QRectF(0.5, 0.5, sz - 1.0, sz - 1.0), 3.0, 3.0);
-    return QIcon(pm);
-}
-
-static QIcon makeSplitWBIcon(int sz = 12)
-{
-    QPixmap pm(sz, sz);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    const QRectF r(1.0, 1.0, sz - 2.0, sz - 2.0);
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor(u"#ffffff"_qs));
-    p.drawPie(r, 90 * 16, 180 * 16);
-    p.setBrush(QColor(u"#111827"_qs));
-    p.drawPie(r, 270 * 16, 180 * 16);
-    p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(QColor(u"#94a3b8"_qs), 1.0));
-    p.drawEllipse(r);
     return QIcon(pm);
 }
 
@@ -2101,402 +2285,35 @@ private:
 };
 
 // Fully responsive QPainter-drawn circular radial color wheel widget
-class CockpitRadialColorWheelWidget : public QWidget
-{
-public:
-    struct WedgeHit {
-        const BrickLink::Color *color = nullptr;
-        int setCount = 0;
-        double startDeg = 0.0;
-        double spanDeg = 0.0;
-        double rInnerFrac = 0.0; // fraction of outerR
-        double rOuterFrac = 0.0; // fraction of outerR
-    };
-
-    explicit CockpitRadialColorWheelWidget(QWidget *parent = nullptr)
-        : QWidget(parent)
-    {
-        setObjectName(u"CockpitRadialColorWheelWidget"_qs);
-        setMouseTracking(true);
-        setMinimumSize(260, 240);
-        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        setCursor(Qt::PointingHandCursor);
-        for (bool &b : m_familyHasKnown)
-            b = true;
-    }
-
-    QSize sizeHint() const override { return QSize(368, 308); }
-    QSize minimumSizeHint() const override { return QSize(260, 240); }
-
-    void setWheelData(ColorTintFamily activeFamily,
-                      const QVector<const BrickLink::Color *> &familyColors,
-                      const QHash<const BrickLink::Color *, int> &setCounts,
-                      const BrickLink::Color *currentColor,
-                      const BrickLink::Color *suggestedColor,
-                      bool showAll,
-                      const std::array<bool, int(ColorTintFamily::Count)> &familyHasKnown)
-    {
-        m_activeFamily = activeFamily;
-        m_familyColors = familyColors;
-        m_setCounts = setCounts;
-        m_currentColor = currentColor;
-        m_suggestedColor = suggestedColor;
-        m_showAll = showAll;
-        m_familyHasKnown = familyHasKnown;
-        m_hoveredWedge = -1;
-        m_hoveredFamily = -1;
-        rebuildGeometry();
-        update();
-    }
-
-    std::function<void(ColorTintFamily)> onFamilyClicked;
-    std::function<void(const BrickLink::Color *)> onColorClicked;
-    std::function<void(const BrickLink::Color *, int)> onColorHovered;
-
-    int wedgeCount() const { return static_cast<int>(m_wedges.size()); }
-
-protected:
-    void leaveEvent(QEvent *e) override
-    {
-        m_hoveredWedge = -1;
-        m_hoveredFamily = -1;
-        update();
-        QWidget::leaveEvent(e);
-    }
-
-    void mouseMoveEvent(QMouseEvent *e) override
-    {
-        const QPointF pt = e->position();
-        int newFam = -1;
-        int newWedge = -1;
-        hitTest(pt, newFam, newWedge);
-        if (newFam != m_hoveredFamily || newWedge != m_hoveredWedge) {
-            m_hoveredFamily = newFam;
-            m_hoveredWedge = newWedge;
-            if (newWedge >= 0 && newWedge < m_wedges.size() && onColorHovered)
-                onColorHovered(m_wedges[newWedge].color, m_wedges[newWedge].setCount);
-            update();
-        }
-        QWidget::mouseMoveEvent(e);
-    }
-
-    void mousePressEvent(QMouseEvent *e) override
-    {
-        if (e->button() != Qt::LeftButton) {
-            QWidget::mousePressEvent(e);
-            return;
-        }
-        int fam = -1;
-        int wedge = -1;
-        hitTest(e->position(), fam, wedge);
-        if (wedge >= 0 && wedge < m_wedges.size()) {
-            if (onColorClicked && m_wedges[wedge].color)
-                onColorClicked(m_wedges[wedge].color);
-            return;
-        }
-        if (fam >= 0 && fam < int(ColorTintFamily::Count)) {
-            if (onFamilyClicked)
-                onFamilyClicked(static_cast<ColorTintFamily>(fam));
-            return;
-        }
-        QWidget::mousePressEvent(e);
-    }
-
-    void paintEvent(QPaintEvent *) override
-    {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        const QPointF center(width() / 2.0, height() / 2.0);
-        const double outerR = computeOuterRadius();
-        const double outerInR = outerR * 0.775;
-        const double hubR = outerR * 0.285;
-        const double scale = outerR / 148.0;
-
-        const int famCount = int(ColorTintFamily::Count);
-        const double famSpan = 360.0 / double(famCount);
-
-        auto makeAnnularPath = [&](double rIn, double rOut, double startDeg, double spanDeg) -> QPainterPath {
-            QPainterPath path;
-            const QRectF ro(center.x() - rOut, center.y() - rOut, rOut * 2.0, rOut * 2.0);
-            const QRectF ri(center.x() - rIn, center.y() - rIn, rIn * 2.0, rIn * 2.0);
-            path.arcMoveTo(ro, startDeg);
-            path.arcTo(ro, startDeg, spanDeg);
-            path.arcTo(ri, startDeg + spanDeg, -spanDeg);
-            path.closeSubpath();
-            return path;
-        };
-
-        // 1. Outer ring: 11 tint families (dim empty arcs in Known mode!)
-        for (int i = 0; i < famCount; ++i) {
-            const auto &meta = kTintFamilies[i];
-            const double startDeg = 90.0 - double(i) * famSpan - famSpan + 1.2;
-            const double spanDeg = famSpan - 2.4;
-            const bool isActive = (meta.family == m_activeFamily);
-            const bool isHover = (i == m_hoveredFamily);
-            const bool isDimmed = (!m_showAll && !m_familyHasKnown[size_t(i)]);
-
-            const QPainterPath arcPath = makeAnnularPath(outerInR, isActive ? outerR + 3.0 * scale : outerR, startDeg, spanDeg);
-            QColor fill(QString::fromLatin1(meta.dotHex));
-            if (isDimmed) {
-                fill.setAlphaF(0.26f);
-            } else if (!isActive && !isHover) {
-                fill = fill.darker(115);
-            }
-
-            p.setBrush(fill);
-            if (isActive) {
-                p.setPen(QPen(QColor(u"#EEAC28"_qs), std::max(1.8, 2.5 * scale)));
-            } else if (isDimmed) {
-                p.setPen(QPen(QColor(110, 118, 129, 95), 1.0));
-            } else if (meta.family == ColorTintFamily::WBGrays) {
-                p.setPen(QPen(QColor(u"#334155"_qs), 1.4));
-            } else if (isHover) {
-                p.setPen(QPen(QColor(u"#ffffff"_qs), 1.6));
-            } else {
-                p.setPen(QPen(QColor(u"#1c2128"_qs), 1.2));
-            }
-            p.drawPath(arcPath);
-
-            const double midRad = qDegreesToRadians(startDeg + spanDeg * 0.5);
-            const double lr = (outerInR + outerR) * 0.5;
-            const QPointF lp(center.x() + lr * std::cos(midRad), center.y() - lr * std::sin(midRad));
-            const double luma = 0.299 * fill.red() + 0.587 * fill.green() + 0.114 * fill.blue();
-            QFont lf = font();
-            lf.setBold(isActive);
-            lf.setPointSizeF(std::clamp(7.0 * scale, 6.0, 10.0));
-            p.setFont(lf);
-            QColor labelCol = isDimmed
-                ? QColor(148, 163, 184, 130)
-                : (luma > 145.0 ? QColor(u"#0f172a"_qs) : QColor(u"#f8fafc"_qs));
-            p.setPen(labelCol);
-            const double boxW = 46.0 * scale;
-            const double boxH = 16.0 * scale;
-            p.drawText(QRectF(lp.x() - boxW * 0.5, lp.y() - boxH * 0.5, boxW, boxH), Qt::AlignCenter,
-                       QString::fromLatin1(meta.arcLabel));
-        }
-
-        // 2. Inner radial ring(s): active family color wedges
-        for (int i = 0; i < m_wedges.size(); ++i) {
-            const auto &w = m_wedges.at(i);
-            const double rIn = w.rInnerFrac * outerR;
-            const double rOut = w.rOuterFrac * outerR;
-            const bool isSugg = (w.color && w.color == m_suggestedColor);
-            const bool isCur = (w.color && w.color == m_currentColor);
-            const bool isHover = (i == m_hoveredWedge);
-
-            const QPainterPath wPath = makeAnnularPath(rIn, rOut, w.startDeg, w.spanDeg);
-            QColor fill = w.color ? w.color->color() : QColor(u"#475569"_qs);
-            if (w.setCount == 0)
-                fill.setAlphaF(0.36f);
-
-            p.setBrush(fill);
-            if (isSugg) {
-                p.setPen(QPen(QColor(u"#EEAC28"_qs), std::max(1.8, 2.5 * scale)));
-            } else if (isCur) {
-                p.setPen(QPen(QColor(u"#38bdf8"_qs), std::max(1.6, 2.2 * scale)));
-            } else if (isHover) {
-                p.setPen(QPen(QColor(u"#ffffff"_qs), 1.8));
-            } else if (w.setCount == 0) {
-                p.setPen(QPen(QColor(u"#6e7681"_qs), 1.0, Qt::DashLine));
-            } else {
-                p.setPen(QPen(QColor(u"#1c2128"_qs), 1.2));
-            }
-            p.drawPath(wPath);
-
-            const double midRad = qDegreesToRadians(w.startDeg + w.spanDeg * 0.5);
-            const double mr = (rIn + rOut) * 0.5;
-            const QPointF mp(center.x() + mr * std::cos(midRad), center.y() - mr * std::sin(midRad));
-            const double luma = 0.299 * fill.red() + 0.587 * fill.green() + 0.114 * fill.blue();
-            const QColor txt = (w.setCount == 0)
-                ? QColor(u"#94a3b8"_qs)
-                : ((luma > 148.0) ? QColor(u"#0f172a"_qs) : QColor(u"#f8fafc"_qs));
-            QFont wf = font();
-            wf.setBold(true);
-            const double basePt = ((rOut - rIn) < 34.0 * scale) ? 8.0 : 9.0;
-            wf.setPointSizeF(std::clamp(basePt * scale, 7.0, 12.0));
-            p.setFont(wf);
-            p.setPen(txt);
-            p.drawText(QRectF(mp.x() - 22.0 * scale, mp.y() - 9.0 * scale, 44.0 * scale, 18.0 * scale),
-                       Qt::AlignCenter, QString::number(w.setCount));
-
-            if (isSugg) {
-                const double sr = rOut - 8.5 * scale;
-                const QPointF sp(center.x() + sr * std::cos(midRad), center.y() - sr * std::sin(midRad));
-                QFont sf = font();
-                sf.setBold(true);
-                sf.setPointSizeF(std::clamp(8.0 * scale, 7.0, 11.0));
-                p.setFont(sf);
-                p.setPen(QColor(u"#111827"_qs));
-                p.drawText(QRectF(sp.x() - 6.0, sp.y() - 6.0, 12.0, 12.0), Qt::AlignCenter, u"★"_qs);
-                p.setPen(QColor(u"#EEAC28"_qs));
-                p.drawText(QRectF(sp.x() - 6.6, sp.y() - 6.6, 12.0, 12.0), Qt::AlignCenter, u"★"_qs);
-            }
-
-            if (w.setCount >= 1 && w.setCount <= 5) {
-                const double dr = rIn + 7.0 * scale;
-                const QPointF dp(center.x() + dr * std::cos(midRad), center.y() - dr * std::sin(midRad));
-                p.setPen(QPen(QColor(u"#111827"_qs), 0.9));
-                p.setBrush(QColor(u"#EEAC28"_qs));
-                p.drawEllipse(dp, 2.8 * scale, 2.8 * scale);
-            }
-        }
-
-        // 3. Center hub
-        p.setBrush(QColor(u"#161b22"_qs));
-        p.setPen(QPen(QColor(u"#373e47"_qs), 1.5));
-        p.drawEllipse(center, hubR, hubR);
-
-        if (m_hoveredWedge >= 0 && m_hoveredWedge < m_wedges.size()) {
-            const auto &hw = m_wedges.at(m_hoveredWedge);
-            p.setBrush(hw.color ? hw.color->color() : QColor(u"#475569"_qs));
-            p.setPen(QPen(QColor(255, 255, 255, 90), 1.0));
-            p.drawEllipse(QPointF(center.x(), center.y() - 10.0 * scale), 10.5 * scale, 10.5 * scale);
-            QFont hf = font();
-            hf.setBold(true);
-            hf.setPointSizeF(std::clamp(8.5 * scale, 7.0, 11.5));
-            p.setFont(hf);
-            p.setPen(QColor(u"#e6edf3"_qs));
-            p.drawText(QRectF(center.x() - hubR, center.y() + 3.0 * scale, hubR * 2.0, 18.0 * scale), Qt::AlignCenter,
-                       QString::number(hw.setCount) + u" sets"_qs);
-        } else {
-            const auto &meta = kTintFamilies[int(m_activeFamily)];
-            QFont hf = font();
-            hf.setBold(true);
-            hf.setPointSizeF(std::clamp(9.0 * scale, 7.5, 12.0));
-            p.setFont(hf);
-            p.setPen(QColor(u"#e6edf3"_qs));
-            p.drawText(QRectF(center.x() - hubR, center.y() - 15.0 * scale, hubR * 2.0, 16.0 * scale), Qt::AlignCenter,
-                       QString::fromLatin1(meta.label));
-            QFont sf = font();
-            sf.setPointSizeF(std::clamp(8.0 * scale, 6.8, 10.5));
-            p.setFont(sf);
-            p.setPen(QColor(u"#8b949e"_qs));
-            const int wc = static_cast<int>(m_wedges.size());
-            const QString countStr = (wc == 1) ? tr("1 color") : tr("%1 colors").arg(wc);
-            p.drawText(QRectF(center.x() - hubR, center.y() + 2.0 * scale, hubR * 2.0, 16.0 * scale), Qt::AlignCenter,
-                       countStr);
-        }
-    }
-
-private:
-    double computeOuterRadius() const
-    {
-        return std::max(84.0, std::min(double(width()), double(height())) * 0.465);
-    }
-
-    void rebuildGeometry()
-    {
-        m_wedges.clear();
-        const int n = static_cast<int>(m_familyColors.size());
-        if (n <= 0)
-            return;
-
-        if (n <= 12) {
-            const double gap = (n > 1) ? 1.8 : 0.0;
-            const double span = 360.0 / double(n);
-            for (int i = 0; i < n; ++i) {
-                const auto *col = m_familyColors.at(i);
-                WedgeHit wh;
-                wh.color = col;
-                wh.setCount = m_setCounts.value(col, 0);
-                wh.startDeg = 90.0 - double(i + 1) * span + gap * 0.5;
-                wh.spanDeg = std::max(4.0, span - gap);
-                wh.rInnerFrac = 0.31;
-                wh.rOuterFrac = 0.735;
-                m_wedges.append(wh);
-            }
-        } else {
-            const int capped = std::min(n, 30);
-            const int outerCount = (capped * 3 + 2) / 5;
-            const int innerCount = capped - outerCount;
-            const double outerSpan = 360.0 / double(outerCount);
-            const double innerSpan = 360.0 / double(std::max(1, innerCount));
-            for (int i = 0; i < outerCount; ++i) {
-                const auto *col = m_familyColors.at(i);
-                WedgeHit wh;
-                wh.color = col;
-                wh.setCount = m_setCounts.value(col, 0);
-                wh.startDeg = 90.0 - double(i + 1) * outerSpan + 0.8;
-                wh.spanDeg = std::max(4.0, outerSpan - 1.6);
-                wh.rInnerFrac = 0.535;
-                wh.rOuterFrac = 0.735;
-                m_wedges.append(wh);
-            }
-            for (int i = 0; i < innerCount; ++i) {
-                const auto *col = m_familyColors.at(outerCount + i);
-                WedgeHit wh;
-                wh.color = col;
-                wh.setCount = m_setCounts.value(col, 0);
-                wh.startDeg = 90.0 - double(i + 1) * innerSpan + 1.0;
-                wh.spanDeg = std::max(4.0, innerSpan - 2.0);
-                wh.rInnerFrac = 0.31;
-                wh.rOuterFrac = 0.515;
-                m_wedges.append(wh);
-            }
-        }
-    }
-
-    void hitTest(const QPointF &pt, int &outFamily, int &outWedge) const
-    {
-        outFamily = -1;
-        outWedge = -1;
-        const QPointF center(width() / 2.0, height() / 2.0);
-        const double outerR = computeOuterRadius();
-        const double dx = pt.x() - center.x();
-        const double dy = center.y() - pt.y();
-        const double dist = std::hypot(dx, dy);
-        double deg = qRadiansToDegrees(std::atan2(dy, dx));
-        if (deg < 0.0)
-            deg += 360.0;
-
-        auto angleInSpan = [](double a, double startDeg, double spanDeg) -> bool {
-            double s = std::fmod(startDeg, 360.0);
-            if (s < 0.0)
-                s += 360.0;
-            double rel = std::fmod(a - s, 360.0);
-            if (rel < 0.0)
-                rel += 360.0;
-            return rel >= 0.0 && rel <= spanDeg;
-        };
-
-        for (int i = 0; i < m_wedges.size(); ++i) {
-            const auto &w = m_wedges.at(i);
-            if (dist >= w.rInnerFrac * outerR && dist <= w.rOuterFrac * outerR
-                && angleInSpan(deg, w.startDeg, w.spanDeg)) {
-                outWedge = i;
-                return;
-            }
-        }
-
-        if (dist >= outerR * 0.76 && dist <= outerR * 1.03) {
-            const int famCount = int(ColorTintFamily::Count);
-            const double famSpan = 360.0 / double(famCount);
-            for (int i = 0; i < famCount; ++i) {
-                const double startDeg = 90.0 - double(i) * famSpan - famSpan;
-                if (angleInSpan(deg, startDeg, famSpan)) {
-                    outFamily = i;
-                    return;
-                }
-            }
-        }
-    }
-
-    ColorTintFamily m_activeFamily = ColorTintFamily::Blues;
-    QVector<const BrickLink::Color *> m_familyColors;
-    QHash<const BrickLink::Color *, int> m_setCounts;
-    const BrickLink::Color *m_currentColor = nullptr;
-    const BrickLink::Color *m_suggestedColor = nullptr;
-    bool m_showAll = false;
-    std::array<bool, int(ColorTintFamily::Count)> m_familyHasKnown {};
-    QVector<WedgeHit> m_wedges;
-    int m_hoveredWedge = -1;
-    int m_hoveredFamily = -1;
-};
-
 } // namespace
 
+static const BrickLink::Color *colorRecommendation(View *view, const BrickLink::Lot *lot)
+{
+    if (!view || !lot)
+        return nullptr;
+    const auto *item = lot->item();
+    if (item) {
+        const QImage photo = view->photoPatchForLot(lot);
+        if (!photo.isNull()) {
+            const auto matches = View::photoMatchTopColors(item, photo, 3);
+            for (const auto *c : matches) {
+                if (c && c->id() != 0 && item->knownColors().contains(c))
+                    return c;
+            }
+        }
+        const auto meta = view->lotScanMeta(lot);
+        for (const auto &candidate : meta.candidates) {
+            if (candidate.color && candidate.color->id() != 0
+                && (item->knownColors().isEmpty() || item->knownColors().contains(candidate.color)))
+                return candidate.color;
+        }
+    }
+    if (lot->color() && lot->color()->id() != 0)
+        return lot->color();
+    return nullptr;
+}
+
 struct CockpitColorPickerWidget::Impl {
-    enum Mode { ModeWheel = 0, ModeGroups = 1, ModeList = 2 };
 
     QPointer<View> view;
     BrickLink::Lot *lot = nullptr;
@@ -2508,7 +2325,6 @@ struct CockpitColorPickerWidget::Impl {
     bool showAll = false;
     bool closeOnPick = false;
     bool horizontalMode = false;
-    ColorTintFamily activeFamily = ColorTintFamily::Blues;
 
     QBoxLayout *rootLayout = nullptr;
     QWidget *headerPanel = nullptr;
@@ -2521,19 +2337,11 @@ struct CockpitColorPickerWidget::Impl {
     FlowLayout *horizStripLayout = nullptr;
 
     QToolButton *knownAllBtn = nullptr;
-    QToolButton *wheelModeBtn = nullptr;
-    QToolButton *groupsModeBtn = nullptr;
-    QToolButton *listModeBtn = nullptr;
     QWidget *recHost = nullptr;
     QHBoxLayout *recLayout = nullptr;
     QWidget *quickStripHost = nullptr;
     QHBoxLayout *quickStripLayout = nullptr;
     QStackedWidget *stack = nullptr;
-    CockpitRadialColorWheelWidget *radialWheel = nullptr;
-    QVector<QToolButton *> familyButtons;
-    QWidget *swatchContainer = nullptr;
-    QGridLayout *swatchGrid = nullptr;
-    QLabel *hoverReadout = nullptr;
     QLineEdit *searchEdit = nullptr;
     QListWidget *listWidget = nullptr;
 
@@ -2571,46 +2379,35 @@ struct CockpitColorPickerWidget::Impl {
         return col ? setCounts.value(col, 0) : 0;
     }
 
-    void setMode(Mode mode)
+    void useListMode()
     {
-        stack->setCurrentIndex(int(mode));
-        wheelModeBtn->setChecked(mode == ModeWheel);
-        groupsModeBtn->setChecked(mode == ModeGroups);
-        listModeBtn->setChecked(mode == ModeList);
+        stack->setCurrentIndex(0);
         const bool showQuick = Config::inst()->value(u"MainWindow/SortingCockpit/ColorsPanel/ShowQuickStrip"_qs, true).toBool();
         quickStripHost->setVisible(showQuick);
-        const bool showVisualExtras = (mode != ModeList);
-        hoverReadout->setVisible(showVisualExtras);
-        const QString key = (mode == ModeGroups) ? u"groups"_qs : ((mode == ModeList) ? u"list"_qs : u"wheel"_qs);
-        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, key);
-        if (mode == ModeList) {
-            // Never steal keyboard focus into a hidden Colors panel: a hidden
-            // QLineEdit still receives Del and Ctrl+Z, so the table shortcuts stop working.
-            if (searchEdit && searchEdit->isVisible() && q->isVisible())
-                searchEdit->setFocus();
-            listWidget->scrollToTop();
-        }
+        const QString key = u"MainWindow/SortingCockpit/ColorPickerMode"_qs;
+        if (Config::inst()->value(key).toString() != u"list"_qs)
+            Config::inst()->setValue(key, u"list"_qs); // migrates the removed wheel and groups modes
+        // Never steal keyboard focus into a hidden Colors panel: a hidden
+        // QLineEdit still receives Del and Ctrl+Z, so the table shortcuts stop working.
+        if (closeOnPick && searchEdit && searchEdit->isVisible() && q->isVisible())
+            searchEdit->setFocus();
+        scrollToCurrent();
     }
 
-    void updateFamilyButtons()
+    void scrollToCurrent(bool filtered = false)
     {
-        for (int i = 0; i < familyButtons.size(); ++i)
-            familyButtons[i]->setChecked(i == int(activeFamily));
-    }
-
-    void updateHoverReadout(const BrickLink::Color *col, int count)
-    {
-        if (!hoverReadout)
+        if (!listWidget)
             return;
-        if (!col) {
-            hoverReadout->setText(QObject::tr("Select a row or hover a color"));
-            return;
+        if (!filtered && lot && lot->color()) {
+            for (int i = 0; i < listWidget->count(); ++i) {
+                auto *it = listWidget->item(i);
+                if (it->data(Qt::UserRole).toUInt() == lot->color()->id()) {
+                    listWidget->scrollToItem(it, QAbstractItemView::PositionAtCenter);
+                    return;
+                }
+            }
         }
-        QString html = u"<b>"_qs + col->name().toHtmlEscaped() + u"</b> &mdash; "_qs + QString::number(count);
-        if (count >= 1 && count <= 5) {
-            html += u" &mdash; <span style='background:#EEAC28;color:#111827;font-weight:700;padding:1px 6px;border-radius:4px;'>rare</span>"_qs;
-        }
-        hoverReadout->setText(html);
+        listWidget->scrollToTop();
     }
 
     void pickColor(const BrickLink::Color *col)
@@ -2644,7 +2441,7 @@ struct CockpitColorPickerWidget::Impl {
             suggBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             suggBtn->setStyleSheet(
                 u"QToolButton { background: #2b2416; color: #EEAC28; border: 1.5px solid #EEAC28; border-radius: 7px; padding: 4px 10px; font-size: 11px; font-weight: 700; text-align: left; } "
-                "QToolButton:hover { background: #3b301c; }"_qs);
+                u"QToolButton:hover { background: #3b301c; }"_qs);
             QObject::connect(suggBtn, &QToolButton::clicked, q, [this]() { pickColor(suggested); });
             recLayout->addWidget(suggBtn);
             recHost->setVisible(true);
@@ -2659,7 +2456,7 @@ struct CockpitColorPickerWidget::Impl {
             commonBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             commonBtn->setStyleSheet(
                 u"QToolButton { background: #21262d; color: #c9d1d9; border: 1px solid #373e47; border-radius: 7px; padding: 4px 10px; font-size: 11px; font-weight: 600; text-align: left; } "
-                "QToolButton:hover { background: #2b313a; color: #ffffff; }"_qs);
+                u"QToolButton:hover { background: #2b313a; color: #ffffff; }"_qs);
             QObject::connect(commonBtn, &QToolButton::clicked, q, [this]() { pickColor(mostCommon); });
             recLayout->addWidget(commonBtn);
             recHost->setVisible(true);
@@ -2701,68 +2498,10 @@ struct CockpitColorPickerWidget::Impl {
             const bool isSugg = (suggested && suggested == col);
             auto *btn = new CockpitColorSwatchButton(col, cnt, isCur, isSugg, QSize(44, 26),
                                                      u"CockpitQuickSwatch_"_qs, quickStripHost);
-            btn->onHover = [this](const BrickLink::Color *hc, int hcnt) { updateHoverReadout(hc, hcnt); };
             QObject::connect(btn, &QToolButton::clicked, q, [this, col]() { pickColor(col); });
             quickStripLayout->addWidget(btn);
         }
         quickStripLayout->addStretch(1);
-    }
-
-    QVector<const BrickLink::Color *> colorsForFamily(ColorTintFamily fam) const
-    {
-        const QVector<const BrickLink::Color *> &source = showAll ? allColors : knownWithSets;
-        QVector<const BrickLink::Color *> familyColors;
-        for (const auto *col : source) {
-            if (col && classifyColorFamily(col) == fam)
-                familyColors.append(col);
-        }
-        std::sort(familyColors.begin(), familyColors.end(), [](const BrickLink::Color *a, const BrickLink::Color *b) {
-            int ha = 0, sa = 0, la = 0, hb = 0, sb = 0, lb = 0;
-            a->color().getHsl(&ha, &sa, &la);
-            b->color().getHsl(&hb, &sb, &lb);
-            if (ha != hb)
-                return ha < hb;
-            return la > lb;
-        });
-        return familyColors;
-    }
-
-    void rebuildWheelAndGroups()
-    {
-        std::array<bool, int(ColorTintFamily::Count)> famHasKnown {};
-        for (const auto *col : std::as_const(knownWithSets)) {
-            if (col)
-                famHasKnown[size_t(classifyColorFamily(col))] = true;
-        }
-
-        const auto familyColors = colorsForFamily(activeFamily);
-        if (radialWheel)
-            radialWheel->setWheelData(activeFamily, familyColors, setCounts,
-                                      lot ? lot->color() : nullptr, suggested, showAll, famHasKnown);
-
-        // Update family pill enabled/dim appearance in Groups view
-        for (int i = 0; i < familyButtons.size(); ++i) {
-            const bool emptyInKnown = (!showAll && !famHasKnown[size_t(i)]);
-            familyButtons[i]->setProperty("emptyFamily", emptyInKnown);
-        }
-
-        while (QLayoutItem *li = swatchGrid->takeAt(0)) {
-            delete li->widget();
-            delete li;
-        }
-        constexpr int cols = 7;
-        const int limit = std::min<int>(static_cast<int>(familyColors.size()), 28);
-        for (int i = 0; i < limit; ++i) {
-            const auto *col = familyColors.at(i);
-            const int cnt = setCountFor(col);
-            const bool isCur = (lot && lot->color() == col);
-            const bool isSugg = (suggested && suggested == col);
-            auto *btn = new CockpitColorSwatchButton(col, cnt, isCur, isSugg, QSize(48, 36),
-                                                     u"CockpitColorSwatch_"_qs, swatchContainer);
-            btn->onHover = [this](const BrickLink::Color *hc, int hcnt) { updateHoverReadout(hc, hcnt); };
-            QObject::connect(btn, &QToolButton::clicked, q, [this, col]() { pickColor(col); });
-            swatchGrid->addWidget(btn, i / cols, i % cols);
-        }
     }
 
     void rebuildHorizontalStrip()
@@ -2790,17 +2529,16 @@ struct CockpitColorPickerWidget::Impl {
             btn->setText(View::colorShortName(col));
             btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
             btn->setCursor(Qt::PointingHandCursor);
-            const int sets = setCountFor(col);
-            btn->setToolTip(sets > 0 ? QObject::tr("%1 (%2 sets)").arg(col->name()).arg(sets) : col->name());
+            btn->setToolTip(col->name());
             const bool isCur = (lot && lot->color() == col);
             if (isCur) {
                 btn->setStyleSheet(
                     u"QToolButton { background: #12263a; color: #ffffff; border: 1.5px solid #EEAC28; border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 700; }"
-                    "QToolButton:hover { background: #12263a; color: #ffffff; }"_qs);
+                    u"QToolButton:hover { background: #12263a; color: #ffffff; }"_qs);
             } else {
                 btn->setStyleSheet(
                     u"QToolButton { background: #ffffff; color: #1f2328; border: 1px solid #8c959f; border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600; }"
-                    "QToolButton:hover { background: #eaeef2; color: #1f2328; border-color: #1a7f8a; }"_qs);
+                    u"QToolButton:hover { background: #eaeef2; color: #1f2328; border-color: #1a7f8a; }"_qs);
             }
             QObject::connect(btn, &QToolButton::clicked, q, [this, col]() { pickColor(col); });
             horizStripLayout->addWidget(btn);
@@ -2853,12 +2591,17 @@ struct CockpitColorPickerWidget::Impl {
             return a->name() < b->name();
         });
         ordered.append(rest);
+        // The lot's current color must remain visible even if it is not a known color for this part.
+        if (lot && lot->color() && !ordered.contains(lot->color()))
+            ordered.append(lot->color());
 
         for (const auto *col : ordered) {
             if (!filter.isEmpty() && !col->name().toLower().contains(filter))
                 continue;
             const int cnt = setCountFor(col);
             QString label = col->name();
+            if (lot && lot->color() == col)
+                label = u"✓ "_qs + label + u"  Current"_qs;
             if (col == suggested)
                 label += u"  ★ Recommended"_qs;
             label += u"  ("_qs + QString::number(cnt) + u")"_qs;
@@ -2868,24 +2611,17 @@ struct CockpitColorPickerWidget::Impl {
             it->setData(Qt::UserRole, col->id());
             it->setData(Qt::UserRole + 1, cnt);
             const bool isCur = (lot && lot->color() == col);
-            if (col == suggested) {
-                it->setBackground(QColor(u"#2b2416"_qs));
-                it->setForeground(QColor(u"#EEAC28"_qs));
-                QFont bf = it->font();
-                bf.setBold(true);
-                it->setFont(bf);
-            } else if (isCur) {
-                it->setBackground(QColor(u"#0b5b75"_qs));
-                it->setForeground(QColor(u"#ffffff"_qs));
-                QFont bf = it->font();
+            it->setData(Qt::UserRole + 2, isCur);
+            it->setData(Qt::UserRole + 3, col == suggested);
+            if (isCur || col == suggested) {
+                QFont bf = listWidget->font();
                 bf.setBold(true);
                 it->setFont(bf);
             }
             if (isCur)
                 listWidget->setCurrentItem(it);
         }
-        // Always scroll to top so ★ Recommended / top-count colors are visible first!
-        listWidget->scrollToTop();
+        scrollToCurrent(!filter.isEmpty());
     }
 };
 
@@ -2893,6 +2629,102 @@ static QVector<QPointer<CockpitColorPickerWidget>> &liveColorPickers()
 {
     static QVector<QPointer<CockpitColorPickerWidget>> s_pickers;
     return s_pickers;
+}
+
+static void applyColorGearStyle(QToolButton *btn)
+{
+    if (!btn)
+        return;
+    const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+    const QString bg = dark ? u"#1c2128"_qs : u"#ffffff"_qs;
+    const QString fg = dark ? u"#e6edf3"_qs : u"#0f172a"_qs;
+    const QString border = dark ? u"#30363d"_qs : u"#cbd5e1"_qs;
+    btn->setStyleSheet(QStringLiteral(
+        "QToolButton#%1 { background: %2; color: %3; border: 1px solid %4; border-radius: 6px; "
+        "font-size: 18px; min-width: 28px; min-height: 26px; padding: 2px 6px; } "
+        "QToolButton::menu-indicator { image: none; width: 0px; }")
+        .arg(btn->objectName(), bg, fg, border));
+}
+
+void CockpitColorPickerWidget::applyPanelTheme()
+{
+    // setStyleSheet can send PaletteChange back into changeEvent. Without this guard
+    // the Colors panel recurses until the launch stack overflows.
+    static bool applying = false;
+    if (applying)
+        return;
+    applying = true;
+    const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
+    const QString bg = dark ? u"#161b22"_qs : u"#f8fafc"_qs;
+    const QString card = dark ? u"#1c2128"_qs : u"#ffffff"_qs;
+    const QString border = dark ? u"#30363d"_qs : u"#cbd5e1"_qs;
+    const QString text = dark ? u"#e6edf3"_qs : u"#0f172a"_qs;
+    const QString muted = dark ? u"#8b949e"_qs : u"#475569"_qs;
+    const QString hover = dark ? u"#2f3640"_qs : u"#eaeef2"_qs;
+    QString css = QStringLiteral(
+        "QWidget#CockpitColorPickerWidget { background: %1; color: %4; } "
+        "QToolButton { background: %2; color: %4; border: 1px solid %3; border-radius: 6px; padding: 3px 7px; font-size: 11px; font-weight: 600; } "
+        "QToolButton:hover { background: %6; color: %4; } "
+        "QToolButton:checked { background: #1a7f8a; color: #ffffff; border-color: #1a7f8a; } "
+        "QLineEdit { background: %2; color: %4; border: 1px solid %3; border-radius: 6px; padding: 4px 8px; font-size: 12px; } "
+        "QListWidget { background: %2; color: %4; border: 1px solid %3; border-radius: 6px; } "
+        "QListWidget::item { padding: 4px 6px; border-radius: 4px; } "
+        "QListWidget::item:selected, QListWidget::item:hover { background: #1a7f8a; color: #ffffff; }");
+    css.replace(u"%1"_qs, bg);
+    css.replace(u"%2"_qs, card);
+    css.replace(u"%3"_qs, border);
+    css.replace(u"%4"_qs, text);
+    css.replace(u"%6"_qs, hover);
+    setStyleSheet(css);
+    if (d && d->customizeBtn)
+        applyColorGearStyle(d->customizeBtn);
+    applying = false;
+}
+
+namespace {
+class CockpitColorListDelegate : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        const bool current = index.data(Qt::UserRole + 2).toBool();
+        const bool recommended = index.data(Qt::UserRole + 3).toBool();
+        const bool hover = option.state.testFlag(QStyle::State_MouseOver);
+        const bool keyboard = option.state.testFlag(QStyle::State_Selected) && !current;
+        const bool dark = opt.palette.color(QPalette::Window).lightness() < 128;
+
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, true);
+        const QRectF r = QRectF(option.rect).adjusted(1, 1, -1, -1);
+        QColor background = opt.palette.color(QPalette::Base);
+        QColor foreground = opt.palette.color(QPalette::Text);
+        if (current) {
+            background = QColor(u"#0b5b75"_qs);
+            foreground = Qt::white;
+        } else if (recommended) {
+            background = QColor(u"#2b2416"_qs);
+            foreground = QColor(u"#EEAC28"_qs);
+        }
+        p->fillRect(option.rect, current || recommended ? background : opt.palette.color(QPalette::Base));
+        if (hover || keyboard) {
+            p->setBrush(Qt::NoBrush);
+            p->setPen(QPen(QColor(dark ? u"#f8fafc"_qs : u"#4338ca"_qs), 1.5,
+                           keyboard && !hover ? Qt::DashLine : Qt::SolidLine));
+            p->drawRoundedRect(r, 3, 3);
+        }
+        const QRect iconRect(option.rect.left() + 7, option.rect.center().y() - 8, 16, 16);
+        opt.icon.paint(p, iconRect);
+        QRect textRect = option.rect.adjusted(30, 0, -7, 0);
+        p->setFont(opt.font);
+        p->setPen(foreground);
+        p->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
+                    QFontMetrics(opt.font).elidedText(opt.text, Qt::ElideRight, textRect.width()));
+        p->restore();
+    }
+};
 }
 
 CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
@@ -2903,15 +2735,7 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     liveColorPickers().append(this);
     setObjectName(u"CockpitColorPickerWidget"_qs);
     setFocusPolicy(Qt::StrongFocus);
-    setStyleSheet(
-        u"QWidget#CockpitColorPickerWidget { background: #1c2128; color: #e6edf3; } "
-        "QToolButton { background: #262c34; color: #c9d1d9; border: 1px solid #373e47; border-radius: 6px; padding: 3px 7px; font-size: 11px; font-weight: 600; } "
-        "QToolButton:hover { background: #2f3640; color: #ffffff; } "
-        "QToolButton:checked { background: #0b5b75; color: #ffffff; border-color: #1f8fb3; } "
-        "QLineEdit { background: #161b22; color: #e6edf3; border: 1px solid #373e47; border-radius: 6px; padding: 4px 8px; font-size: 12px; } "
-        "QListWidget { background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; } "
-        "QListWidget::item { padding: 4px 6px; border-radius: 4px; } "
-        "QListWidget::item:selected, QListWidget::item:hover { background: #0b5b75; color: #ffffff; }"_qs);
+    applyPanelTheme();
 
     d->resetGuard = new DatabaseResetGuard(this,
         [this]() { // drop
@@ -2936,7 +2760,7 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     hdrLay->setContentsMargins(0, 0, 0, 0);
     hdrLay->setSpacing(4);
 
-    // Row 1: Known/All + Wheel | Groups | List + ⚙
+    // Row 1: Known/All + ⚙
     auto *topBar = new QHBoxLayout();
     d->headerTopBar = topBar;
     topBar->setContentsMargins(0, 0, 0, 0);
@@ -2951,7 +2775,6 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
         d->knownAllBtn->setText(all ? tr("All") : tr("Known"));
         Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerShowAll"_qs, all);
         d->rebuildQuickStrip();
-        d->rebuildWheelAndGroups();
         d->rebuildList();
         auto &pickers = liveColorPickers();
         pickers.removeIf([](const QPointer<CockpitColorPickerWidget> &p) { return p.isNull(); });
@@ -2966,7 +2789,6 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
                     other->d->knownAllBtn->setText(all ? tr("All") : tr("Known"));
                 }
                 other->d->rebuildQuickStrip();
-                other->d->rebuildWheelAndGroups();
                 other->d->rebuildList();
             }
         }
@@ -2974,32 +2796,13 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     topBar->addWidget(d->knownAllBtn);
     topBar->addStretch(1);
 
-    d->wheelModeBtn = new QToolButton(this);
-    d->wheelModeBtn->setObjectName(u"CockpitColorWheelBtn"_qs);
-    d->wheelModeBtn->setText(tr("Wheel"));
-    d->wheelModeBtn->setCheckable(true);
-
-    d->groupsModeBtn = new QToolButton(this);
-    d->groupsModeBtn->setObjectName(u"CockpitColorGroupsBtn"_qs);
-    d->groupsModeBtn->setText(tr("Groups"));
-    d->groupsModeBtn->setCheckable(true);
-
-    d->listModeBtn = new QToolButton(this);
-    d->listModeBtn->setObjectName(u"CockpitColorListBtn"_qs);
-    d->listModeBtn->setText(tr("List"));
-    d->listModeBtn->setCheckable(true);
-
-    connect(d->wheelModeBtn, &QToolButton::clicked, this, [this]() { d->setMode(Impl::ModeWheel); });
-    connect(d->groupsModeBtn, &QToolButton::clicked, this, [this]() { d->setMode(Impl::ModeGroups); });
-    connect(d->listModeBtn, &QToolButton::clicked, this, [this]() { d->setMode(Impl::ModeList); });
-    topBar->addWidget(d->wheelModeBtn);
-    topBar->addWidget(d->groupsModeBtn);
-    topBar->addWidget(d->listModeBtn);
     d->customizeBtn = new QToolButton(this);
     d->customizeBtn->setObjectName(u"CockpitColorCustomizeBtn"_qs);
     d->customizeBtn->setText(u"⚙"_qs);
     d->customizeBtn->setToolTip(tr("Customize Smart Colors sections"));
     d->customizeBtn->setPopupMode(QToolButton::InstantPopup);
+    // Hide the leftover menu arrow. The gear still opens the customize menu.
+    applyColorGearStyle(d->customizeBtn);
     auto *custMenu = new QMenu(d->customizeBtn);
     custMenu->setObjectName(u"CockpitColorCustomizeMenu"_qs);
     auto addToggle = [this, custMenu](const QString &label, const QString &key, const QString &obj) {
@@ -3040,7 +2843,7 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
         refreshSmartSections();
     });
     d->customizeBtn->setMenu(custMenu);
-    for (auto *tb : { d->knownAllBtn, d->wheelModeBtn, d->groupsModeBtn, d->listModeBtn, d->customizeBtn }) {
+    for (auto *tb : { d->knownAllBtn, d->customizeBtn }) {
         if (tb)
             tb->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     }
@@ -3183,73 +2986,7 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
 
     d->stack = new QStackedWidget(this);
 
-    // Page 0: Responsive Radial Wheel
-    auto *wheelPage = new QWidget(d->stack);
-    auto *wheelLay = new QVBoxLayout(wheelPage);
-    wheelLay->setContentsMargins(0, 0, 0, 0);
-    wheelLay->setSpacing(2);
-    d->radialWheel = new CockpitRadialColorWheelWidget(wheelPage);
-    d->radialWheel->onFamilyClicked = [this](ColorTintFamily fam) {
-        d->activeFamily = fam;
-        d->updateFamilyButtons();
-        d->rebuildWheelAndGroups();
-    };
-    d->radialWheel->onColorClicked = [this](const BrickLink::Color *col) { d->pickColor(col); };
-    d->radialWheel->onColorHovered = [this](const BrickLink::Color *col, int cnt) { d->updateHoverReadout(col, cnt); };
-    wheelLay->addWidget(d->radialWheel, 1);
-    d->stack->addWidget(wheelPage);
-
-    // Page 1: Groups
-    auto *groupsPage = new QWidget(d->stack);
-    auto *groupsLay = new QVBoxLayout(groupsPage);
-    groupsLay->setContentsMargins(0, 0, 0, 0);
-    groupsLay->setSpacing(8);
-    auto *famGrid = new QGridLayout();
-    famGrid->setContentsMargins(0, 0, 0, 0);
-    famGrid->setHorizontalSpacing(4);
-    famGrid->setVerticalSpacing(4);
-    for (int i = 0; i < int(ColorTintFamily::Count); ++i) {
-        const auto &meta = kTintFamilies[i];
-        auto *fb = new QToolButton(groupsPage);
-        fb->setObjectName(u"CockpitColorFamily_"_qs + QString::fromLatin1(meta.label));
-        fb->setText(QString::fromLatin1(meta.label));
-        fb->setCheckable(true);
-        if (meta.family == ColorTintFamily::WBGrays) {
-            fb->setIcon(makeSplitWBIcon(11));
-            fb->setIconSize(QSize(11, 11));
-        } else {
-            QPixmap dot(10, 10);
-            dot.fill(Qt::transparent);
-            QPainter dp(&dot);
-            dp.setRenderHint(QPainter::Antialiasing, true);
-            dp.setPen(Qt::NoPen);
-            dp.setBrush(QColor(QString::fromLatin1(meta.dotHex)));
-            dp.drawEllipse(1, 1, 8, 8);
-            fb->setIcon(QIcon(dot));
-            fb->setIconSize(QSize(10, 10));
-        }
-        fb->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        fb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        connect(fb, &QToolButton::clicked, this, [this, fam = meta.family]() {
-            d->activeFamily = fam;
-            d->updateFamilyButtons();
-            d->rebuildWheelAndGroups();
-        });
-        d->familyButtons.append(fb);
-        famGrid->addWidget(fb, i / 4, i % 4);
-    }
-    groupsLay->addLayout(famGrid);
-
-    d->swatchContainer = new QWidget(groupsPage);
-    d->swatchGrid = new QGridLayout(d->swatchContainer);
-    d->swatchGrid->setContentsMargins(0, 2, 0, 2);
-    d->swatchGrid->setHorizontalSpacing(6);
-    d->swatchGrid->setVerticalSpacing(6);
-    groupsLay->addWidget(d->swatchContainer);
-    groupsLay->addStretch(1);
-    d->stack->addWidget(groupsPage);
-
-    // Page 2: List
+    // The per-part color list is the only view.
     auto *listPage = new QWidget(d->stack);
     auto *listLay = new QVBoxLayout(listPage);
     listLay->setContentsMargins(0, 0, 0, 0);
@@ -3258,6 +2995,10 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
 
     d->listWidget = new QListWidget(listPage);
     d->listWidget->setObjectName(u"CockpitColorListWidget"_qs);
+    d->listWidget->setItemDelegate(new CockpitColorListDelegate(d->listWidget));
+    d->listWidget->setMouseTracking(true);
+    d->listWidget->viewport()->setAttribute(Qt::WA_Hover, true);
+    d->listWidget->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     d->listWidget->setMinimumHeight(210);
     connect(d->listWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
         if (!it)
@@ -3271,14 +3012,6 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
 
     root->addWidget(d->stack, 1);
 
-    // Bottom 1-line hover readout bar
-    d->hoverReadout = new QLabel(this);
-    d->hoverReadout->setObjectName(u"CockpitColorHoverReadout"_qs);
-    d->hoverReadout->setTextFormat(Qt::RichText);
-    d->hoverReadout->setFixedHeight(26);
-    d->hoverReadout->setStyleSheet(
-        u"QLabel { background: #161b22; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 3px 8px; font-size: 12px; }"_qs);
-    root->addWidget(d->hoverReadout);
     d->rootLayout->addWidget(d->verticalBody, 1);
 
     // Multi-row wrapping swatch grid (shown when docked Top/Bottom)
@@ -3296,21 +3029,27 @@ CockpitColorPickerWidget::CockpitColorPickerWidget(QWidget *parent)
     d->horizStripScroll->setVisible(false);
     d->rootLayout->addWidget(d->horizStripScroll, 1);
 
-    const QString savedMode = Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, u"wheel"_qs).toString();
-    Impl::Mode initMode = Impl::ModeWheel;
-    if (savedMode == u"groups"_qs)
-        initMode = Impl::ModeGroups;
-    else if (savedMode == u"list"_qs)
-        initMode = Impl::ModeList;
-    d->setMode(initMode);
-    d->updateHoverReadout(nullptr, 0);
+    d->useListMode();
 }
 
 CockpitColorPickerWidget::~CockpitColorPickerWidget() = default;
 
+void CockpitColorPickerWidget::scrollToCurrentColor()
+{
+    if (d && !d->isDatabaseResetting())
+        d->scrollToCurrent();
+}
+
 void CockpitColorPickerWidget::setCloseOnPick(bool closeOnPick)
 {
     d->closeOnPick = closeOnPick;
+}
+
+void CockpitColorPickerWidget::changeEvent(QEvent *event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::PaletteChange)
+        applyPanelTheme();
 }
 
 void CockpitColorPickerWidget::setHorizontalMode(bool horizontal)
@@ -3348,17 +3087,11 @@ void CockpitColorPickerWidget::setHorizontalMode(bool horizontal)
     }
     if (d->customizeBtn) {
         d->customizeBtn->setVisible(true);
-        d->customizeBtn->setStyleSheet(horizontal
-            ? u"QToolButton::menu-indicator { image: none; width: 0px; }"_qs
-            : QString());
+        applyColorGearStyle(d->customizeBtn);
     }
     // Keep the sidebar Colors layout when the dock is on the bottom shelf.
     // The chip strip hid that layout and drew shorthand labels in a pale color
     // on a light chip, which became white and unreadable on hover.
-    for (auto *tb : { d->wheelModeBtn, d->groupsModeBtn, d->listModeBtn }) {
-        if (tb)
-            tb->setVisible(true);
-    }
     if (d->verticalBody)
         d->verticalBody->setVisible(true);
     if (d->horizStripScroll)
@@ -3372,8 +3105,6 @@ bool CockpitColorPickerWidget::isHorizontalMode() const
 
 void CockpitColorPickerWidget::handleTypeToFilter(const QString &text)
 {
-    if (d->stack->currentIndex() != Impl::ModeList)
-        d->setMode(Impl::ModeList);
     d->searchEdit->setFocus();
     d->searchEdit->setText(d->searchEdit->text() + text);
 }
@@ -3389,7 +3120,7 @@ void CockpitColorPickerWidget::setTarget(View *view, BrickLink::Lot *lot)
     d->setCounts.clear();
     d->knownWithSets.clear();
     d->mostCommon = nullptr;
-    d->suggested = (view && lot) ? view->suggestedColorForLot(lot) : nullptr;
+    d->suggested = (view && lot) ? colorRecommendation(view, lot) : nullptr;
 
     const BrickLink::Item *item = lot ? lot->item() : nullptr;
     if (item) {
@@ -3399,7 +3130,7 @@ void CockpitColorPickerWidget::setTarget(View *view, BrickLink::Lot *lot)
             if (it.key() && it.key()->id() != 0) {
                 const int cnt = static_cast<int>(it.value().size());
                 d->setCounts.insert(it.key(), cnt);
-                if (cnt > 0) {
+                if (cnt > 0 && item->knownColors().contains(it.key())) {
                     d->knownWithSets.append(it.key());
                     if (cnt > bestCount) {
                         bestCount = cnt;
@@ -3410,16 +3141,20 @@ void CockpitColorPickerWidget::setTarget(View *view, BrickLink::Lot *lot)
         }
     }
 
+    if (item) {
+        for (const auto *c : item->knownColors()) {
+            if (c && c->id() != 0 && !d->knownWithSets.contains(c))
+                d->knownWithSets.append(c);
+        }
+    }
+
     if (item && View::itemUsesNotApplicableColor(item)) {
         if (const auto *na = BrickLink::core()->color(0); na && !d->knownWithSets.contains(na))
             d->knownWithSets.append(na);
     }
 
     if (item) {
-        for (const auto *obs : View::observedColorsForItem(item)) {
-            if (obs && !d->knownWithSets.contains(obs))
-                d->knownWithSets.append(obs);
-        }
+
     }
 
     // Strict Known vs All: honor synced preference, but if the part has 0 colors with setCount > 0, auto-switch to All so never empty
@@ -3430,26 +3165,10 @@ void CockpitColorPickerWidget::setTarget(View *view, BrickLink::Lot *lot)
     d->knownAllBtn->setText(d->showAll ? tr("All") : tr("Known"));
     d->knownAllBtn->blockSignals(false);
 
-    const BrickLink::Color *focusCol = (lot && lot->color() && lot->color()->id() != 0)
-        ? lot->color()
-        : (d->suggested ? d->suggested : d->mostCommon);
-    d->activeFamily = focusCol ? classifyColorFamily(focusCol) : ColorTintFamily::Blues;
-
-    // Sync saved mode
-    const QString savedMode = Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs, u"wheel"_qs).toString();
-    Impl::Mode m = Impl::ModeWheel;
-    if (savedMode == u"groups"_qs)
-        m = Impl::ModeGroups;
-    else if (savedMode == u"list"_qs)
-        m = Impl::ModeList;
-    d->setMode(m);
-
-    d->updateFamilyButtons();
+    d->useListMode();
     d->rebuildRecommendedBar();
     d->rebuildQuickStrip();
-    d->rebuildWheelAndGroups();
     d->rebuildList();
-    d->updateHoverReadout(focusCol, focusCol ? d->setCountFor(focusCol) : 0);
     refreshSmartSections();
 }
 
@@ -3462,6 +3181,8 @@ public:
         : QFrame(parent, Qt::Popup | Qt::FramelessWindowHint)
     {
         setObjectName(u"CockpitColorWheelPopup"_qs);
+        setProperty("BrickStoreScrollOnly", true);
+        ScrollOnlyWheelGuard::install();
         setAttribute(Qt::WA_DeleteOnClose);
         setFixedWidth(412);
         setStyleSheet(u"QFrame#CockpitColorWheelPopup { background: #1c2128; border: 1px solid #373e47; border-radius: 10px; }"_qs);
@@ -3474,9 +3195,44 @@ public:
         lay->addWidget(m_picker);
 
         connect(m_picker, &CockpitColorPickerWidget::colorPicked, this, [this]() { close(); });
+        installEventFilter(this);
+        const auto kids = findChildren<QWidget *>();
+        for (QWidget *child : kids)
+            child->installEventFilter(this);
+    }
+
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::Wheel) {
+            auto *wheel = static_cast<QWheelEvent *>(event);
+            QWidget *under = nullptr;
+            if (auto *w = qobject_cast<QWidget *>(watched)) {
+                if (w == this || isAncestorOf(w))
+                    under = w;
+            }
+            for (QWidget *w = under; w; w = w->parentWidget()) {
+                if (auto *area = qobject_cast<QAbstractScrollArea *>(w)) {
+                    ScrollOnlyWheelGuard::scroll(area, wheel);
+                    break;
+                }
+                if (w == this)
+                    break;
+            }
+            event->accept();
+            return true;
+        }
+        if (event->type() == QEvent::Show && watched == this) {
+            QTimer::singleShot(0, this, [this]() { m_picker->scrollToCurrentColor(); });
+        }
+        return QFrame::eventFilter(watched, event);
     }
 
 protected:
+    void wheelEvent(QWheelEvent *e) override
+    {
+        e->accept();
+    }
+
     void keyPressEvent(QKeyEvent *e) override
     {
         if (e->key() == Qt::Key_Escape) {
@@ -3508,6 +3264,61 @@ private:
 };
 
 } // namespace
+
+
+bool View::stepCockpitColorByWheel(const QModelIndex &index, int direction)
+{
+    if (!m_model || !index.isValid() || direction == 0)
+        return false;
+    BrickLink::Lot *lot = m_model->lot(index);
+    if (!lot || !lot->item())
+        return false;
+    if (lot->itemType() && !lot->itemType()->hasColors())
+        return false;
+
+    const BrickLink::Item *item = lot->item();
+    QVector<const BrickLink::Color *> known;
+    for (const auto *c : item->knownColors()) {
+        if (c && c->id() != 0 && !known.contains(c))
+            known.append(c);
+    }
+    if (known.size() <= 1)
+        return false;
+    std::sort(known.begin(), known.end(), [item](const BrickLink::Color *a, const BrickLink::Color *b) {
+        const int ca = View::colorSetCount(item, a);
+        const int cb = View::colorSetCount(item, b);
+        if (ca != cb)
+            return ca > cb;
+        return a->name().compare(b->name(), Qt::CaseInsensitive) < 0;
+    });
+
+    QVector<const BrickLink::Color *> ordered;
+    const BrickLink::Color *recommended = suggestedColorForLot(lot);
+    if (recommended && known.contains(recommended))
+        ordered.append(recommended);
+    else
+        recommended = known.constFirst();
+    for (const auto *c : std::as_const(known)) {
+        if (!ordered.contains(c))
+            ordered.append(c);
+    }
+
+    const BrickLink::Color *current = lot->color();
+    const int at = ordered.indexOf(current);
+    const BrickLink::Color *next = nullptr;
+    if (at < 0) {
+        next = recommended;
+    } else {
+        const int n = int(ordered.size());
+        next = ordered.at((at + (direction > 0 ? 1 : -1) + n) % n);
+    }
+    if (!next || next == current)
+        return false;
+    BrickLink::Lot updated(*lot);
+    updated.setColor(next);
+    m_model->changeLot(lot, updated);
+    return true;
+}
 
 void View::showQuickColorPopup(const QModelIndex &index)
 {
@@ -3724,6 +3535,8 @@ public:
     {
         setAttribute(Qt::WA_DeleteOnClose);
         setObjectName(u"AltPartGridPopup"_qs);
+        setProperty("BrickStoreScrollOnly", true);
+        setFocusPolicy(Qt::StrongFocus);
         const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
         setStyleSheet(isDark
             ? u"QFrame#AltPartGridPopup { background: #22272e; border: 1px solid #373e47; border-radius: 8px; }"_qs
@@ -3755,11 +3568,15 @@ public:
         m_scroll = new QScrollArea(this);
         m_scroll->setWidgetResizable(true);
         m_scroll->setFrameShape(QFrame::NoFrame);
-        m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        m_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+        m_scroll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+        outer->setSizeConstraint(QLayout::SetNoConstraint);
         m_host = new QWidget(m_scroll);
         m_grid = new QGridLayout(m_host);
         m_grid->setContentsMargins(0, 0, 0, 0);
         m_grid->setSpacing(AltPopupSpacing);
+        m_grid->setAlignment(Qt::AlignLeft | Qt::AlignTop);
         m_scroll->setWidget(m_host);
         m_scroll->viewport()->installEventFilter(this);
         m_host->installEventFilter(this);
@@ -3813,8 +3630,50 @@ public:
                         tile, [refreshIcon]() { refreshIcon(); });
             }
             tile->installEventFilter(this);
-            connect(tile, &QToolButton::clicked, this, [this, cand]() {
-                applyCandidate(cand, true);
+            connect(tile, &QToolButton::clicked, this, [this, i]() {
+                highlight(i);
+            });
+            tile->setFocusPolicy(Qt::StrongFocus);
+            tile->setToolTip(tile->toolTip() + u"\n"_qs + tr("Click to highlight. Double-click or press Enter to use this part."));
+            auto *three = new QToolButton(tile);
+            three->setObjectName(u"AltPartTile3D"_qs);
+            three->setText(u"3D"_qs);
+            three->setAccessibleName(tr("Switch between 2D and 3D"));
+            three->setToolTip(tr("Click to switch between 2D and 3D. Drag the model to rotate it."));
+            three->setFocusPolicy(Qt::NoFocus);
+            three->setCursor(Qt::PointingHandCursor);
+            three->setCheckable(true);
+            three->setStyleSheet(u"QToolButton { background: #161b22; color: #e6edf3; border: 1px solid #475569; border-radius: 3px; font-size: 9px; padding: 0; }"
+                                 "QToolButton:checked { background: #1f6feb; color: white; }"_qs);
+            three->setFixedSize(24, 18);
+            three->move(tile->width() - 26, 2);
+            const SavedItem savedCand(cand);
+            const SavedColor savedCandColor(View::variantPictureColor(cand, lotColor));
+            connect(three, &QToolButton::clicked, tile, [tile, three, savedCand, savedCandColor]() {
+                if (PictureWidget::inline3D(tile)) {
+                    PictureWidget::closeInline3D(tile);
+                    return;
+                }
+                const auto *it = savedCand.resolve();
+                if (!it) {
+                    three->setChecked(false);
+                    return;
+                }
+                QPointer<QToolButton> button(three);
+                auto *overlay = PictureWidget::showInline3D(tile, tile->rect().adjusted(1, 1, -1, -1),
+                    it, savedCandColor.resolve(), [button]() {
+                        if (button)
+                            button->setChecked(false);
+                    });
+                three->setChecked(overlay != nullptr);
+                three->raise();
+            });
+            new EventFilter(tile, { QEvent::Resize }, [tile, three](QObject *, QEvent *) {
+                three->move(tile->width() - three->width() - 2, 2);
+                if (auto *overlay = PictureWidget::inline3D(tile))
+                    overlay->setGeometry(tile->rect().adjusted(1, 1, -1, -1));
+                three->raise();
+                return EventFilter::ContinueEventProcessing;
             });
             m_tiles.append(tile);
         }
@@ -3835,23 +3694,25 @@ public:
 
         applyTileSize();
 
-        // Restore popup size from explicit W/H keys, QSize key, or in-memory cache
-        const int cfgW = Config::inst()->value(u"MainWindow/SortingCockpit/AltPopupWidth"_qs, 0).toInt();
-        const int cfgH = Config::inst()->value(u"MainWindow/SortingCockpit/AltPopupHeight"_qs, 0).toInt();
-        QSize saved = (cfgW > 0 && cfgH > 0)
-            ? QSize(cfgW, cfgH)
-            : Config::inst()->value(u"MainWindow/SortingCockpit/AltPopupSize"_qs).toSize();
-        if ((!saved.isValid() || saved.width() <= 0 || saved.height() <= 0) && s_lastAltPopupSize.isValid())
-            saved = s_lastAltPopupSize;
-
-        const int n = static_cast<int>(m_tiles.size());
+        // Open at the size needed by these tiles. Previously saved sizes could leave
+        // a large empty area when fewer alternates were shown.
+        const int n = std::max(1, static_cast<int>(m_tiles.size()));
         const int cols = std::min(n, 4);
         const int rows = (n + cols - 1) / cols;
-        if (saved.isValid() && (saved.width() > 0) && (saved.height() > 0))
-            m_targetSize = saved.expandedTo(minimumSize());
-        else
-            m_targetSize = QSize(cols * (m_tile + AltPopupSpacing) + 34,
-                                 std::min(rows, 4) * (m_tile + AltPopupSpacing) + 64).expandedTo(minimumSize());
+        const int visibleRows = std::min(rows, 4);
+        const int scrollW = rows > visibleRows ? m_scroll->verticalScrollBar()->sizeHint().width() : 0;
+        if (rows <= visibleRows)
+            m_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        const int chromeW = 2 * (outer->contentsMargins().left()) + 2 * frameWidth();
+        const int chromeH = outer->contentsMargins().top() + outer->contentsMargins().bottom()
+                + std::max(18, m_slider->sizeHint().height())
+                + std::max(grip->sizeHint().height(), 12) + 2 * std::max(0, outer->spacing())
+                + 2 * frameWidth() + 4;
+        m_targetSize = QSize(cols * m_tile + (cols - 1) * AltPopupSpacing + chromeW + scrollW + 4,
+                             visibleRows * m_tile + (visibleRows - 1) * AltPopupSpacing
+                             + chromeH).expandedTo(QSize(220, 0)).expandedTo(minimumSize());
+        if (auto *scr = view->screen())
+            m_targetSize = m_targetSize.boundedTo(scr->availableGeometry().size() - QSize(16, 16));
         resize(m_targetSize);
         reflow();
     }
@@ -3863,19 +3724,14 @@ public:
         t = std::clamp(t, AltPopupMinTile, AltPopupMaxTile);
         if (t == m_tile)
             return;
-        const int old = m_tile;
+        Q_UNUSED(resizePopup);
         m_tile = t;
         if (m_slider->value() != t) {
             const QSignalBlocker b(m_slider);
             m_slider->setValue(t);
         }
         applyTileSize();
-        if (resizePopup) {
-            const double f = double(t) / double(old);
-            const QSize next = QSize(qRound(width() * f), qRound(height() * f)).expandedTo(minimumSize());
-            resize(next);
-            m_targetSize = next;
-        }
+        // Change only the tiles; keep the popup in place for the user.
         reflow();
         savePrefs();
     }
@@ -3933,46 +3789,73 @@ protected:
 
     bool eventFilter(QObject *watched, QEvent *e) override
     {
-        if (e->type() == QEvent::Wheel && watched != m_slider) {
+        const int tileIndex = m_tiles.indexOf(static_cast<QToolButton *>(
+            qobject_cast<QToolButton *>(watched)));
+        if (tileIndex >= 0 && e->type() == QEvent::MouseButtonDblClick) {
+            auto *me = static_cast<QMouseEvent *>(e);
+            if (me->button() == Qt::LeftButton) {
+                highlight(tileIndex);
+                commitHighlighted();
+                e->accept();
+                return true;
+            }
+        }
+        if ((e->type() == QEvent::KeyPress || e->type() == QEvent::ShortcutOverride)
+                && (watched == m_host || watched == m_scroll->viewport() || tileIndex >= 0)) {
+            if (handleKey(static_cast<QKeyEvent *>(e), e->type() == QEvent::ShortcutOverride)) {
+                e->accept();
+                return true;
+            }
+        }
+        if (e->type() == QEvent::Wheel) {
             auto *we = static_cast<QWheelEvent *>(e);
-            if (we->modifiers() & Qt::ControlModifier) {
-                const int dy = we->angleDelta().y();
-                if (dy != 0)
-                    setTileSize(m_tile + ((dy > 0) ? 12 : -12), true);
-                we->accept();
-                return true;
-            }
-            const int dy = we->angleDelta().y();
-            if (dy != 0) {
-                stepVariant(dy < 0 ? 1 : -1);
-                we->accept();
-                return true;
-            }
+            if (m_scroll)
+                ScrollOnlyWheelGuard::scroll(m_scroll, we);
+            we->accept();
+            return true;
         }
         return QFrame::eventFilter(watched, e);
     }
 
+    bool handleKey(QKeyEvent *e, bool overrideOnly = false)
+    {
+        if (e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
+            return false;
+        const int key = e->key();
+        if (key != Qt::Key_Return && key != Qt::Key_Enter && key != Qt::Key_Escape
+                && key != Qt::Key_Left && key != Qt::Key_Right
+                && key != Qt::Key_Up && key != Qt::Key_Down)
+            return false;
+        if (overrideOnly || (e->isAutoRepeat() && (key == Qt::Key_Return || key == Qt::Key_Enter)))
+            return true;
+        if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+            commitHighlighted();
+        } else if (key == Qt::Key_Escape) {
+            close();
+        } else {
+            int delta = (key == Qt::Key_Left || key == Qt::Key_Up) ? -1 : 1;
+            if (key == Qt::Key_Up || key == Qt::Key_Down)
+                delta *= std::max(1, m_cols);
+            const int next = std::clamp(highlightedIndex() + delta, 0, std::max(0, int(m_tiles.size()) - 1));
+            highlight(next);
+        }
+        return true;
+    }
+
+    void keyPressEvent(QKeyEvent *e) override
+    {
+        if (handleKey(e)) {
+            e->accept();
+            return;
+        }
+        QFrame::keyPressEvent(e);
+    }
+
     void wheelEvent(QWheelEvent *e) override
     {
-        // Keep scroll-wheel working normally over the Small/Large zoom slider
-        if (m_slider && m_slider->geometry().contains(e->position().toPoint())) {
-            QFrame::wheelEvent(e);
-            return;
-        }
-        if (e->modifiers() & Qt::ControlModifier) {
-            const int dy = e->angleDelta().y();
-            if (dy != 0)
-                setTileSize(m_tile + ((dy > 0) ? 12 : -12), true);
-            e->accept();
-            return;
-        }
-        const int dy = e->angleDelta().y();
-        if (dy != 0) {
-            stepVariant(dy < 0 ? 1 : -1);
-            e->accept();
-            return;
-        }
-        QFrame::wheelEvent(e);
+        if (m_scroll)
+            ScrollOnlyWheelGuard::scroll(m_scroll, e);
+        e->accept();
     }
 
     void applyCandidate(const BrickLink::Item *cand, bool closeAfter)
@@ -3993,22 +3876,46 @@ protected:
             refreshActiveTileHighlight();
     }
 
+    int highlightedIndex() const
+    {
+        if (m_highlighted >= 0)
+            return m_highlighted;
+        const int count = std::min(static_cast<int>(m_tiles.size()), static_cast<int>(m_items.size()));
+        for (int i = 0; i < count; ++i) {
+            if (m_lot && m_items.at(i) == m_lot->item())
+                return i;
+        }
+        return 0;
+    }
+
+    void highlight(int index)
+    {
+        if (index < 0 || index >= m_tiles.size())
+            return;
+        m_highlighted = index;
+        refreshActiveTileHighlight();
+        m_tiles.at(index)->setFocus(Qt::OtherFocusReason);
+        if (m_scroll)
+            m_scroll->ensureWidgetVisible(m_tiles.at(index), 8, 8);
+    }
+
+    void commitHighlighted()
+    {
+        if (!isVisible())
+            return;
+        const int i = highlightedIndex();
+        if (i >= 0 && i < m_items.size())
+            applyCandidate(m_items.at(i), true);
+    }
+
     void stepVariant(int delta)
     {
         const int count = std::min(static_cast<int>(m_tiles.size()), static_cast<int>(m_items.size()));
         if (count <= 1 || !m_lot)
             return;
-        int cur = 0;
-        for (int i = 0; i < count; ++i) {
-            if (m_items.at(i) == m_lot->item()) {
-                cur = i;
-                break;
-            }
-        }
-        const int next = (cur + delta % count + count) % count;
-        applyCandidate(m_items.at(next), false);
-        if (m_scroll && next < m_tiles.size())
-            m_scroll->ensureWidgetVisible(m_tiles.at(next), 8, 8);
+        const int cur = highlightedIndex();
+        const int next = ((cur + delta) % count + count) % count;
+        highlight(next);
     }
 
     void refreshActiveTileHighlight()
@@ -4016,7 +3923,9 @@ protected:
         const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
         const int count = std::min(static_cast<int>(m_tiles.size()), static_cast<int>(m_items.size()));
         for (int i = 0; i < count; ++i) {
-            const bool current = m_lot && (m_items.at(i) == m_lot->item());
+            const bool current = m_highlighted >= 0 ? i == m_highlighted
+                                                    : (m_lot && m_items.at(i) == m_lot->item());
+            m_tiles.at(i)->setProperty("highlighted", current);
             m_tiles.at(i)->setStyleSheet(QStringLiteral(
                 "QToolButton { background: %1; border: %2px solid %3; border-radius: 6px; font-size: 9px; color: %4; padding: 1px; }"
                 "QToolButton:hover { border-color: #EEAC28; }")
@@ -4084,11 +3993,12 @@ private:
     QSize m_targetSize;
     bool m_restoring = true;
     bool m_closedNotified = false;
+    int m_highlighted = -1;
 };
 
 } // namespace
 
-void View::showAlternatePartPopup(const QModelIndex &index)
+void View::showAlternatePartPopup(const QModelIndex &index, int delayedMs)
 {
     if (!m_table || !m_model || !index.isValid())
         return;
@@ -4098,7 +4008,7 @@ void View::showAlternatePartPopup(const QModelIndex &index)
 
     // Clicking the exact same image cell right after its popout closed toggles it closed
     // instead of immediately reopening it.
-    if ((lot == m_lastAltPopupLot) && m_lastAltPopupClosed.isValid() && (m_lastAltPopupClosed.elapsed() < 350)) {
+    if ((lot == m_lastAltPopupLot) && m_lastAltPopupClosed.isValid() && (m_lastAltPopupClosed.elapsed() < 350 + delayedMs)) {
         m_lastAltPopupLot = nullptr;
         return;
     }
@@ -4111,9 +4021,34 @@ void View::showAlternatePartPopup(const QModelIndex &index)
         m_lastAltPopupLot = closedLot;
         m_lastAltPopupClosed.restart();
     });
-    const QPoint pos = m_table->viewport()->mapToGlobal(m_table->visualRect(index).bottomLeft());
+    const QRect cell = m_table->visualRect(index);
+    const QPoint top = m_table->viewport()->mapToGlobal(cell.topLeft());
+    QPoint pos = m_table->viewport()->mapToGlobal(cell.bottomLeft());
+    QScreen *screen = QGuiApplication::screenAt(m_table->viewport()->mapToGlobal(cell.center()));
+    if (!screen)
+        screen = m_table->screen();
+    if (screen) {
+        const QRect avail = screen->availableGeometry();
+        const QSize size = popup->frameGeometry().size().expandedTo(popup->size());
+        const int maxX = std::max(avail.left(), avail.right() - size.width() + 1);
+        const int maxY = std::max(avail.top(), avail.bottom() - size.height() + 1);
+        pos.setX(std::clamp(pos.x(), avail.left(), maxX));
+        if (pos.y() + size.height() - 1 > avail.bottom()) {
+            const int above = top.y() - size.height() - 1;
+            if (above >= avail.top()) {
+                pos.setY(above);
+            } else {
+                const int roomAbove = top.y() - avail.top();
+                const int roomBelow = avail.bottom() - pos.y() + 1;
+                if (roomAbove > roomBelow)
+                    pos.setY(above);
+            }
+        }
+        pos.setY(std::clamp(pos.y(), avail.top(), maxY));
+    }
     popup->move(pos);
     popup->show();
+    popup->setFocus(Qt::PopupFocusReason);
 }
 
 void View::updateLayoutGeometry()
@@ -4277,6 +4212,7 @@ bool View::isTableRowHidden(int row) const
 
 void View::rebuildGroups()
 {
+    ADD_PERF("view_refresh");
     if (!m_model || !m_groupListLayout || !m_groupListScroll)
         return;
 
@@ -4408,6 +4344,7 @@ void View::rebuildGroups()
 
 void View::applyGroupRowVisibility()
 {
+    ADD_PERF("view_refresh");
     if (!m_table || !m_model)
         return;
 
@@ -4471,6 +4408,30 @@ void View::repositionBlockOverlay()
 
 EventFilter::Result View::zoomFilter(QObject *o, QEvent *e)
 {
+    if ((e->type() == QEvent::Wheel) && (o == m_table->viewport()) && m_cockpitMode && m_table && m_model) {
+        auto *we = static_cast<QWheelEvent *>(e);
+        if (we->modifiers() == Qt::NoModifier && !QApplication::activePopupWidget()) {
+            const QModelIndex under = m_table->indexAt(we->position().toPoint());
+            const QModelIndex current = m_table->currentIndex();
+            int dy = we->angleDelta().y();
+            if (dy == 0)
+                dy = we->pixelDelta().y();
+            const bool sameCell = under.isValid() && current.isValid()
+                && under.row() == current.row() && under.column() == current.column();
+            if (sameCell && dy != 0 && under.column() == DocumentModel::Quantity) {
+                if (BrickLink::Lot *lot = m_model->lot(under)) {
+                    stepLotQuantity(lot, dy > 0 ? +1 : -1);
+                    e->accept();
+                    return EventFilter::StopEventProcessing;
+                }
+            }
+            if (sameCell && dy != 0 && under.column() == DocumentModel::Color) {
+                stepCockpitColorByWheel(under, dy > 0 ? -1 : +1);
+                e->accept();
+                return EventFilter::StopEventProcessing;
+            }
+        }
+    }
     if ((e->type() == QEvent::Wheel) && (o == m_table->viewport())) {
         const auto *we = static_cast<QWheelEvent *>(e);
         if (we->modifiers() == Qt::ControlModifier) {
@@ -4773,6 +4734,14 @@ bool View::confirmDrawerBeforeAdd()
     edit->setPlaceholderText(tr("Drawer code, e.g. a0001-1a"));
     edit->setAccessibleName(tr("Drawer code"));
     lay->addWidget(edit);
+    QString scannedDrawer;
+    if (drawerScannerFactory()) {
+        drawerScannerFactory()(&dlg, lay, -1, [edit, &dlg, &scannedDrawer](const QString &code) {
+            edit->setText(code);
+            scannedDrawer = code;
+            dlg.accept();
+        });
+    }
 
     auto *buttons = new QDialogButtonBox(&dlg);
     auto *setBtn = buttons->addButton(tr("Set Drawer && Add"), QDialogButtonBox::AcceptRole);
@@ -4815,6 +4784,13 @@ bool View::confirmDrawerBeforeAdd()
         }
     }
 
+    if (!scannedDrawer.isEmpty()) {
+        if (s_drawerApplier)
+            s_drawerApplier(this, scannedDrawer);
+        else
+            setActiveDrawer(scannedDrawer);
+        return !m_activeDrawer.isEmpty();
+    }
     if (choice == 3)
         return !m_activeDrawer.isEmpty();
     if (choice == 1) {
@@ -4838,6 +4814,10 @@ void View::selectLot(BrickLink::Lot *lot)
         return;
     m_table->setCurrentIndex(idx);
     m_table->selectionModel()->select(idx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    if (ScanFlyUp::holdScroll(this) && !ScanFlyUp::rowVisible(m_table, m_model, lot)) {
+        setProperty("FlyUpDeferredScroll", true);
+        return;
+    }
     m_table->scrollTo(idx);
 }
 
@@ -5011,10 +4991,12 @@ bool View::eventFilter(QObject *watched, QEvent *event)
                 bool pointing = false;
                 if (const auto *lot = m_model->lot(idx); lot && lot->item()) {
                     if (idx.column() == DocumentModel::Picture) {
-                        pointing = (variantCountForLot(lot) > 0);
+                        pointing = true;
                     } else if (idx.column() == DocumentModel::Description && m_delegate) {
                         const bool hasMinifig = (lot->item()->itemTypeId() == 'M' && lot->item()->hasInventory());
                         pointing = m_delegate->seeSimilarButtonRect(m_table->visualRect(idx), hasMinifig).contains(me->pos());
+                        if (pointing != (m_table->viewport()->cursor().shape() == Qt::PointingHandCursor))
+                            m_table->viewport()->update(m_table->visualRect(idx));
                     }
                 }
                 m_table->viewport()->setCursor(pointing ? Qt::PointingHandCursor : Qt::ArrowCursor);
@@ -5476,20 +5458,11 @@ void View::repositionMinifigBreakdownPanel()
         closeMinifigBreakdown();
         return;
     }
-    const QRect cellVp = m_table->visualRect(idx);
-    const QPoint topLeftInView = m_table->viewport()->mapTo(this, cellVp.bottomLeft());
-    const int panelW = std::clamp(width() - 36, 360, 560);
-    const int partCount = std::max(1, m_minifigBreakdownPanel->property("partCount").toInt());
-    const int idealH = 44 + partCount * 62 + 16;
-    const int maxH = std::min(380, std::max(180, height() - 40));
-    const int panelH = std::clamp(idealH, 110, maxH);
-    int x = std::clamp(topLeftInView.x(), 12, std::max(12, width() - panelW - 12));
-    int y = topLeftInView.y() + 2;
-    if (y + panelH > height() - 12) {
-        const QPoint aboveInView = m_table->viewport()->mapTo(this, cellVp.topLeft());
-        y = std::max(12, aboveInView.y() - panelH - 2);
-    }
-    m_minifigBreakdownPanel->setGeometry(x, y, panelW, panelH);
+    // Keep the user's chosen size and position when the table scrolls or changes size.
+    auto *layout = static_cast<MinifigBreakdownLayout *>(
+        m_minifigBreakdownPanel->findChild<QObject *>(u"MinifigBreakdownLayout"_qs, Qt::FindDirectChildrenOnly));
+    if (layout && !m_minifigBreakdownPanel->property("placed").toBool())
+        layout->fit();
     m_minifigBreakdownPanel->raise();
 }
 
@@ -5513,38 +5486,39 @@ void View::toggleMinifigBreakdown(BrickLink::Lot *lot)
     }
 
     const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
-    auto *panel = new QFrame(this);
+    auto *panel = new QFrame(this, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
     panel->setObjectName(u"CockpitMinifigBreakdownPanel"_qs);
+    panel->setWindowTitle(tr("Minifig parts — %1").arg(QString::fromLatin1(lot->item()->id())));
     panel->setFrameShape(QFrame::NoFrame);
     panel->setStyleSheet(isDark
         ? QStringLiteral(
-            "QFrame#CockpitMinifigBreakdownPanel { background: #1c2128; border: 1px solid #388bfd; border-radius: 10px; }"
-            "QLabel#CockpitMinifigHeaderTitle { color: #e6edf3; font-size: 12px; font-weight: 700; }"
-            "QLabel#CockpitMinifigBadge { background: #1f334d; color: #79c0ff; border-radius: 6px; padding: 2px 7px; font-size: 10px; font-weight: 700; }"
-            "QLabel#CockpitMinifigReadOnly { background: #262c36; color: #8b949e; border-radius: 6px; padding: 2px 7px; font-size: 10px; }"
+            "QFrame#CockpitMinifigBreakdownPanel { background: #1c2128; border: 1px solid #388bfd; }"
+            "QLabel#CockpitMinifigHeaderTitle { color: #e6edf3; font-size: 14px; font-weight: 700; }"
+            "QLabel#CockpitMinifigBadge { background: #1f334d; color: #79c0ff; border-radius: 6px; padding: 2px 7px; font-size: 14px; font-weight: 700; }"
+            "QLabel#CockpitMinifigReadOnly { background: #262c36; color: #8b949e; border-radius: 6px; padding: 2px 7px; font-size: 12px; }"
             "QToolButton#CockpitMinifigCollapseBtn { background: #262c36; color: #e6edf3; border: 1px solid #3d444d; border-radius: 6px; padding: 2px 9px; font-weight: 700; }"
             "QToolButton#CockpitMinifigCollapseBtn:hover { background: #30363d; }"
             "QFrame#CockpitMinifigPartRow { background: #161b22; border: 1px solid #2d333b; border-radius: 7px; }"
-            "QLabel#CockpitMinifigPartId { color: #79c0ff; font-size: 11px; font-weight: 700; }"
-            "QLabel#CockpitMinifigPartName { color: #e6edf3; font-size: 11px; }"
-            "QLabel#CockpitMinifigPartColor { color: #8b949e; font-size: 10px; }"
-            "QLabel#CockpitMinifigPartQty { background: #262c36; color: #EEAC28; border-radius: 5px; padding: 2px 6px; font-size: 11px; font-weight: 700; }")
+            "QLabel#CockpitMinifigPartId { color: #79c0ff; font-size: 13px; font-weight: 700; }"
+            "QLabel#CockpitMinifigPartName { color: #e6edf3; font-size: 13px; }"
+            "QLabel#CockpitMinifigPartColor { color: #8b949e; font-size: 12px; }"
+            "QLabel#CockpitMinifigPartQty { background: #262c36; color: #EEAC28; border-radius: 5px; padding: 2px 6px; font-size: 13px; font-weight: 700; }")
         : QStringLiteral(
-            "QFrame#CockpitMinifigBreakdownPanel { background: #ffffff; border: 1px solid #2563eb; border-radius: 10px; }"
-            "QLabel#CockpitMinifigHeaderTitle { color: #0f172a; font-size: 12px; font-weight: 700; }"
-            "QLabel#CockpitMinifigBadge { background: #dbeafe; color: #1d4ed8; border-radius: 6px; padding: 2px 7px; font-size: 10px; font-weight: 700; }"
-            "QLabel#CockpitMinifigReadOnly { background: #f1f5f9; color: #64748b; border-radius: 6px; padding: 2px 7px; font-size: 10px; }"
+            "QFrame#CockpitMinifigBreakdownPanel { background: #ffffff; border: 1px solid #2563eb; }"
+            "QLabel#CockpitMinifigHeaderTitle { color: #0f172a; font-size: 14px; font-weight: 700; }"
+            "QLabel#CockpitMinifigBadge { background: #dbeafe; color: #1d4ed8; border-radius: 6px; padding: 2px 7px; font-size: 14px; font-weight: 700; }"
+            "QLabel#CockpitMinifigReadOnly { background: #f1f5f9; color: #64748b; border-radius: 6px; padding: 2px 7px; font-size: 12px; }"
             "QToolButton#CockpitMinifigCollapseBtn { background: #f1f5f9; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 6px; padding: 2px 9px; font-weight: 700; }"
             "QToolButton#CockpitMinifigCollapseBtn:hover { background: #e2e8f0; }"
             "QFrame#CockpitMinifigPartRow { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 7px; }"
-            "QLabel#CockpitMinifigPartId { color: #1d4ed8; font-size: 11px; font-weight: 700; }"
-            "QLabel#CockpitMinifigPartName { color: #0f172a; font-size: 11px; }"
-            "QLabel#CockpitMinifigPartColor { color: #475569; font-size: 10px; }"
-            "QLabel#CockpitMinifigPartQty { background: #fef3c7; color: #92400e; border-radius: 5px; padding: 2px 6px; font-size: 11px; font-weight: 700; }"));
+            "QLabel#CockpitMinifigPartId { color: #1d4ed8; font-size: 13px; font-weight: 700; }"
+            "QLabel#CockpitMinifigPartName { color: #0f172a; font-size: 13px; }"
+            "QLabel#CockpitMinifigPartColor { color: #475569; font-size: 12px; }"
+            "QLabel#CockpitMinifigPartQty { background: #fef3c7; color: #92400e; border-radius: 5px; padding: 2px 6px; font-size: 13px; font-weight: 700; }"));
 
     auto *root = new QVBoxLayout(panel);
-    root->setContentsMargins(10, 8, 10, 10);
-    root->setSpacing(6);
+    root->setContentsMargins(14, 12, 14, 10);
+    root->setSpacing(10);
 
     const auto consists = lot->item()->consistsOf();
     int visibleCount = 0;
@@ -5588,22 +5562,53 @@ void View::toggleMinifigBreakdown(BrickLink::Lot *lot)
     collapseBtn->setCursor(Qt::PointingHandCursor);
     connect(collapseBtn, &QToolButton::clicked, this, [this]() { closeMinifigBreakdown(); });
 
+    titleLbl->setToolTip(titleLbl->text());
     hdr->addWidget(titleLbl, 1);
     hdr->addWidget(countBadge, 0);
-    hdr->addWidget(priceBadge, 0);
     hdr->addWidget(partOutBtn, 0);
     hdr->addWidget(collapseBtn, 0);
     root->addLayout(hdr);
 
+    panel->setProperty("imageSize", MinifigBreakdownLayout::savedSize());
+    auto *controls = new QHBoxLayout();
+    controls->setSpacing(10);
+    priceBadge->setStyleSheet(u"font-size: 13px; font-weight: 600;"_qs);
+    controls->addWidget(priceBadge, 0);
+    controls->addStretch(1);
+    auto *sizeLabel = new QLabel(tr("Picture size"), panel);
+    auto *sizeSlider = new QSlider(Qt::Horizontal, panel);
+    sizeSlider->setObjectName(u"CockpitMinifigImageSize"_qs);
+    sizeSlider->setRange(48, 240);
+    sizeSlider->setValue(MinifigBreakdownLayout::savedSize());
+    sizeSlider->setFixedWidth(180);
+    sizeSlider->setAccessibleName(tr("Picture size"));
+    sizeLabel->setBuddy(sizeSlider);
+#ifdef Q_OS_MACOS
+    sizeSlider->setToolTip(tr("Drag to resize the pictures, or use Cmd + scroll"));
+#else
+    sizeSlider->setToolTip(tr("Drag to resize the pictures, or use Ctrl + scroll"));
+#endif
+    controls->addWidget(sizeLabel);
+    controls->addWidget(sizeSlider);
+    root->addLayout(controls);
+
     auto *scroll = new QScrollArea(panel);
+    scroll->setObjectName(u"CockpitMinifigScroll"_qs);
     scroll->setWidgetResizable(true);
+    // Keep the viewport independent of picture size and reserve scrollbar space.
+    scroll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    panel->layout()->setSizeConstraint(QLayout::SetNoConstraint);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setStyleSheet(u"QScrollArea { background: transparent; }"_qs);
     auto *listHost = new QWidget(scroll);
     listHost->setStyleSheet(u"background: transparent;"_qs);
-    auto *listLay = new QVBoxLayout(listHost);
-    listLay->setContentsMargins(0, 0, 2, 0);
-    listLay->setSpacing(5);
+    auto *listLay = new QGridLayout(listHost);
+    listLay->setContentsMargins(0, 0, 0, 0);
+    listLay->setSpacing(8);
+
+    auto updaterList = std::make_shared<QVector<std::function<void()>>>();
+    auto rowList = std::make_shared<QList<QFrame *>>();
 
     for (const auto &comp : consists) {
         if (comp.isAlternate() || !comp.item())
@@ -5614,66 +5619,107 @@ void View::toggleMinifigBreakdown(BrickLink::Lot *lot)
         auto *rowFrame = new QFrame(listHost);
         rowFrame->setObjectName(u"CockpitMinifigPartRow"_qs);
         auto *rLay = new QHBoxLayout(rowFrame);
-        rLay->setContentsMargins(6, 5, 8, 5);
-        rLay->setSpacing(8);
+        rLay->setContentsMargins(10, 8, 10, 8);
+        rLay->setSpacing(12);
 
         auto *thumb = new QToolButton(rowFrame);
         thumb->setObjectName(u"CockpitMinifigPartThumb"_qs);
-        thumb->setFixedSize(36, 36);
-        thumb->setIconSize(QSize(34, 34));
+        thumb->setStyleSheet(u"QToolButton#CockpitMinifigPartThumb { border: none; padding: 0; background: transparent; }"_qs);
         thumb->setAutoRaise(true);
-        auto updateThumb = [thumb, cItem, cColor]() {
-            if (!BrickLink::core() || !BrickLink::core()->pictureCache())
-                return;
-            if (auto pic = BrickLink::core()->pictureCache()->picture(cItem, cColor, true);
-                pic && pic->isValid() && !pic->image().isNull()) {
-                thumb->setIcon(QIcon(QPixmap::fromImage(
-                    pic->image().scaled(34, 34, Qt::KeepAspectRatio, Qt::SmoothTransformation))));
+        auto updateThumb = [thumb, panel, cItem, cColor]() {
+            const int size = panel->property("imageSize").toInt();
+            thumb->setFixedSize(size, size);
+            thumb->setIconSize(QSize(size, size));
+            QImage source = thumb->property("renderedImage").value<QImage>();
+            if (source.isNull() && BrickLink::core() && BrickLink::core()->pictureCache()) {
+                if (auto pic = BrickLink::core()->pictureCache()->picture(cItem, cColor, true);
+                    pic && pic->isValid() && !pic->image().isNull())
+                    source = pic->image();
+            }
+            if (!source.isNull()) {
+                const qreal dpr = std::max<qreal>(1.0, thumb->devicePixelRatioF());
+                const int pixels = qRound(size * dpr);
+                const QString key = QString::number(source.cacheKey()) + u':' + QString::number(pixels);
+                if (thumb->property("imageKey").toString() == key)
+                    return;
+                QPixmap pix = QPixmap::fromImage(source.scaled(pixels, pixels, Qt::KeepAspectRatio,
+                                                               Qt::SmoothTransformation));
+                pix.setDevicePixelRatio(dpr);
+                thumb->setIcon(QIcon(pix));
+                thumb->setProperty("imageKey", key);
             }
         };
         updateThumb();
+        updaterList->append(updateThumb);
+        PictureWidget::attachInline3D(thumb, cItem, cColor);
+        thumb->setToolTip(tr("Click to switch between 2D and 3D"));
         if (BrickLink::core() && BrickLink::core()->pictureCache()) {
             connect(BrickLink::core()->pictureCache(), &BrickLink::PictureCache::pictureUpdated,
                     thumb, [updateThumb]() { updateThumb(); });
         }
+        const QString platform = QGuiApplication::platformName();
+        if constexpr (LDraw::canRenderPartImages) {
+            if (platform != u"offscreen" && platform != u"minimal"
+                    && LDraw::library() && LDraw::library()->isValid()) {
+                LDraw::PartImageOptions opts;
+                opts.size = QSize(320, 320);
+                opts.supersample = 2;
+                opts.margin = 4;
+                opts.renderLines = true;
+                QPointer<QToolButton> safeThumb(thumb);
+                QCoro::connect(LDraw::renderPartImage(cItem, cColor, opts), thumb,
+                    [safeThumb, updateThumb](const QImage &image) {
+                        if (safeThumb && !image.isNull()) {
+                            safeThumb->setProperty("renderedImage", QVariant::fromValue(image));
+                            updateThumb();
+                        }
+                    });
+            }
+        }
 
-        auto *infoCol = new QVBoxLayout();
-        infoCol->setContentsMargins(0, 0, 0, 0);
-        infoCol->setSpacing(2);
-
-        auto *topLine = new QHBoxLayout();
-        topLine->setContentsMargins(0, 0, 0, 0);
-        topLine->setSpacing(6);
         auto *idLbl = new QLabel(QString::fromLatin1(cItem->id()), rowFrame);
         idLbl->setObjectName(u"CockpitMinifigPartId"_qs);
+        const bool narrowScreen = screen() && screen()->availableGeometry().width() < 1100;
+        idLbl->setFixedWidth(narrowScreen ? 72 : 88);
+        idLbl->setToolTip(idLbl->text());
+        if (narrowScreen) {
+            rLay->setSpacing(6);
+        }
+
         auto *nameLbl = new QLabel(cItem->name(), rowFrame);
         nameLbl->setObjectName(u"CockpitMinifigPartName"_qs);
         nameLbl->setWordWrap(true);
+        nameLbl->setMinimumWidth(narrowScreen ? 100 : 140);
+        nameLbl->setMaximumWidth(16777215);
         nameLbl->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        topLine->addWidget(idLbl, 0);
-        topLine->addWidget(nameLbl, 1);
+        nameLbl->setToolTip(cItem->name());
 
-        auto *colLine = new QHBoxLayout();
+        auto *colorWidget = new QWidget(rowFrame);
+        auto *colLine = new QHBoxLayout(colorWidget);
         colLine->setContentsMargins(0, 0, 0, 0);
-        colLine->setSpacing(5);
-        auto *swatch = new QLabel(rowFrame);
-        swatch->setFixedSize(11, 11);
+        colLine->setSpacing(7);
+        auto *swatch = new QLabel(colorWidget);
+        swatch->setFixedSize(16, 16);
         const QColor qc = cColor ? cColor->color() : QColor(u"#94a3b8"_qs);
-        swatch->setStyleSheet(QStringLiteral("background: %1; border: 1px solid #484f58; border-radius: 2px;").arg(qc.name()));
-        auto *colLbl = new QLabel(cColor ? cColor->name() : tr("Not Applicable"), rowFrame);
+        swatch->setStyleSheet(QStringLiteral("background: %1; border: 1px solid #484f58; border-radius: 3px;").arg(qc.name()));
+        auto *colLbl = new QLabel(cColor ? cColor->name() : tr("Not Applicable"), colorWidget);
         colLbl->setObjectName(u"CockpitMinifigPartColor"_qs);
         if (comp.isExtra())
             colLbl->setText(colLbl->text() + u" · Extra"_qs);
+        colLbl->setWordWrap(true);
+        colLbl->setMinimumHeight(std::max(22, colLbl->fontMetrics().height() * 2 + 4));
+        colLbl->setToolTip(colLbl->text());
         colLine->addWidget(swatch, 0);
         colLine->addWidget(colLbl, 1);
+        colorWidget->setFixedWidth(narrowScreen ? 108 : 170);
 
-        infoCol->addLayout(topLine);
-        infoCol->addLayout(colLine);
-
-        auto *qtyLbl = new QLabel(QStringLiteral("%1×").arg(comp.quantity()), rowFrame);
+        const int quantity = std::max(1, comp.quantity()) * std::max(1, lot->quantity());
+        auto *qtyLbl = new QLabel(tr("Qty %1").arg(quantity), rowFrame);
         qtyLbl->setObjectName(u"CockpitMinifigPartQty"_qs);
+        qtyLbl->setAlignment(Qt::AlignCenter);
+        qtyLbl->setFixedWidth(narrowScreen ? 56 : 68);
 
-        auto *check = new QCheckBox(rowFrame);
+        auto *check = new QCheckBox(tr("Include"), rowFrame);
         check->setObjectName(u"CockpitMinifigPartCheck"_qs);
         check->setChecked(true);
         check->setToolTip(tr("Include this component when parting out"));
@@ -5681,23 +5727,28 @@ void View::toggleMinifigBreakdown(BrickLink::Lot *lot)
         auto *priceLbl = new QLabel(tr("—"), rowFrame);
         priceLbl->setObjectName(u"CockpitMinifigPartPrice"_qs);
         priceLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        priceLbl->setFixedWidth(narrowScreen ? 56 : 68);
 
         auto *addBtn = new QToolButton(rowFrame);
         addBtn->setObjectName(u"CockpitMinifigPartAdd"_qs);
         addBtn->setText(tr("+ Add"));
+        addBtn->setMinimumSize(62, 32);
         addBtn->setCursor(Qt::PointingHandCursor);
         addBtn->setToolTip(tr("Add this component in its color to the active drawer"));
 
         thumb->setCursor(Qt::PointingHandCursor);
         thumb->setToolTip(tr("Open catalog"));
 
-        rLay->addWidget(check, 0);
-        rLay->addWidget(thumb, 0);
-        rLay->addLayout(infoCol, 1);
+        rLay->addWidget(thumb, 0, Qt::AlignVCenter);
+        rLay->addWidget(idLbl, 0);
+        rLay->addWidget(nameLbl, 1);
+        rLay->addWidget(colorWidget, 0);
         rLay->addWidget(priceLbl, 0);
         rLay->addWidget(qtyLbl, 0);
         rLay->addWidget(addBtn, 0);
-        listLay->addWidget(rowFrame);
+        rLay->addWidget(check, 0);
+        listLay->addWidget(rowFrame, rowList->size(), 0);
+        rowList->append(rowFrame);
 
         const int compQty = std::max(1, comp.quantity()) * std::max(1, lot->quantity());
         rowFrame->setProperty("compItem", QVariant::fromValue<quintptr>(reinterpret_cast<quintptr>(cItem)));
@@ -5712,9 +5763,33 @@ void View::toggleMinifigBreakdown(BrickLink::Lot *lot)
                 addMinifigComponent(lot, cItem, cColor, compQty);
         });
     }
-    listLay->addStretch(1);
     scroll->setWidget(listHost);
     root->addWidget(scroll, 1);
+
+    auto *footer = new QHBoxLayout();
+    footer->setContentsMargins(0, 0, 0, 0);
+    auto *hint = new QLabel(tr("Only components marked Include are added by Part Out. Drag the lower-right corner to resize."), panel);
+    footer->addWidget(hint, 1);
+    auto *grip = new QSizeGrip(panel);
+    grip->setObjectName(u"CockpitMinifigResizeGrip"_qs);
+    footer->addWidget(grip, 0, Qt::AlignBottom | Qt::AlignRight);
+    root->addLayout(footer);
+
+    auto *layoutController = new MinifigBreakdownLayout(panel, this, scroll, listHost, listLay);
+    layoutController->slider = sizeSlider;
+    layoutController->rows = *rowList;
+    layoutController->close = [view = QPointer<View>(this), safePanel = QPointer<QFrame>(panel)]() {
+        if (view && safePanel && view->minifigBreakdownPanel() == safePanel)
+            view->closeMinifigBreakdown();
+    };
+    connect(sizeSlider, &QSlider::valueChanged, panel, [panel, updaterList, layoutController](int size) {
+        panel->setProperty("imageSize", size);
+        Config::inst()->setValue(MinifigBreakdownLayout::settingKey(), size);
+        for (const auto &update : std::as_const(*updaterList))
+            update();
+        layoutController->fit();
+    });
+    layoutController->install();
 
     auto refreshPrices = [this, panel, priceBadge, lot]() {
         if (!panel || !lot || !m_model || !m_model->index(lot).isValid())
@@ -5997,6 +6072,7 @@ QString View::colorShortName(const BrickLink::Color *color)
 
 QColor View::samplePhotoPatchColor(const QImage &photo)
 {
+    ADD_PERF("photo_sample");
     if (photo.isNull())
         return { };
     const QImage img = photo.convertToFormat(QImage::Format_RGB32);
@@ -6023,6 +6099,7 @@ QColor View::samplePhotoPatchColor(const QImage &photo)
 
 double View::labDeltaE(const QColor &a, const QColor &b)
 {
+    
     if (!a.isValid() || !b.isValid())
         return 1.0e9;
     double l1, a1, b1, l2, a2, b2;
@@ -6040,21 +6117,13 @@ QVector<const BrickLink::Color *> View::photoMatchTopColors(const BrickLink::Ite
 
     struct Cand { const BrickLink::Color *col; int sets; double dist; };
     QVector<Cand> known;
-    const auto appears = item->appearsIn();
-    for (auto it = appears.cbegin(); it != appears.cend(); ++it) {
-        if (it.key() && it.key()->id() != 0) {
-            const int cnt = static_cast<int>(it.value().size());
-            if (cnt > 0)
-                known.append(Cand { it.key(), cnt, 0.0 });
+    const auto allAppearances = item->appearsIn();
+    QSet<const BrickLink::Color *> seen;
+    for (const auto *c : item->knownColors()) {
+        if (c && c->id() != 0 && !seen.contains(c)) {
+            seen.insert(c);
+            known.append(Cand { c, static_cast<int>(allAppearances.value(c).size()), 0.0 });
         }
-    }
-    for (const auto *obs : observedColorsForItem(item)) {
-        bool present = false;
-        for (const auto &c : known) {
-            if (c.col == obs) { present = true; break; }
-        }
-        if (!present)
-            known.append(Cand { obs, 0, 0.0 });
     }
     if (known.isEmpty())
         return result;
@@ -6163,6 +6232,7 @@ void View::resetLookAlikeColorSets()
 
 void View::refreshAllColorPickers()
 {
+    ADD_PERF("view_refresh");
     auto &pickers = liveColorPickers();
     pickers.removeIf([](const QPointer<CockpitColorPickerWidget> &p) { return p.isNull(); });
     for (const auto &p : std::as_const(pickers)) {
@@ -6509,6 +6579,17 @@ void View::requestColorSearch()
     emit colorSearchRequested();
 }
 
+
+void CockpitColorPickerWidget::wheelEvent(QWheelEvent *event)
+{
+    // The Colors panel scrolls its list; wheeling here never changes a part's color.
+    if (d && d->listWidget && d->listWidget->isVisible())
+        ScrollOnlyWheelGuard::scroll(d->listWidget, event);
+    else if (d && d->horizStripScroll && d->horizStripScroll->isVisible())
+        ScrollOnlyWheelGuard::scroll(d->horizStripScroll, event);
+    event->accept();
+}
+
 void CockpitColorPickerWidget::keyPressEvent(QKeyEvent *event)
 {
     if (event && (event->modifiers() == Qt::NoModifier || event->modifiers() == Qt::KeypadModifier)) {
@@ -6688,44 +6769,132 @@ void CockpitColorPickerWidget::refreshSmartSections()
     if (d->recentHost)
         d->recentHost->setVisible(showRecent);
     if (showRecent && d->recentLayout && !d->isDatabaseResetting()) {
-        const auto ids = View::recentColorIds();
-        for (uint id : ids) {
-            const auto *col = BrickLink::core()->color(id);
-            if (!col)
-                continue;
-            auto *btn = new QToolButton(d->recentHost);
-            btn->setObjectName(u"CockpitRecentColor_"_qs + QString::number(id));
-            btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-            btn->setIcon(QIcon(QPixmap::fromImage(col->sampleImage(12, 12))));
-            btn->setIconSize(QSize(12, 12));
-            btn->setText(View::colorShortName(col));
-            btn->setCursor(Qt::PointingHandCursor);
-            btn->setToolTip(col->name());
-            connect(btn, &QToolButton::clicked, this, [this, col]() { d->pickColor(col); });
-            d->recentLayout->addWidget(btn);
-        }
-        d->recentLayout->addStretch(1);
+        QFont chipFont = d->recentHost->font();
+        chipFont.setPixelSize(11);
+        chipFont.setWeight(QFont::DemiBold);
+        const QFontMetrics fm(chipFont);
+        QVector<QToolButton *> chips;
+
         d->lockBtn = new QToolButton(d->recentHost);
         d->lockBtn->setObjectName(u"CockpitColorLockBtn"_qs);
         d->lockBtn->setCheckable(true);
         d->lockBtn->setCursor(Qt::PointingHandCursor);
         const bool locked = d->view && d->view->isColorLockEnabled();
         d->lockBtn->setChecked(locked);
-        if (locked && d->view->lockedColor())
-            d->lockBtn->setText(tr("🔒 Lock: %1").arg(View::colorShortName(d->view->lockedColor())));
-        else
-            d->lockBtn->setText(tr("🔒 Lock"));
-        d->lockBtn->setStyleSheet(locked
-            ? u"QToolButton { background: #143627; color: #4ade80; border: 1px solid #22c55e; border-radius: 6px; padding: 3px 7px; font-weight: 700; }"_qs
-            : QString());
+        d->lockBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        d->lockBtn->setIcon(QIcon::fromTheme(locked ? u"folder-locked"_qs : u"folder-unlocked"_qs));
+        d->lockBtn->setIconSize(QSize(12, 12));
+        d->lockBtn->setText(locked ? tr("Locked") : tr("Lock"));
+        d->lockBtn->setAccessibleName(locked ? tr("Unlock color") : tr("Lock color"));
+        d->lockBtn->setToolTip(locked && d->view->lockedColor()
+            ? tr("Locked to %1. Click to unlock.").arg(d->view->lockedColor()->name())
+            : tr("Lock the current color for following parts"));
+
+        auto styleChip = [&](QToolButton *button, const QString &background, const QString &foreground,
+                             const QString &border) {
+            button->setFont(chipFont);
+            button->setStyleSheet(QStringLiteral(
+                "QToolButton { background: %1; color: %2; border: 1px solid %3; border-radius: 6px;"
+                " padding: 2px 3px; font-size: 11px; font-weight: 600; }").arg(background, foreground, border));
+            button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+            button->setFixedHeight(24);
+        };
+
+        for (uint id : View::recentColorIds()) {
+            const auto *col = BrickLink::core()->color(id);
+            if (!col)
+                continue;
+            auto *btn = new QToolButton(d->recentHost);
+            btn->setObjectName(u"CockpitRecentColor_"_qs + QString::number(id));
+            btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            btn->setIcon(makeColorSquareIcon(col, 12));
+            btn->setIconSize(QSize(12, 12));
+            const QString name = View::colorShortName(col);
+            btn->setText(name);
+            btn->setProperty("chipName", name);
+            btn->setFixedWidth(fm.horizontalAdvance(name) + 12 + 18);
+            btn->setCursor(Qt::PointingHandCursor);
+            btn->setToolTip(detachedFromDatabase(col->name()));
+            btn->setAccessibleName(detachedFromDatabase(col->name()));
+            const bool dark = d->recentHost->palette().color(QPalette::Window).lightness() < 128;
+            styleChip(btn, dark ? u"#21262d"_qs : u"#ffffff"_qs,
+                      dark ? u"#e6edf3"_qs : u"#1f2328"_qs,
+                      dark ? u"#484f58"_qs : u"#8c959f"_qs);
+            connect(btn, &QToolButton::clicked, this, [this, saved = SavedColor(col)]() {
+                if (const auto *color = saved.resolve())
+                    d->pickColor(color);
+            });
+            chips.append(btn);
+            d->recentLayout->addWidget(btn);
+        }
+        d->recentLayout->addStretch(1);
+        d->lockBtn->setFixedWidth(fm.horizontalAdvance(d->lockBtn->text()) + 12 + 18);
+        styleChip(d->lockBtn, locked ? u"#143627"_qs : u"#21262d"_qs,
+                  locked ? u"#4ade80"_qs : u"#e6edf3"_qs,
+                  locked ? u"#22c55e"_qs : u"#484f58"_qs);
         connect(d->lockBtn, &QToolButton::clicked, this, [this](bool on) {
             if (!d->view)
                 return;
             const BrickLink::Color *col = (d->lot && d->lot->color()) ? d->lot->color() : d->view->lockedColor();
             d->view->setColorLock(on, col);
-            refreshSmartSections();
+            QTimer::singleShot(0, this, [this]() { refreshSmartSections(); });
         });
         d->recentLayout->addWidget(d->lockBtn);
+
+        // Fit full short names first. Any chip that cannot fit shows only its swatch;
+        // every chip keeps a tooltip and accessible name.
+        auto fit = [this]() {
+            if (!d->recentLayout || !d->recentHost)
+                return;
+            int available = d->recentHost->contentsRect().width();
+            if (!d->recentHost->isVisible() || available <= 0) {
+                QWidget *window = this->window();
+                available = std::max(available, (d->closeOnPick && window ? 412 : width()) - 32);
+            }
+            int total = 0;
+            QVector<QToolButton *> recent;
+            for (int i = 0; i < d->recentLayout->count(); ++i) {
+                auto *button = qobject_cast<QToolButton *>(d->recentLayout->itemAt(i)->widget());
+                if (!button)
+                    continue;
+                if (button != d->lockBtn) {
+                    button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+                    button->setText(button->property("chipName").toString());
+                    button->setFixedWidth(button->property("fullWidth").toInt());
+                    recent.append(button);
+                }
+                total += button->width() + d->recentLayout->spacing();
+            }
+            for (qsizetype i = recent.size(); i-- > 0 && total > available; ) {
+                auto *button = recent.at(i);
+                const int old = button->width();
+                button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+                button->setText(QString());
+                button->setFixedWidth(24);
+                total -= old - 24;
+            }
+            // Extremely narrow docked panels: hide only the oldest swatches.
+            for (qsizetype i = recent.size(); i-- > 0;) {
+                auto *button = recent.at(i);
+                if (total > available) {
+                    total -= button->width() + d->recentLayout->spacing();
+                    button->hide();
+                } else {
+                    button->show();
+                }
+            }
+        };
+        for (auto *button : std::as_const(chips))
+            button->setProperty("fullWidth", button->width());
+        if (auto *old = d->recentHost->findChild<QObject *>(u"RecentColorFit"_qs, Qt::FindDirectChildrenOnly))
+            delete old;
+        auto *filter = new EventFilter(d->recentHost, { QEvent::Resize, QEvent::Show },
+                                       [fit](QObject *, QEvent *) {
+            fit();
+            return EventFilter::ContinueEventProcessing;
+        });
+        filter->setObjectName(u"RecentColorFit"_qs);
+        fit();
     }
 
     if (d->smartHost) {

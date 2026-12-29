@@ -89,6 +89,7 @@ private:
 
     void partLoaderThread();
     PartRef findPart(const QString &_filename, const QString &_parentdir);
+    QFuture<PartRef> loadBrickLinkId(const QByteArray &brickLinkId);
     QByteArray readLDrawFile(const QString &filename);
     void setUpdateStatus(UpdateStatus updateStatus);
     void emitUpdateStartedIfNecessary();

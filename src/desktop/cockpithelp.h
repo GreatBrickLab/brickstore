@@ -159,6 +159,9 @@ public:
     void setActive(bool active);
     bool isActive() const { return m_active; }
 
+    // The Scanner's "How to use" instructions, as rich text.
+    static QString scannerInstructionsHtml();
+
     const QVector<CockpitHelpEntry> &entries() const { return m_entries; }
     QStringList categories() const;
     const CockpitHelpEntry *lookupEntryById(const QString &id) const;

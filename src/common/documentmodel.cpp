@@ -1,3 +1,4 @@
+#include "utility/addperf.h"
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -1109,12 +1110,14 @@ bool DocumentModel::clear()
 
 void DocumentModel::appendLot(Lot * &&lot)
 {
+    ADD_PERF("document_insert");
     m_undo->push(new AddRemoveCmd(AddRemoveCmd::Add, this, { }, { }, { }, { lot }));
     lot = nullptr;
 }
 
 void DocumentModel::appendLots(LotList &&lots)
 {
+    ADD_PERF("document_insert");
     m_undo->push(new AddRemoveCmd(AddRemoveCmd::Add, this, { }, { }, { }, lots));
     lots.clear();
 }
@@ -1199,11 +1202,13 @@ void DocumentModel::removeLots(const LotList &lots)
 
 void DocumentModel::changeLot(Lot *lot, const Lot &value, DocumentModel::Field hint)
 {
+    ADD_PERF("document_insert");
     m_undo->push(new ChangeCmd(this, {{ lot, value }}, hint));
 }
 
 void DocumentModel::changeLots(const std::vector<std::pair<Lot *, Lot>> &changes, Field hint)
 {
+    ADD_PERF("document_insert");
     if (!changes.empty())
         m_undo->push(new ChangeCmd(this, changes, hint));
 }
@@ -1249,6 +1254,7 @@ void DocumentModel::setLotsDirect(const LotList &lots)
 void DocumentModel::insertLotsDirect(const LotList &lots, QVector<int> &positions,
                                      QVector<int> &sortedPositions, QVector<int> &filteredPositions)
 {
+    ADD_PERF("document_insert");
     auto pos = positions.constBegin();
     auto sortedPos = sortedPositions.constBegin();
     auto filteredPos = filteredPositions.constBegin();
@@ -1354,6 +1360,7 @@ void DocumentModel::removeLotsDirect(const LotList &lots, QVector<int> &position
 
 void DocumentModel::changeLotsDirect(std::vector<std::pair<Lot *, Lot>> &changes)
 {
+    ADD_PERF("document_insert");
     Q_ASSERT(!changes.empty());
 
     for (auto &change : changes) {
@@ -1427,6 +1434,7 @@ void DocumentModel::changeCurrencyDirect(const QString &ccode, double crate, dou
 void DocumentModel::emitDataChanged(const QModelIndex &tl, const QModelIndex &br,
                                     const QList<int> &roles)
 {
+    ADD_PERF("view_data_changed");
     if (!m_delayedEmitOfDataChanged) {
         m_delayedEmitOfDataChanged = new QTimer(this);
         m_delayedEmitOfDataChanged->setSingleShot(true);
@@ -1487,6 +1495,7 @@ void DocumentModel::emitDataChanged(const QModelIndex &tl, const QModelIndex &br
 
 void DocumentModel::emitStatisticsChanged()
 {
+    ADD_PERF("view_statistics");
     if (!m_delayedEmitOfStatisticsChanged) {
         m_delayedEmitOfStatisticsChanged = new QTimer(this);
         m_delayedEmitOfStatisticsChanged->setSingleShot(true);
@@ -1500,6 +1509,7 @@ void DocumentModel::emitStatisticsChanged()
 
 void DocumentModel::updateLotFlags(const Lot *lot)
 {
+    ADD_PERF("document_flags");
     quint64 errors = 0;
     quint64 updated = 0;
 
@@ -2518,6 +2528,7 @@ void DocumentModel::setFilter(const QVector<Filter> &filter)
 void DocumentModel::sortDirect(const QVector<QPair<int, Qt::SortOrder>> &columns, bool &sorted,
                                LotList &unsortedLots)
 {
+    ADD_PERF("sort");
     bool emitSortColumnsChanged = (columns != m_sortColumns);
     bool wasSorted = isSorted();
 
@@ -2626,6 +2637,7 @@ void DocumentModel::sortDirect(const QVector<QPair<int, Qt::SortOrder>> &columns
 void DocumentModel::filterDirect(const QVector<Filter> &filter, bool &filtered,
                             LotList &unfilteredLots)
 {
+    ADD_PERF("filter");
     bool emitFilterChanged = (filter != m_filter);
     bool wasFiltered = isFiltered();
     qsizetype filteredSizeBefore = m_filteredLots.size();
@@ -2821,12 +2833,14 @@ QString DocumentModel::filterToolTip() const
 
 void DocumentModel::reSort()
 {
+    ADD_PERF("sort");
     if (!isSorted())
         m_undo->push(new SortCmd(this, m_sortColumns));
 }
 
 void DocumentModel::reFilter()
 {
+    ADD_PERF("filter");
     if (!isFiltered())
         m_undo->push(new FilterCmd(this, m_filter));
 }

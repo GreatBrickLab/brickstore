@@ -13,7 +13,11 @@
 #include <QDebug>
 #include <QtConcurrent>
 #include <QCborValue>
+#include <QRegularExpression>
+#include <QPromise>
+#include <memory>
 #include <QScopeGuard>
+#include <functional>
 
 #include <QCoro/QCoroFuture>
 
@@ -172,6 +176,62 @@ QFuture<PartRef> Library::partFromId(const QByteArray &id)
 }
 
 QFuture<PartRef> Library::partFromBrickLinkId(const QByteArray &brickLinkId)
+{
+    const QString original = QString::fromLatin1(brickLinkId);
+    static const QRegularExpression printed(
+        u"^(.*[0-9][a-z]?)(?:pb|pr|pat|p)[0-9][a-z0-9]*$"_qs);
+    const auto match = printed.match(original.toLower());
+
+    auto exact = loadBrickLinkId(brickLinkId);
+    if (!match.hasMatch())
+        return exact;
+
+    QStringList candidates;
+    const QString base = match.captured(1);
+    static const QRegularExpression assembly(u"(c[0-9]{2})$"_qs);
+    const auto assembled = assembly.match(original.toLower());
+    if (assembled.hasMatch())
+        candidates << base + assembled.captured(1);
+    if (!candidates.contains(base))
+        candidates << base;
+
+    auto promise = std::make_shared<QPromise<PartRef>>();
+    promise->start();
+    QFuture<PartRef> result = promise->future();
+
+    auto step = std::make_shared<std::function<void(int)>>();
+    std::weak_ptr<std::function<void(int)>> weak = step;
+    // Keep the recursive step alive through each pending continuation.
+    auto finish = [promise](const PartRef &part) {
+        promise->addResult(part);
+        promise->finish();
+    };
+    *step = [this, candidates, weak, finish](int index) {
+        auto keep = weak.lock();
+        if (!keep)
+            return;
+        if (index >= candidates.size()) {
+            finish(PartRef { });
+            return;
+        }
+        loadBrickLinkId(candidates.at(index).toLatin1()).then(this,
+            [keep, finish, index](const PartRef &part) {
+                if (part)
+                    finish(part);
+                else
+                    (*keep)(index + 1);
+            });
+    };
+    exact.then(this, [step, finish](const PartRef &part) {
+        if (part)
+            finish(part);
+        else
+            (*step)(0);
+    });
+    return result;
+}
+
+QFuture<PartRef> Library::loadBrickLinkId(const QByteArray &brickLinkId)
 {
     QString ldrawId = QString::fromLatin1(brickLinkId);
 

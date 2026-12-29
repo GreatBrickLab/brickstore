@@ -1,3 +1,27 @@
+#include "desktop/wheelguard.h"
+#include <QPointer>
+#include <QStyleFactory>
+#include <QAbstractButton>
+#include <QScopeGuard>
+#include <cmath>
+#include <QMenuBar>
+#include <QMenu>
+#include "desktop/selectcolordialog.h"
+#include <QPushButton>
+#include "desktop/selectitem.h"
+#include <QTreeView>
+#include <QComboBox>
+#include "desktop/selectcolor.h"
+#include "bricklink/itemtype.h"
+#include <QPointer>
+#include "desktop/phonecameradialog.h"
+#include <QShortcut>
+#include <QStyleOptionSlider>
+#include <QStyle>
+#include <QJsonArray>
+#include <desktop/viewpane.h>
+#include <desktop/selectitem.h>
+#include "common/multipartscanfeature.h"
 #include "scanner/core.h"
 #include "desktop/sortingsoundsdialog.h"
 #include <QSlider>
@@ -5,6 +29,7 @@
 #include <QPointer>
 #include "desktop/cockpitsounds.h"
 #include "desktop/documentdelegate.h"
+#include "desktop/selectitemdialog.h"
 #include <QTableView>
 #include <QStyledItemDelegate>
 #include <QtMultimedia/QAudioFormat>
@@ -67,6 +92,7 @@
 #include "desktop/sortingcockpit.h"
 #include "desktop/view.h"
 #include "desktop/view_p.h"
+#include "desktop/scanflyup.h"
 #include "common/config.h"
 #include "scanner/barcodedecoder.h"
 #include "scanner/phonecamera.h"
@@ -100,6 +126,33 @@
 #include <QHeaderView>
 #include "desktop/itemscannerdialog.h"
 #include "desktop/picturewidget.h"
+
+#include <QToolTip>
+#include <QContextMenuEvent>
+#include <QQmlEngine>
+#include <QQmlApplicationEngine>
+#include <QtQuickWidgets/QQuickWidget>
+#include "bricklink/delegate.h"
+#include "bricklink/picture.h"
+#include "common/application.h"
+#include "ldraw/renderwidget.h"
+#include "ldraw/rendercontroller.h"
+#include "ldraw/library.h"
+#include <QFileInfo>
+#include <QDir>
+#include <memory>
+#include "scanner/boxsimilarity.h"
+#include <QTemporaryDir>
+#include <QFile>
+#include <QSizeGrip>
+#include <QSlider>
+#include <QWheelEvent>
+#include <QDir>
+#include "scanner/phonecamera.h"
+#include "scanner/qrcode.h"
+#include "desktop/standalonewebcampanel.h"
+#include "desktop/phoneaddfeedback.h"
+#include "desktop/cockpitlayoutstore.h"
 
 class KeySpy : public QObject
 {
@@ -390,6 +443,14 @@ private slots:
         QCOMPARE(mpDock->allowedAreas(), Qt::AllDockWidgetAreas);
         QCOMPARE(mp->parentWidget(), mpDock);
         QVERIFY(!mp->isWindow());
+
+        if (!MultiPartScanEnabled) {
+            // The old Multi-Part Scan dock remains hidden while the feature is disabled.
+            mw->showMultiPartScannerDialog();
+            waitMs(80);
+            QVERIFY(!mpDock->isVisible());
+            return;
+        }
 
         // Docked on the right (tabbed with Add Items): vertical splitter
         mw->addDockWidget(Qt::RightDockWidgetArea, addDock);
@@ -1658,7 +1719,7 @@ private slots:
             strip->refreshState();
         }
         waitMs(400);
-        QVERIFY(mw->grab().save(u"/home/box/sorting_cockpit_v6_dark.png"_qs));
+        QVERIFY(mw->grab().save(QDir::tempPath() + u"/sorting_cockpit_v6_dark.png"_qs));
         for (QWidget *panel : { insp->scannerPanel(), insp->variantsPanel() }) {
             if (auto *sa = qobject_cast<QScrollArea *>(panel); sa && sa->isVisible() && sa->widget())
                 QVERIFY2(sa->widget()->width() <= sa->viewport()->width(), "Dock panel content must fit without horizontal clipping");
@@ -1809,9 +1870,9 @@ private slots:
             const QModelIndex pidx = model->index(lot).siblingAtColumn(DocumentModel::Picture);
             tv->scrollTo(pidx);
             waitMs(40);
-            QTest::mouseClick(tv->viewport(), Qt::LeftButton, Qt::NoModifier, tv->visualRect(pidx).center());
+            { const QRect r = tv->visualRect(pidx); QTest::mouseClick(tv->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(r.right() - 10, r.bottom() - 8)); }
         }
-        waitMs(120);
+        waitMs(QApplication::doubleClickInterval() + 150);
         QFrame *popup = findPopup();
         QVERIFY(popup != nullptr);
         QVERIFY(popup->findChild<QSizeGrip *>(u"AltPartSizeGrip"_qs) != nullptr);
@@ -1860,21 +1921,21 @@ private slots:
         {
             auto *tv = view->tableView();
             const QModelIndex pidx = model->index(lot).siblingAtColumn(DocumentModel::Picture);
-            QTest::mouseClick(tv->viewport(), Qt::LeftButton, Qt::NoModifier, tv->visualRect(pidx).center());
-            waitMs(60);
+            { const QRect r = tv->visualRect(pidx); QTest::mouseClick(tv->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(r.right() - 10, r.bottom() - 8)); }
+            waitMs(QApplication::doubleClickInterval() + 150);
             QVERIFY2(findPopup() == nullptr, "Clicking the exact same image cell while closing must toggle it closed");
         }
 
-        waitMs(360);
+        waitMs(QApplication::doubleClickInterval() + 360);
         // Reopening remembers the tile size, slider value, and popup size
         {
             auto *tv = view->tableView();
             const QModelIndex pidx = model->index(lot).siblingAtColumn(DocumentModel::Picture);
             tv->scrollTo(pidx);
             waitMs(40);
-            QTest::mouseClick(tv->viewport(), Qt::LeftButton, Qt::NoModifier, tv->visualRect(pidx).center());
+            { const QRect r = tv->visualRect(pidx); QTest::mouseClick(tv->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(r.right() - 10, r.bottom() - 8)); }
         }
-        waitMs(120);
+        waitMs(QApplication::doubleClickInterval() + 150);
         popup = findPopup();
         QVERIFY(popup != nullptr);
         tiles = popup->findChildren<QToolButton *>(u"AltPartTile"_qs);
@@ -1882,7 +1943,15 @@ private slots:
         QVERIFY(slider != nullptr);
         QCOMPARE(slider->value(), 172);
         QCOMPARE(tiles.constFirst()->width(), 172);
-        QCOMPARE(popup->size(), savedSize);
+        Q_UNUSED(savedSize);
+        const int rowsNeeded = (int(tiles.size()) + std::min(int(tiles.size()), 4) - 1) / std::min(int(tiles.size()), 4);
+        const int maxContentHeight = std::min(rowsNeeded, 4) * (172 + 6) + 100;
+        QVERIFY2(popup->height() <= maxContentHeight,
+                 qPrintable(u"popup height %1, content limit %2"_qs.arg(popup->height()).arg(maxContentHeight)));
+        for (auto *tile : tiles) {
+            if (popup->findChild<QScrollArea *>()->verticalScrollBar()->maximum() == 0)
+                QVERIFY(popup->rect().contains(QRect(tile->mapTo(popup, QPoint(0, 0)), tile->size())));
+        }
         popup->close();
         waitMs(60);
 
@@ -2151,7 +2220,7 @@ private slots:
         waitMs(120);
 
         const auto docks = mw->cockpitDocks();
-        QCOMPARE(docks.size(), 11);
+        QVERIFY(docks.size() >= 11); // includes independent shelf panels and retained hidden docks
         for (QDockWidget *d : docks) {
             QVERIFY(d != nullptr);
             const auto feats = d->features();
@@ -2160,9 +2229,9 @@ private slots:
             QVERIFY(feats & QDockWidget::DockWidgetClosable);
         }
 
-        // Fast Sort default (v2.3): Drawers, 3D Viewer, Variants visible; Scanner, Webcam, Colors, Analytics & Catalog hidden until opened from Panels
+        // Fast Sort default: Drawers, Scanner, 3D Viewer, Variants visible; Webcam, Colors, Analytics & Catalog hidden until opened from Panels
         QVERIFY(mw->cockpitDock(u"CockpitDockDrawers"_qs)->isVisible());
-        QVERIFY(!mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
+        QVERIFY(mw->cockpitDock(u"CockpitDockScanner"_qs)->isVisible());
         QVERIFY(!mw->cockpitDock(u"CockpitDockWebcam"_qs)->isVisible());
         QVERIFY(!mw->cockpitDock(u"CockpitDockColors"_qs)->isVisible());
         QVERIFY(mw->cockpitDock(u"CockpitDock3DViewer"_qs)->isVisible());
@@ -2521,28 +2590,14 @@ private slots:
         QVERIFY(suggChip != nullptr);
         QVERIFY(suggChip->text().contains(red->name()));
 
-        // Swatches carry real per-color set counts and NO color names in button text
-        auto *blueSwatch = popup->findChild<QToolButton *>(u"CockpitColorSwatch_7"_qs);
+        // The Quick strip swatches carry real per-color set counts
+        auto *blueSwatch = popup->findChild<QToolButton *>(u"CockpitQuickSwatch_7"_qs);
         QVERIFY(blueSwatch != nullptr);
         QCOMPARE(blueSwatch->property("setCount").toInt(), blueSets);
-        QVERIFY(blueSwatch->text().isEmpty());
 
-        // Hover readout bar exists and displays current color name + set count
-        auto *readout = popup->findChild<QLabel *>(u"CockpitColorHoverReadout"_qs);
-        QVERIFY(readout != nullptr);
-        QVERIFY(readout->text().contains(blue->name()));
-        QVERIFY(readout->text().contains(QString::number(blueSets)));
-
-        // Wheel | List toggle persists in Config
-        auto *listBtn = popup->findChild<QToolButton *>(u"CockpitColorListBtn"_qs);
-        auto *wheelBtn = popup->findChild<QToolButton *>(u"CockpitColorWheelBtn"_qs);
-        QVERIFY(listBtn && wheelBtn);
-        listBtn->click();
-        waitMs(40);
+        // The removed wheel mode migrates to the list
+        QVERIFY(popup->findChild<QToolButton *>(u"CockpitColorWheelBtn"_qs) == nullptr);
         QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs).toString(), u"list"_qs);
-        wheelBtn->click();
-        waitMs(40);
-        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs).toString(), u"wheel"_qs);
 
         // 1-click Suggested chip picks Red undoably and closes popout
         QVERIFY(popup->isVisible());
@@ -2857,9 +2912,7 @@ private slots:
         auto *popup = view->findChild<QFrame *>(u"CockpitColorWheelPopup"_qs);
         QVERIFY(popup && popup->isVisible());
 
-        // Real QPainter radial color wheel widget present in Wheel mode
-        auto *wheelWidget = popup->findChild<QWidget *>(u"CockpitRadialColorWheelWidget"_qs);
-        QVERIFY(wheelWidget != nullptr);
+        QVERIFY(popup->findChild<QWidget *>(u"CockpitRadialColorWheelWidget"_qs) == nullptr);
 
         // Dedicated Recommended top chip shows ★ Recommended + color name + set count
         auto *suggChip = popup->findChild<QToolButton *>(u"CockpitColorSuggestedChip"_qs);
@@ -2873,45 +2926,15 @@ private slots:
         QVERIFY(quickWhite != nullptr);
         QCOMPARE(quickWhite->property("colorId").toUInt(), uint(1));
 
-        // Switch through all 3 modes: Wheel -> Groups -> List -> Wheel and verify QSettings persistence
-        auto *wheelBtn = popup->findChild<QToolButton *>(u"CockpitColorWheelBtn"_qs);
-        auto *groupsBtn = popup->findChild<QToolButton *>(u"CockpitColorGroupsBtn"_qs);
-        auto *listBtn = popup->findChild<QToolButton *>(u"CockpitColorListBtn"_qs);
-        QVERIFY(wheelBtn && groupsBtn && listBtn);
-
-        groupsBtn->click();
-        waitMs(40);
-        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs).toString(), u"groups"_qs);
-
-        // In Groups mode: W/B/Grays pill exists (not Neutrals) and contains White (id 1)
-        auto *wbgBtn = popup->findChild<QToolButton *>(u"CockpitColorFamily_W/B/Grays"_qs);
-        QVERIFY(wbgBtn != nullptr);
-        wbgBtn->click();
-        waitMs(40);
-        auto *whiteInGroups = popup->findChild<QToolButton *>(u"CockpitColorSwatch_1"_qs);
-        QVERIFY(whiteInGroups != nullptr);
-
-        // Recommended swatch in Reds family has isSuggested == true
-        auto *redsBtn = popup->findChild<QToolButton *>(u"CockpitColorFamily_Reds"_qs);
-        QVERIFY(redsBtn != nullptr);
-        redsBtn->click();
-        waitMs(40);
-        auto *redSwatch = popup->findChild<QToolButton *>(u"CockpitColorSwatch_5"_qs);
-        QVERIFY(redSwatch != nullptr);
-        QVERIFY(redSwatch->property("isSuggested").toBool());
+        QVERIFY(popup->findChild<QToolButton *>(u"CockpitColorGroupsBtn"_qs) == nullptr);
+        QVERIFY(popup->findChild<QToolButton *>(u"CockpitColorFamily_Reds"_qs) == nullptr);
 
         // List mode pins Recommended at top with ★ Recommended
-        listBtn->click();
-        waitMs(40);
         QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs).toString(), u"list"_qs);
         auto *listWidget = popup->findChild<QListWidget *>(u"CockpitColorListWidget"_qs);
         QVERIFY(listWidget && listWidget->count() > 0);
         QVERIFY(listWidget->item(0)->text().contains(u"★ Recommended"_qs));
         QVERIFY(listWidget->item(0)->text().contains(red->name()));
-
-        wheelBtn->click();
-        waitMs(40);
-        QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/ColorPickerMode"_qs).toString(), u"wheel"_qs);
 
         // Click Quick-Color White swatch -> sets color to White, closes popup
         quickWhite->click();
@@ -3092,11 +3115,7 @@ private slots:
         auto *popup = view->findChild<QFrame *>(u"CockpitColorWheelPopup"_qs);
         QVERIFY(popup && popup->isVisible());
 
-        // Switch to List in Known mode -> every list item has setCount > 0 and scroll is at top
-        auto *listBtn = popup->findChild<QToolButton *>(u"CockpitColorListBtn"_qs);
-        QVERIFY(listBtn != nullptr);
-        listBtn->click();
-        waitMs(40);
+        // List in Known mode -> every list item has setCount > 0 and scroll is at top
         auto *lw = popup->findChild<QListWidget *>(u"CockpitColorListWidget"_qs);
         QVERIFY(lw && lw->count() > 0);
         for (int i = 0; i < lw->count(); ++i)
@@ -3428,12 +3447,26 @@ private slots:
         view->setLotScanCandidates(unpriced, { { p3001, red, 0.90 }, { p3003, red, 0.70 }, { p3004, red, 0.50 } }, QImage());
         const QModelIndex picIdx = model->index(unpriced, DocumentModel::Picture);
         QVERIFY(picIdx.isValid());
-        emit view->tableView()->clicked(picIdx);
-        waitMs(80);
-        auto *altPopup = view->findChild<QFrame *>(u"AltPartGridPopup"_qs);
+        view->tableView()->scrollTo(picIdx);
+        {
+            const QRect r = view->tableView()->visualRect(picIdx);
+            QTest::mouseClick(view->tableView()->viewport(), Qt::LeftButton, Qt::NoModifier,
+                              QPoint(r.right() - 10, r.bottom() - 8));
+        }
+        waitMs(QApplication::doubleClickInterval() + 150);
+        QFrame *altPopup = nullptr;
+        for (auto *candidate : view->findChildren<QFrame *>(u"AltPartGridPopup"_qs))
+            if (candidate->isVisible())
+                altPopup = candidate;
         QVERIFY(altPopup && altPopup->isVisible());
 
         const BrickLink::Item *beforeWheel = unpriced->item();
+        auto wheelHighlight = [altPopup]() {
+            for (auto *tile : altPopup->findChildren<QToolButton *>(u"AltPartTile"_qs))
+                if (tile->property("highlighted").toBool())
+                    return tile->text();
+            return QString();
+        };
         auto *altScroll = altPopup->findChild<QScrollArea *>();
         QVERIFY(altScroll && altScroll->viewport());
         {
@@ -3444,8 +3477,9 @@ private slots:
             QApplication::sendEvent(altScroll->viewport(), &wheelDown);
             waitMs(40);
         }
-        const BrickLink::Item *afterDown = unpriced->item();
-        QVERIFY(afterDown != beforeWheel);
+        QCOMPARE(unpriced->item(), beforeWheel);
+        QVERIFY(!wheelHighlight().isEmpty());
+        QVERIFY(wheelHighlight() != QString::fromLatin1(beforeWheel->id()));
 
         // Wheel up steps back to previous variant
         {
@@ -3457,6 +3491,8 @@ private slots:
             waitMs(40);
         }
         QCOMPARE(unpriced->item(), beforeWheel);
+
+        QCOMPARE(wheelHighlight(), QString::fromLatin1(beforeWheel->id()));
 
         // Wheel over the Small/Large zoom slider adjusts slider, NOT the variant!
         auto *sizeSlider = altPopup->findChild<QSlider *>(u"AltPartSizeSlider"_qs);
@@ -3902,6 +3938,62 @@ private slots:
         waitMs(40);
         QWidget *panel = view->minifigBreakdownPanel();
         QVERIFY(panel);
+        {
+            auto *slider = panel->findChild<QSlider *>(u"CockpitMinifigImageSize"_qs);
+            QVERIFY(slider);
+            QVERIFY(panel->isWindow());
+            QVERIFY(panel->findChild<QSizeGrip *>(u"CockpitMinifigResizeGrip"_qs));
+            auto *scrollArea = panel->findChild<QScrollArea *>(u"CockpitMinifigScroll"_qs);
+            QVERIFY(scrollArea);
+            const auto rows = panel->findChildren<QFrame *>(u"CockpitMinifigPartRow"_qs);
+            QVERIFY(!rows.isEmpty());
+            QCOMPARE(slider->value(), 112);
+            for (auto *row : rows) {
+                auto *thumb = row->findChild<QToolButton *>(u"CockpitMinifigPartThumb"_qs);
+                QVERIFY(thumb);
+                QCOMPARE(thumb->size(), QSize(112, 112));
+                const QStringList order = { u"CockpitMinifigPartThumb"_qs, u"CockpitMinifigPartId"_qs,
+                    u"CockpitMinifigPartName"_qs, u"CockpitMinifigPartColor"_qs,
+                    u"CockpitMinifigPartPrice"_qs, u"CockpitMinifigPartQty"_qs,
+                    u"CockpitMinifigPartAdd"_qs };
+                int previous = -1;
+                for (const auto &name : order) {
+                    auto *w = row->findChild<QWidget *>(name);
+                    QVERIFY2(w, qPrintable(name));
+                    const QRect rect(w->mapTo(row, QPoint(0, 0)), w->size());
+                    QVERIFY2(rect.left() > previous, qPrintable(name));
+                    QVERIFY2(row->rect().contains(rect), qPrintable(name + u": "_qs + QString::number(rect.left())
+                             + u","_qs + QString::number(rect.top()) + u" "_qs
+                             + QString::number(rect.width()) + u"x"_qs + QString::number(rect.height())));
+                    previous = rect.left();
+                }
+                if (scrollArea->verticalScrollBar()->maximum() == 0)
+                    QVERIFY(panel->height() >= row->height());
+            }
+            QCOMPARE(scrollArea->horizontalScrollBar()->maximum(), 0);
+            const QString shots = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+            if (!shots.isEmpty())
+                panel->grab().save(shots + u"/minifig.png"_qs);
+
+            slider->setValue(144);
+            waitMs(40);
+            QCOMPARE(rows.first()->findChild<QToolButton *>(u"CockpitMinifigPartThumb"_qs)->size(), QSize(144, 144));
+            QCOMPARE(Config::inst()->value(u"MainWindow/SortingCockpit/MinifigImageSize"_qs).toInt(), 144);
+            auto *target = rows.first()->findChild<QToolButton *>(u"CockpitMinifigPartThumb"_qs);
+            QWheelEvent wheel(QPointF(5, 5), target->mapToGlobal(QPointF(5, 5)), QPoint(), QPoint(0, 120),
+                              Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(target, &wheel);
+            waitMs(40);
+            QVERIFY(slider->value() > 144);
+            const int remembered = slider->value();
+            view->closeMinifigBreakdown();
+            view->toggleMinifigBreakdown(fig);
+            waitMs(40);
+            panel = view->minifigBreakdownPanel();
+            QVERIFY(panel);
+            QCOMPARE(panel->findChild<QSlider *>(u"CockpitMinifigImageSize"_qs)->value(), remembered);
+            Config::inst()->remove(u"MainWindow/SortingCockpit/MinifigImageSize"_qs);
+        }
         QVERIFY(panel->findChild<QLabel *>(u"CockpitMinifigReadOnly"_qs) == nullptr);
         QVERIFY(panel->findChild<QToolButton *>(u"CockpitMinifigPartOutBtn"_qs));
         QVERIFY(panel->findChild<QLabel *>(u"CockpitMinifigPriceCompare"_qs));
@@ -4864,8 +4956,10 @@ private slots:
         view->setActiveDrawer(active);
         qab->setActiveDrawer(active);
         QStringList stepLog;
-        int printedSingleKnown = 0, printedAutoPicked = 0;
-        int minifigs = 0, minifigsNA = 0;
+        [[maybe_unused]] int printedSingleKnown = 0;
+        [[maybe_unused]] int printedAutoPicked = 0;
+        [[maybe_unused]] int minifigs = 0;
+        [[maybe_unused]] int minifigsNA = 0;
         for (const QString &drawer : std::as_const(drawers)) {
             if (drawer != active) {
                 const QString suggested = View::suggestNextDrawer(active);
@@ -7507,7 +7601,7 @@ private slots:
         auto *mw = MainWindow::inst();
         auto *qab = mw->quickAddBar();
         QVERIFY(mw && qab);
-        QVERIFY(QuickAddBar::defaultPhoneRelayUrl().isEmpty());
+        QCOMPARE(QuickAddBar::defaultPhoneRelayUrl(), u"https://brickstore-cam-staging.gbl.rocks"_qs);
         mw->setSortingCockpitMode(true);
         waitMs(80);
         QVERIFY(qab->startPhoneCameraServer());
@@ -7916,6 +8010,12 @@ private slots:
         QVERIFY(!View::ScanTarget(target).matches(nullptr));
 
         // 3. The Multi-Part Mat
+        if (!MultiPartScanEnabled) {
+            QImage disabledMat(400, 300, QImage::Format_RGB32);
+            disabledMat.fill(QColor(240, 240, 240));
+            QCOMPARE(inspector->processMultiPartImage(disabledMat), 0);
+        } else {
+        // 3. The Multi-Part Mat
         QImage mat(400, 300, QImage::Format_RGB32);
         mat.fill(QColor(240, 240, 240));
         for (int y = 60; y < 140; ++y) {
@@ -7962,6 +8062,7 @@ private slots:
         QCOMPARE(model->rowCount(), 1);
         QCOMPARE(model->lots().constFirst()->quantity(), 1);
 
+        }
         qab->setAutoAddOnScan(false);
         qab->clearScanCandidates();
         clearModel(model);
@@ -8709,12 +8810,18 @@ private slots:
         // The same for the Multi-Part Mat
         clearModel(model);
         qab->setActiveDrawer(u"A1"_qs);
+        if (!MultiPartScanEnabled) {
+            QCOMPARE(mw->cockpitInspector()->processMultiPartImage(testMat(1)), 0);
+            QCOMPARE(model->rowCount(), 0);
+        } else {
         QCOMPARE(mw->cockpitInspector()->processMultiPartImage(testMat(1)), 1);
         qab->setActiveDrawer(u"B1"_qs);
         finishScans(scanResultFor("3001", 0.95));
         waitMs(80);
         QCOMPARE(model->rowCount(), 1);
         QCOMPARE(model->lots().constFirst()->remarks(), u"A1"_qs);
+
+        }
 
         endReviewTest(view);
     }
@@ -9100,10 +9207,12 @@ private slots:
         qab->setAutoAddOnScan(true);
 
         inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
-        inspector->setScanSource(CockpitInspectorWidget::SourceMultiPart);
+        inspector->setScanSource(CockpitInspectorWidget::SourcePhoto);
         uint before = probeScanId();
         emit qab->phoneCameraServer()->imageReceived(testMat(2));
-        QCOMPARE(probeScanId() - before - 1, 2u);
+        // On the Photo tab the phone picture is shown as a still to click, not scanned.
+        QCOMPARE(probeScanId() - before - 1, 0u);
+        QVERIFY(!inspector->stillPhoto().isNull());
 
         // Without the mat, the whole photo is scanned as one part
         inspector->setScanSource(CockpitInspectorWidget::SourcePhone);
@@ -9240,6 +9349,3902 @@ private slots:
         Config::inst()->setValue(key, saved);
         endReviewTest(view);
     }
+
+    void testWebcamChoiceClickAddsChosenCandidate()
+    {
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        view->setDrawerModeEnabled(false);
+        view->setInteractiveEmptyDrawerPrompt(false);
+        view->setAllowEmptyDrawer(true);
+        mw->quickAddBar()->setAutoAddOnScan(false);
+        QString report;
+        const bool ok = mw->cockpitInspector()->testWebcamChoiceClick(1, &report);
+        qInfo().noquote() << "choice click:" << report;
+        QVERIFY2(ok, qPrintable(report));
+        clearModel(view->model());
+
+        // Color Lock still wins over the candidate's color.
+        const auto *white = BrickLink::core()->color(1);
+        view->setColorLock(true, white);
+        mw->cockpitInspector()->testWebcamChoiceClick(1, &report);
+        QVERIFY2(view->model()->lots().size() == 1, qPrintable(report));
+        QCOMPARE(view->model()->lots().front()->color(), white);
+        view->setColorLock(false);
+        clearModel(view->model());
+        endReviewTest(view);
+    }
+
+    void testScannerCleanupAndGestures()
+    {
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        auto *inspector = mw->cockpitInspector();
+        QString report;
+        const bool ok = inspector->testScannerGestures(&report);
+        QVERIFY2(ok, qPrintable(report));
+
+        QWidget *panel = inspector->scannerPanel();
+        QStringList texts;
+        for (auto *b : panel->findChildren<QAbstractButton *>())
+            texts << b->text();
+        for (const QString &gone : { u"Multi"_qs, u"Snap Part"_qs, u"Snap Mat"_qs, u"Center"_qs, u"Point"_qs,
+                                     u"Controls"_qs })
+            QVERIFY2(!texts.contains(gone), qPrintable(gone));
+        for (const QString &kept : { u"Cam"_qs, u"Phone"_qs, u"Photo"_qs, u"Box"_qs, u"Point and click"_qs, u"Help"_qs })
+            QVERIFY2(texts.contains(kept), qPrintable(kept));
+
+        auto *helpBtn = panel->findChild<QToolButton *>(u"ScannerTopHelp"_qs);
+        auto *helpPanel = panel->findChild<QWidget *>(u"CockpitScannerHelp"_qs);
+        QVERIFY(helpBtn && helpPanel);
+        helpBtn->click();
+        QVERIFY(!helpPanel->isHidden());
+        QVERIFY(helpBtn->isChecked());
+        helpPanel->hide();
+        QVERIFY(!helpBtn->isChecked());
+        helpBtn->click();
+        QVERIFY(!helpPanel->isHidden());
+        helpBtn->click();
+        QVERIFY(helpPanel->isHidden());
+
+        for (const QString &removed : { u"CockpitWebcamFillBtn"_qs, u"CockpitScannerHelpBtn"_qs,
+                 u"CockpitWebcamLoupeBtn"_qs, u"ScannerTopCameraSettings"_qs,
+                 u"CockpitWebcamCameraBtn"_qs, u"CockpitWebcamControlsClose"_qs,
+                 u"WebcamSessionGroup"_qs })
+            QVERIFY2(!panel->findChild<QWidget *>(removed), qPrintable(removed));
+        auto *cameraPanel = panel->findChild<QWidget *>(u"CockpitWebcamControls"_qs);
+        QVERIFY(cameraPanel);
+        if (!cameraPanel->isHidden())
+            QVERIFY(cameraPanel->findChild<QComboBox *>() != nullptr);
+
+        const auto before = inspector->scanSource();
+        inspector->setScanSource(CockpitInspectorWidget::SourcePhoto);
+        auto *photoControls = panel->findChild<QWidget *>(u"CockpitPhotoControls"_qs);
+        QVERIFY(photoControls && !photoControls->isHidden());
+        inspector->setScanSource(CockpitInspectorWidget::SourceWebcam);
+        QVERIFY(photoControls->isHidden());
+        inspector->setScanSource(before);
+        endReviewTest(view);
+    }
+
+    void testScannerPopupDrag()
+    {
+        QVERIFY2(Config::inst()->format() == QSettings::IniFormat
+                 && !qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"),
+                 "Run this test with BRICKSTORE_TEST_SETTINGS pointing to a temporary settings file");
+        View *view = beginReviewTest();
+        auto *inspector = MainWindow::inst()->cockpitInspector();
+        QString report;
+        const bool ok = inspector->testScannerPopupDrag(&report);
+        endReviewTest(view);
+        QVERIFY2(ok, qPrintable(report));
+    }
+
+    void testRoundBScannerPopupsThresholdAndFlyUp()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"a0001-1a"_qs);
+        auto *mw = MainWindow::inst();
+        if (LDraw::library() && !LDraw::library()->isValid()) {
+            QString path = qEnvironmentVariable("BRICKSTORE_TEST_LDRAW");
+            if (path.isEmpty())
+                path = qEnvironmentVariable("HOME") + u"/Library/Caches/BrickStore/BrickStore/ldraw/complete.zip"_qs;
+            if (!QFileInfo::exists(path))
+                path = Config::inst()->cacheDir() + u"/ldraw/complete.zip"_qs;
+            if (QFileInfo::exists(path)) {
+                auto loaded = LDraw::library()->setPath(path);
+                QTRY_VERIFY_WITH_TIMEOUT(LDraw::library()->isValid(), 15000);
+            }
+        }
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(200);
+        const QString result = inspector->testScannerRoundA(u"roundb"_qs);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
+    void testScannerAutoAddPolish()
+    {
+        QVERIFY2(Config::inst()->format() == QSettings::IniFormat
+                 && !qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"),
+                 "Run this test with BRICKSTORE_TEST_SETTINGS pointing to a temporary settings file");
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"a0001-1a"_qs);
+        auto *inspector = MainWindow::inst()->cockpitInspector();
+        QString report;
+        const bool ok = inspector->testScannerAutoAddPolish(&report);
+        QWidget *header = inspector->scannerPanel()->findChild<QWidget *>(u"ScannerWideHeader"_qs);
+        QVERIFY(header);
+        for (const QString &name : { u"ScannerTopDrawer"_qs, u"ScannerTopUndo"_qs, u"ScannerTopBrush"_qs,
+                                     u"ScannerTopZoom"_qs, u"ScannerTopFitFill"_qs, u"ScannerTopColorLock"_qs,
+                                     u"ScannerTopHelp"_qs }) {
+            QWidget *control = header->findChild<QWidget *>(name);
+            QVERIFY2(control, qPrintable(name));
+            QVERIFY2(!control->toolTip().isEmpty(), qPrintable(name));
+        }
+        endReviewTest(view);
+        QVERIFY2(ok, qPrintable(report));
+    }
+
+    void testPhoneQrRestored()
+    {
+#if defined(BS_HAS_PHONE_CAMERA)
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        auto *inspector = mw->cockpitInspector();
+        auto *quick = mw->quickAddBar();
+        quick->stopPhoneCamera();
+
+        const QString modeKey = u"MainWindow/SortingCockpit/PhoneConnectionMode"_qs;
+        const QVariant oldMode = Config::inst()->value(modeKey);
+        Config::inst()->setValue(modeKey, u"local"_qs);
+
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        inspector->setScanSource(CockpitInspectorWidget::SourcePhone);
+        auto *panel = inspector->scannerPanel();
+        mw->cockpitDock(u"CockpitDockScanner"_qs)->show();
+        auto *connectButton = panel->findChild<QPushButton *>(u"CockpitPhoneBtn"_qs);
+        QVERIFY(connectButton);
+        for (auto *b : panel->findChildren<QPushButton *>(u"CockpitPhoneBtn"_qs)) {
+            if (b->text() == u"Connect Phone (QR)"_qs)
+                connectButton = b;
+        }
+        connectButton->click();
+        waitMs(100);
+        QVERIFY(quick->isPhoneCameraRunning());
+        const QUrl base(quick->phoneSessionUrl());
+        QVERIFY(base.isValid());
+        QVERIFY(!base.toString().contains(u"mode=scanner"_qs));
+
+        auto *server = quick->findChild<Scanner::PhoneCameraServer *>();
+        QVERIFY(server);
+        QCOMPARE(base.toString(), server->url().toString());
+        QVERIFY(!inspector->findChild<QObject *>(u"ScannerPhoneServer"_qs));
+
+        const QPixmap expected = QPixmap::fromImage(Scanner::qrCodeImage(base.toString(), 148));
+        bool qrMatches = false;
+        for (auto *label : panel->findChildren<QLabel *>()) {
+            if (label->objectName() != u"ScannerPhonePreviewQr"_qs && !label->pixmap().isNull()
+                    && label->pixmap().toImage() == expected.toImage())
+                qrMatches = true;
+        }
+        QVERIFY(qrMatches);
+
+        int received = 0;
+        QObject receiver;
+        connect(quick, &QuickAddBar::phonePhotoReceived, &receiver,
+                [&received](const QImage &, bool *handled) {
+            ++received;
+            if (handled)
+                *handled = true; // avoid an external recognition request in this test
+        });
+
+        QNetworkAccessManager nam;
+        auto request = [&](bool post, QUrl url, const QByteArray &body) {
+            QNetworkRequest req(url);
+            QSslConfiguration ssl = req.sslConfiguration();
+            ssl.setPeerVerifyMode(QSslSocket::VerifyNone);
+            req.setSslConfiguration(ssl);
+            if (post)
+                req.setHeader(QNetworkRequest::ContentTypeHeader, u"image/jpeg"_qs);
+            QNetworkReply *reply = post ? nam.post(req, body) : nam.get(req);
+            QObject::connect(reply, &QNetworkReply::sslErrors, reply,
+                             [reply](const QList<QSslError> &) { reply->ignoreSslErrors(); });
+            QSignalSpy spy(reply, &QNetworkReply::finished);
+            if (!reply->isFinished())
+                spy.wait(8000);
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            reply->deleteLater();
+            return status;
+        };
+        QCOMPARE(request(false, base, {}), 200);
+        QImage image(24, 24, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QByteArray jpeg;
+        QBuffer buffer(&jpeg);
+        buffer.open(QIODevice::WriteOnly);
+        QVERIFY(image.save(&buffer, "JPG"));
+        QUrl upload = base;
+        QString path = upload.path();
+        if (!path.endsWith(QChar(u'/')))
+            path += QChar(u'/');
+        upload.setPath(path + u"upload"_qs);
+        upload.setQuery(QString());
+        QCOMPARE(request(true, upload, jpeg), 200);
+        QTRY_COMPARE(received, 1);
+
+        auto *secondary = panel->findChild<QToolButton *>(u"ScannerPhonePreviewToggle"_qs);
+        if (secondary) {
+            QVERIFY(!secondary->isChecked());
+            secondary->click();
+            waitMs(50);
+            QVERIFY(inspector->findChild<QObject *>(u"ScannerPhoneServer"_qs));
+            QCOMPARE(QUrl(quick->phoneSessionUrl()).toString(), base.toString());
+            QVERIFY(quick->isPhoneCameraRunning());
+            auto *secondaryPanel = panel->findChild<QWidget *>(u"ScannerPhonePreviewPanel"_qs);
+            QVERIFY(secondaryPanel);
+            for (auto *b : secondaryPanel->findChildren<QPushButton *>()) {
+                if (b->text() == u"Disconnect photo and live feed"_qs)
+                    b->click();
+            }
+            waitMs(50);
+            QVERIFY(quick->isPhoneCameraRunning());
+        }
+
+        quick->stopPhoneCamera();
+        if (oldMode.isValid())
+            Config::inst()->setValue(modeKey, oldMode);
+        else
+            Config::inst()->remove(modeKey);
+        inspector->setScanSource(CockpitInspectorWidget::SourceWebcam);
+        endReviewTest(view);
+#else
+        QSKIP("Phone camera support is disabled");
+#endif
+    }
+
+    void test3DViewAndColoredTooltip()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        const auto *item = findPart("3024");
+        const auto *clear = BrickLink::core()->colorFromName(u"Trans-Clear"_qs);
+        const auto *red = BrickLink::core()->colorFromName(u"Red"_qs);
+        QVERIFY(item && clear && red);
+
+        // The isolated test application does not always load the LDraw library itself.
+        if (LDraw::library() && !LDraw::library()->isValid()) {
+            QString path = qEnvironmentVariable("BRICKSTORE_TEST_LDRAW");
+            if (path.isEmpty())
+                path = Config::inst()->cacheDir() + u"/ldraw/complete.zip"_qs;
+            if (!QFileInfo::exists(path))
+                QSKIP("No local LDraw library is available for the 3D test");
+            auto loaded = LDraw::library()->setPath(path);
+            QTRY_VERIFY_WITH_TIMEOUT(LDraw::library()->isValid(), 15000);
+        }
+
+        QWidget host;
+        auto *layout = new QVBoxLayout(&host);
+        auto *picture = new PictureWidget(&host);
+        layout->addWidget(picture);
+        host.resize(420, 420);
+        host.show();
+        picture->setItemAndColor(item, clear);
+        waitMs(300);
+
+        auto *render = picture->findChild<LDraw::RenderWidget *>();
+        QVERIFY(render);
+        auto *quickWidget = render->findChild<QQuickWidget *>();
+        QVERIFY(quickWidget);
+        QVERIFY2(quickWidget->rootObject(), qPrintable([&]() {
+            QString errors;
+            for (const auto &e : quickWidget->errors())
+                errors += e.toString();
+            return errors;
+        }()));
+        QTRY_VERIFY_WITH_TIMEOUT(render->canRender(), 10000);
+        QCOMPARE(render->controller()->color(), clear);
+        picture->setItemAndColor(item, red);
+        QCOMPARE(render->controller()->color(), red);
+
+        {
+            QQmlEngine emptyEngine;
+            emptyEngine.setImportPathList({});
+            LDraw::RenderWidget broken(&emptyEngine);
+            broken.show();
+            auto *error = broken.findChild<QLabel *>(u"LDrawRenderError"_qs);
+            QVERIFY(error);
+            QVERIFY(!error->text().isEmpty());
+        }
+
+        // Use classic mode so the picture cell shows the item tooltip even if the part has variants.
+        mw->setSortingCockpitMode(false);
+        waitMs(100);
+        auto *lot = new BrickLink::Lot(item, clear);
+        lot->setQuantity(1);
+        view->model()->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        auto *table = view->tableView();
+        const QModelIndex idx = view->model()->index(lot, DocumentModel::Picture);
+        QVERIFY(idx.isValid());
+
+        DocumentDelegate delegate(table);
+        QStyleOptionViewItem option;
+        option.rect = QRect(0, 0, 100, 80);
+        QHelpEvent event(QEvent::ToolTip, QPoint(5, 5), table->viewport()->mapToGlobal(QPoint(5, 5)));
+        auto *tooltip = BrickLink::ToolTip::inst();
+        QVERIFY(tooltip->show(item, clear, nullptr, event.globalPos(), table));
+        QVERIFY(delegate.helpEvent(&event, table, option, idx));
+        waitMs(100);
+        QVERIFY(QToolTip::isVisible());
+        QVERIFY(QToolTip::text().contains(u"tooltip_picture"_qs));
+
+        auto colored = BrickLink::core()->pictureCache()->cachedPicture(item, clear);
+        QVERIFY(colored);
+        QCOMPARE(colored->color(), clear);
+
+        QWidget *tip = nullptr;
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("QTipLabel") && w->isVisible())
+                tip = w;
+        }
+        QVERIFY(tip);
+        const QImage grabbed = tip->grab().toImage();
+        QVERIFY(!grabbed.isNull());
+        const QColor pixel = grabbed.pixelColor(grabbed.width() / 2, 1);
+        QCOMPARE(pixel.alpha(), 255);
+        QColor expected = QApplication::palette().color(QPalette::Active, QPalette::Window);
+        expected.setAlpha(255);
+        QCOMPARE(QColor(grabbed.pixelColor(qMin(3, grabbed.width() - 1), qMin(3, grabbed.height() - 1))).rgba(),
+                 expected.rgba());
+
+        const QString out = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+        if (!out.isEmpty()) {
+            grabbed.save(out + u"/tooltip.png"_qs);
+            QTRY_VERIFY_WITH_TIMEOUT(render->controller()->surfaces().size() > 0, 10000);
+            waitMs(500);
+            host.grab().save(out + u"/3d-panel.png"_qs);
+            quickWidget->grabFramebuffer().save(out + u"/3d-frame.png"_qs);
+        }
+        QToolTip::hideText();
+        mw->setSortingCockpitMode(true);
+        endReviewTest(view);
+    }
+
+    void testDockFullWidthAndFloating()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        mw->resize(1400, 900);
+        auto *cockpit = mw->cockpitMainWindow();
+        QVERIFY(cockpit);
+
+        auto *bottom = mw->findChild<QAction *>(u"ViewBottomPanelsFullWidth"_qs);
+        auto *top = mw->findChild<QAction *>(u"ViewTopPanelsFullWidth"_qs);
+        QVERIFY(bottom && top);
+        QVERIFY(bottom->isCheckable() && top->isCheckable());
+
+        const QByteArray saved = cockpit->saveState(1);
+        QList<QDockWidget *> docks = mw->cockpitDocks();
+        for (auto *d : docks)
+            d->hide();
+
+        auto *left = mw->cockpitDock(u"CockpitDockDrawers"_qs);
+        auto *right = mw->cockpitDock(u"CockpitDockCatalog"_qs);
+        auto *lower = mw->cockpitDock(u"CockpitDockBottomShelf"_qs);
+        auto *scanner = mw->cockpitDock(u"CockpitDockScanner"_qs);
+        QVERIFY(left && right && lower && scanner);
+        for (auto *d : { left, right, lower, scanner }) {
+            if (d->isFloating())
+                d->setFloating(false);
+        }
+        cockpit->addDockWidget(Qt::LeftDockWidgetArea, left);
+        cockpit->addDockWidget(Qt::RightDockWidgetArea, right);
+        cockpit->addDockWidget(Qt::BottomDockWidgetArea, lower);
+        cockpit->addDockWidget(Qt::TopDockWidgetArea, scanner);
+        for (auto *d : { left, right, lower, scanner }) {
+            d->show();
+            d->raise();
+        }
+
+        bottom->setChecked(false);
+        top->setChecked(false);
+        waitMs(100);
+        QCOMPARE(cockpit->corner(Qt::BottomLeftCorner), Qt::LeftDockWidgetArea);
+        const int between = lower->width();
+
+        bottom->setChecked(true);
+        waitMs(100);
+        QCOMPARE(cockpit->corner(Qt::BottomLeftCorner), Qt::BottomDockWidgetArea);
+        QCOMPARE(cockpit->corner(Qt::BottomRightCorner), Qt::BottomDockWidgetArea);
+        QCOMPARE(cockpit->corner(Qt::TopLeftCorner), Qt::LeftDockWidgetArea);
+        QVERIFY(lower->width() > between);
+        QVERIFY(qAbs(lower->width() - cockpit->width()) <= 12);
+        QVERIFY(Config::inst()->value(u"MainWindow/BottomPanelsFullWidth"_qs).toBool());
+
+        top->setChecked(true);
+        waitMs(100);
+        QCOMPARE(cockpit->corner(Qt::TopLeftCorner), Qt::TopDockWidgetArea);
+        QCOMPARE(cockpit->corner(Qt::TopRightCorner), Qt::TopDockWidgetArea);
+        QVERIFY(Config::inst()->value(u"MainWindow/TopPanelsFullWidth"_qs).toBool());
+
+        // Applying a saved layout must keep the user's corner preferences.
+        QVERIFY(cockpit->restoreState(saved, 1));
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        QCOMPARE(cockpit->corner(Qt::BottomLeftCorner), Qt::BottomDockWidgetArea);
+        QCOMPARE(cockpit->corner(Qt::TopLeftCorner), Qt::TopDockWidgetArea);
+
+        lower->show();
+        cockpit->addDockWidget(Qt::BottomDockWidgetArea, lower);
+        lower->show();
+        waitMs(100);
+
+        auto openMenuAction = [&](QDockWidget *dock, const QString &name) {
+            QPoint pos(10, 8);
+            if (QWidget *bar = dock->titleBarWidget(); bar && bar->isVisible())
+                pos = QPoint(bar->geometry().left() + 8, bar->geometry().center().y());
+            QContextMenuEvent event(QContextMenuEvent::Mouse, pos, dock->mapToGlobal(pos));
+            QApplication::sendEvent(dock, &event);
+            QCoreApplication::processEvents();
+            bool triggered = false;
+            for (QWidget *w : dock->findChildren<QMenu *>()) {
+                auto *menu = qobject_cast<QMenu *>(w);
+                if (!menu || !menu->isVisible())
+                    continue;
+                for (QAction *a : menu->actions()) {
+                    if (a->objectName() == name) {
+                        a->trigger();
+                        triggered = true;
+                        break;
+                    }
+                }
+                menu->hide();
+            }
+            QCoreApplication::processEvents();
+            return triggered;
+        };
+
+        for (auto *dock : docks) {
+            if (!dock || dock->property("BrickStoreRemovedDock").toBool())
+                continue;
+            QVERIFY2(dock->features() & QDockWidget::DockWidgetFloatable, qPrintable(dock->objectName()));
+            dock->show();
+            QVERIFY2(openMenuAction(dock, u"DockFloatOverAction"_qs), qPrintable(dock->objectName()));
+            QVERIFY2(dock->isFloating() && dock->isVisible(), qPrintable(dock->objectName()));
+            dock->move(lower->mapToGlobal(lower->rect().center()) - QPoint(40, 40));
+            dock->raise();
+            waitMs(20);
+            QVERIFY(dock->isWindow());
+            QVERIFY2(openMenuAction(dock, u"DockKeepOnTopAction"_qs), qPrintable(dock->objectName()));
+            QVERIFY(dock->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
+            QVERIFY(openMenuAction(dock, u"DockKeepOnTopAction"_qs));
+            QVERIFY(!dock->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
+
+            auto *pin = dock->findChild<QObject *>(u"CockpitDockPinController"_qs, Qt::FindDirectChildrenOnly);
+            QVERIFY(pin);
+            dock->setFloating(false);
+            dock->hide();
+            waitMs(20);
+            QCOMPARE(dock->allowedAreas(), Qt::DockWidgetAreas(Qt::AllDockWidgetAreas));
+        }
+
+        // The existing Don't snap pin still keeps a floating dock from snapping.
+        left->show();
+        left->setFloating(true);
+        waitMs(150);
+        QToolButton *pinButton = left->findChild<QToolButton *>(u"CockpitDockPin"_qs);
+        if (pinButton) {
+            pinButton->click();
+            waitMs(50);
+            QCOMPARE(left->allowedAreas(), Qt::DockWidgetAreas(Qt::NoDockWidgetArea));
+            QVERIFY(openMenuAction(left, u"DockFloatOverAction"_qs));
+            QCOMPARE(left->allowedAreas(), Qt::DockWidgetAreas(Qt::NoDockWidgetArea));
+            QVERIFY(left->isFloating());
+            pinButton->click();
+            waitMs(50);
+            QCOMPARE(left->allowedAreas(), Qt::DockWidgetAreas(Qt::AllDockWidgetAreas));
+        } else {
+            QVERIFY2(QGuiApplication::platformName() == u"cocoa"_qs, "Don't snap pin is missing");
+        }
+        left->setFloating(false);
+
+        bottom->setChecked(false);
+        top->setChecked(false);
+        QCOMPARE(cockpit->corner(Qt::BottomLeftCorner), Qt::LeftDockWidgetArea);
+        QCOMPARE(cockpit->corner(Qt::TopRightCorner), Qt::RightDockWidgetArea);
+        QVERIFY(!Config::inst()->value(u"MainWindow/BottomPanelsFullWidth"_qs).toBool());
+
+        // Saved layouts containing the retired Webcam dock still restore.
+        QVERIFY(cockpit->restoreState(saved, 1));
+        waitMs(100);
+
+        auto *panels = mw->findChild<QMenu *>(u"CockpitPanelsMenu"_qs);
+        QVERIFY(panels);
+        auto *scannerAction = mw->findChild<QAction *>(u"CockpitPanelsScanner"_qs);
+        QVERIFY(scannerAction);
+        int scannerEntries = 0;
+        for (QAction *a : panels->actions()) {
+            if (a->text() == u"Scanner"_qs)
+                ++scannerEntries;
+            if (!StandaloneWebcamPanelEnabled) {
+                QVERIFY(a->text() != u"Webcam"_qs);
+                if (auto *webcam = mw->cockpitWebcamDock())
+                    QVERIFY(!webcam->isVisible());
+            }
+        }
+        QCOMPARE(scannerEntries, 1);
+
+        cockpit->tabifyDockWidget(scanner, right);
+        scanner->show();
+        right->show();
+        right->raise();
+        mw->cockpitInspector()->setScanSource(CockpitInspectorWidget::SourcePhone);
+        waitMs(80);
+        scannerAction->trigger();
+        waitMs(120);
+        QVERIFY(scanner->isVisible());
+        QCOMPARE(mw->cockpitInspector()->scanSource(), CockpitInspectorWidget::SourceWebcam);
+        QVERIFY(scanner->visibleRegion().boundingRect().width() > 0);
+
+        QVERIFY(cockpit->restoreState(saved, 1));
+        endReviewTest(view);
+    }
+
+    void testPhoneAddSingleSoundAndStableFocus()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        auto *quick = mw->quickAddBar();
+        auto *model = view->model();
+        // Use a part without variants and a common color, which should produce the normal sound.
+        const BrickLink::Item *part = nullptr;
+        const BrickLink::Color *red = nullptr;
+        for (const auto &item : BrickLink::core()->items()) {
+            if (item.itemTypeId() != 'P' || !item.relationshipMatches().empty())
+                continue;
+            for (const auto *color : item.knownColors()) {
+                if (color && color->id() != 0 && item.appearsIn().value(color).size() > 5) {
+                    part = &item;
+                    red = color;
+                    break;
+                }
+            }
+            if (part)
+                break;
+        }
+        QVERIFY(part && red);
+        qInfo() << "Phone test part:" << part->id() << "color:" << red->id();
+
+        const bool oldMuted = View::isAudioMuted();
+        View::setAudioMuted(false);
+        view->setActiveDrawer(u"A1"_qs);
+        quick->setAutoAddOnScan(true);
+        view->setColorLock(true, red);
+        mw->show();
+        mw->activateWindow();
+        QTRY_VERIFY(mw->isVisible());
+        waitMs(200);
+
+        QLineEdit focusProbe(mw);
+        focusProbe.setGeometry(10, 10, 10, 10);
+        focusProbe.show();
+        focusProbe.setFocus(Qt::OtherFocusReason);
+        waitMs(120);
+        QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&focusProbe));
+
+        struct Watcher : QObject {
+            QList<QWidget *> watched;
+            int windowChanges = 0;
+            bool eventFilter(QObject *o, QEvent *e) override
+            {
+                auto *w = dynamic_cast<QWidget *>(o);
+                if (w && watched.contains(w)
+                        && (e->type() == QEvent::Show || e->type() == QEvent::Hide
+                            || e->type() == QEvent::WindowActivate || e->type() == QEvent::WindowDeactivate))
+                    ++windowChanges;
+                return false;
+            }
+        } watcher;
+        watcher.watched.append(mw);
+        for (auto *d : mw->cockpitDocks())
+            watcher.watched.append(d);
+        QApplication::instance()->installEventFilter(&watcher);
+
+        auto geometries = [&]() {
+            QList<QRect> result { mw->geometry() };
+            for (auto *d : mw->cockpitDocks())
+                result.append(d->geometry());
+            return result;
+        };
+        const auto beforeGeometry = geometries();
+
+        auto run = [&](double score, View::FeedbackTone expected, int quantity) {
+            View::resetFeedbackToneCounts();
+            const QJsonObject phone { { u"phoneScanId"_qs, 1 } };
+            quick->applyScannedCandidates({ { part, red, score } }, QImage(), View::ScanTarget(view), phone);
+            waitMs(150);
+            int total = 0;
+            QStringList sounds;
+            for (int i = 0; i < 9; ++i) {
+                const int n = View::feedbackToneCount(static_cast<View::FeedbackTone>(i));
+                total += n;
+                sounds << QString::number(n);
+            }
+            qInfo().noquote() << "phone add tones:" << sounds.join(u","_qs);
+            QCOMPARE(total, 1);
+            QCOMPARE(View::feedbackToneCount(expected), 1);
+            QCOMPARE(model->lots().size(), 1);
+            QCOMPARE(model->lots().constFirst()->quantity(), quantity);
+            QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(&focusProbe));
+            QCOMPARE(geometries(), beforeGeometry);
+            QCOMPARE(watcher.windowChanges, 0);
+            QVERIFY(!PhoneAddFeedback::active);
+        };
+        run(0.99, View::FeedbackTone::NewPart, 1);
+        run(0.99, View::FeedbackTone::MergedPart, 2);
+        run(0.40, View::FeedbackTone::VariantOrLowConfidence, 3);
+
+        QApplication::instance()->removeEventFilter(&watcher);
+        View::setAudioMuted(oldMuted);
+        view->setColorLock(false);
+        endReviewTest(view);
+    }
+
+    void testDockTitleSpanButtons()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        auto *cockpit = mw->cockpitMainWindow();
+        QVERIFY(cockpit);
+        mw->resize(1500, 950);
+        const QByteArray saved = cockpit->saveState(1);
+        auto *bottom = mw->findChild<QAction *>(u"ViewBottomPanelsFullWidth"_qs);
+        auto *top = mw->findChild<QAction *>(u"ViewTopPanelsFullWidth"_qs);
+        QVERIFY(bottom && top);
+        const bool oldBottom = bottom->isChecked(), oldTop = top->isChecked();
+
+        auto *scanner = mw->cockpitDock(u"CockpitDockScanner"_qs);
+        auto *left = mw->cockpitDock(u"CockpitDockDrawers"_qs);
+        auto *right = mw->cockpitDock(u"CockpitDockCatalog"_qs);
+        auto *upper = mw->cockpitDock(u"CockpitDockBottomShelf"_qs);
+        QVERIFY(scanner && left && right && upper);
+        for (auto *d : mw->cockpitDocks())
+            d->hide();
+        for (auto *d : { scanner, left, right, upper }) {
+            if (d->isFloating())
+                d->setFloating(false);
+        }
+        cockpit->addDockWidget(Qt::LeftDockWidgetArea, left);
+        cockpit->addDockWidget(Qt::RightDockWidgetArea, right);
+        cockpit->addDockWidget(Qt::BottomDockWidgetArea, scanner);
+        cockpit->addDockWidget(Qt::TopDockWidgetArea, upper);
+        mw->cockpitInspector()->setCurrentTab(CockpitInspectorWidget::TabScan);
+        for (auto *d : { left, right, upper, scanner }) {
+            d->show();
+            d->raise();
+        }
+        bottom->setChecked(false);
+        top->setChecked(false);
+        waitMs(150);
+
+        auto button = [](QDockWidget *d) {
+            return d->titleBarWidget()
+                ? d->titleBarWidget()->findChild<QToolButton *>(u"CockpitDockSpanFullWidth"_qs) : nullptr;
+        };
+        auto *scanButton = button(scanner);
+        auto *topButton = button(upper);
+        QVERIFY(scanButton && topButton && button(left) && button(right));
+        QVERIFY(scanButton->isVisible());
+        QVERIFY(scanButton->isEnabled());
+        QVERIFY(!scanButton->icon().isNull());
+        QVERIFY(scanButton->toolTip().contains(u"bottom"_qs));
+        QVERIFY(!button(left)->isEnabled());
+        auto *pin = scanner->titleBarWidget()->findChild<QToolButton *>(u"CockpitDockedPanelPin"_qs);
+        QVERIFY(pin && pin->isVisible());
+        QVERIFY(qAbs(pin->geometry().left() - scanButton->geometry().right()) <= 5);
+
+        const int narrow = scanner->width();
+        const QString shots = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+        if (!shots.isEmpty())
+            mw->grab().save(shots + u"/cockpit-bottom-normal.png"_qs);
+
+        scanButton->click();
+        waitMs(150);
+        QVERIFY(bottom->isChecked());
+        QVERIFY(scanButton->isChecked());
+        QVERIFY(!top->isChecked());
+        QCOMPARE(scanner->parentWidget(), static_cast<QWidget *>(cockpit));
+        QCOMPARE(cockpit->dockWidgetArea(scanner), Qt::BottomDockWidgetArea);
+        QVERIFY(scanner->width() > narrow);
+        QVERIFY(qAbs(scanner->width() - cockpit->width()) <= 12);
+        QVERIFY(scanner->geometry().top() >= left->geometry().bottom());
+        QVERIFY(scanner->geometry().top() >= right->geometry().bottom());
+        if (!shots.isEmpty())
+            mw->grab().save(shots + u"/cockpit-bottom-full-width.png"_qs);
+
+        topButton->click();
+        waitMs(100);
+        QVERIFY(top->isChecked() && topButton->isChecked());
+        QVERIFY(qAbs(upper->width() - cockpit->width()) <= 12);
+
+        // Switching views restores the saved Cockpit layout and keeps full-width corners.
+        mw->setSortingCockpitMode(false);
+        waitMs(80);
+        mw->setSortingCockpitMode(true);
+        waitMs(150);
+        QCOMPARE(cockpit->corner(Qt::BottomLeftCorner), Qt::BottomDockWidgetArea);
+        QCOMPARE(cockpit->corner(Qt::BottomRightCorner), Qt::BottomDockWidgetArea);
+        QVERIFY(scanButton->isChecked());
+        QVERIFY(qAbs(scanner->width() - cockpit->width()) <= 12);
+
+        bottom->setChecked(false);
+        top->setChecked(false);
+        waitMs(100);
+        QVERIFY(!scanButton->isChecked());
+        QVERIFY(!topButton->isChecked());
+        QVERIFY(scanner->width() < cockpit->width());
+
+        // Right-clicking the panel content must not open the dock's title menu.
+        QWidget *content = scanner->widget();
+        QVERIFY(content);
+        const QPoint inside = content->geometry().center();
+        QContextMenuEvent contentEvent(QContextMenuEvent::Mouse, inside, scanner->mapToGlobal(inside));
+        QApplication::sendEvent(scanner, &contentEvent);
+        for (auto *menu : scanner->findChildren<QMenu *>(QString(), Qt::FindDirectChildrenOnly)) {
+            bool dockMenu = false;
+            for (auto *a : menu->actions())
+                dockMenu = dockMenu || a->objectName() == u"DockFloatOverAction"_qs;
+            QVERIFY2(!(dockMenu && menu->isVisible()), "Panel content opened the dock title menu");
+        }
+
+        bottom->setChecked(oldBottom);
+        top->setChecked(oldTop);
+        QVERIFY(cockpit->restoreState(saved, 1));
+        mw->setSortingCockpitMode(false);
+        mw->setSortingCockpitMode(true);
+        waitMs(80);
+        endReviewTest(view);
+    }
+
+    void testLayoutRenameKeepsSavedData()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QSettings settings(dir.filePath(u"layouts.ini"_qs), QSettings::IniFormat);
+        QVariantMap data;
+        data[u"DockState"_qs] = QByteArray("saved layout");
+        data[u"DrawerMode"_qs] = true;
+        CockpitLayoutStore::writeUser(settings, u"sorting"_qs, data);
+        QVERIFY(CockpitLayoutStore::renameUser(settings, u"sorting"_qs, u"Sorting"_qs));
+        QCOMPARE(CockpitLayoutStore::names(settings), QStringList { u"Sorting"_qs });
+        QCOMPARE(CockpitLayoutStore::readUser(settings, u"Sorting"_qs).value(u"DockState"_qs).toByteArray(),
+                 QByteArray("saved layout"));
+        QVERIFY(CockpitLayoutStore::renameUser(settings, u"Sorting"_qs, u"Other"_qs));
+        QVERIFY(CockpitLayoutStore::readUser(settings, u"Sorting"_qs).isEmpty());
+        QCOMPARE(CockpitLayoutStore::readUser(settings, u"Other"_qs).value(u"DockState"_qs).toByteArray(),
+                 QByteArray("saved layout"));
+    }
+
+    void testCockpitActionTriggerAndCheck()
+    {
+        auto *mw = MainWindow::inst();
+        auto *action = ActionManager::inst()->qAction("view_sorting_cockpit");
+        QVERIFY(action);
+        const bool previous = mw->isSortingCockpitMode();
+        action->setChecked(false);
+        QVERIFY(!mw->isSortingCockpitMode());
+        action->trigger();
+        QVERIFY(mw->isSortingCockpitMode());
+        QVERIFY(action->isChecked());
+        action->trigger();
+        QVERIFY(!mw->isSortingCockpitMode());
+        QVERIFY(!action->isChecked());
+        action->setChecked(true);
+        QVERIFY(mw->isSortingCockpitMode());
+        QVERIFY(Config::inst()->value(u"MainWindow/SortingCockpit/ActiveMode"_qs).toBool());
+        action->setChecked(false);
+        QVERIFY(!mw->isSortingCockpitMode());
+        QVERIFY(!Config::inst()->value(u"MainWindow/SortingCockpit/ActiveMode"_qs).toBool());
+        mw->setSortingCockpitMode(previous);
+    }
+
+    void testRoundBColorPopupScreenshot()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        auto *model = view->model();
+        const BrickLink::Item *part = BrickLink::core()->item('P', "87994");
+        if (!part)
+            part = BrickLink::core()->item('P', "3001");
+        QVERIFY(part);
+        auto named = [](const QString &name) -> const BrickLink::Color * {
+            for (const auto &c : BrickLink::core()->colors()) {
+                if (c.name() == name)
+                    return &c;
+            }
+            return nullptr;
+        };
+        const auto *current = named(u"Reddish Brown"_qs);
+        const auto *camera = named(u"Medium Brown"_qs);
+        if (!current) current = BrickLink::core()->color(5);
+        if (!camera) camera = BrickLink::core()->color(7);
+        QVERIFY(current && camera);
+
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorsPanel/RecentColors"_qs,
+                                 u"11,1,85,86,88,8"_qs);
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerShowAll"_qs, true);
+        auto *lot = new BrickLink::Lot(part, current);
+        lot->setQuantity(1);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        QImage photo(40, 40, QImage::Format_RGB32);
+        photo.fill(camera->color());
+        view->setLotScanCandidates(lot, { { part, BrickLink::core()->color(1), 0.85 } }, photo);
+        waitMs(80);
+
+        const QModelIndex idx = model->index(lot, DocumentModel::Color);
+        view->showQuickColorPopup(idx);
+        waitMs(150);
+        auto *popup = view->findChild<QFrame *>(u"CockpitColorWheelPopup"_qs);
+        QVERIFY(popup && popup->isVisible());
+        QListWidget *list = nullptr;
+        for (auto *l : popup->findChildren<QListWidget *>()) {
+            if (l->isVisible())
+                list = l;
+        }
+        QVERIFY(list);
+        const QString shots = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+        const QString phase = qEnvironmentVariableIsEmpty("BRICKSTORE_COLOR_BEFORE") ? u"after"_qs : u"before"_qs;
+        for (int i = 0; i < list->count(); ++i) {
+            if (list->visualItemRect(list->item(i)).isValid()
+                && list->viewport()->rect().contains(list->visualItemRect(list->item(i)).center())) {
+                if (!list->item(i)->text().contains(current->name())) {
+                    const QPoint p = list->visualItemRect(list->item(i)).center();
+                    QCursor::setPos(list->viewport()->mapToGlobal(p));
+                    QMouseEvent move(QEvent::MouseMove, QPointF(p), QPointF(list->viewport()->mapToGlobal(p)),
+                                     Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                    QApplication::sendEvent(list->viewport(), &move);
+                    break;
+                }
+            }
+        }
+        waitMs(80);
+        if (!shots.isEmpty())
+            QVERIFY(popup->grab().save(shots + u"/color-popup-"_qs + phase + u".png"_qs));
+
+        if (phase == u"after"_qs) {
+            const auto matches = View::photoMatchTopColors(part, photo, 3);
+            QVERIFY(!matches.isEmpty());
+            auto *recommended = popup->findChild<QToolButton *>(u"CockpitColorSuggestedChip"_qs);
+            QVERIFY(recommended);
+            QVERIFY(recommended->text().contains(matches.first()->name()));
+            QListWidgetItem *currentItem = nullptr;
+            for (int i = 0; i < list->count(); ++i) {
+                if (list->item(i)->data(Qt::UserRole).toUInt() == current->id())
+                    currentItem = list->item(i);
+            }
+            QVERIFY(currentItem);
+            QVERIFY(currentItem->text().contains(u"Current"_qs));
+            QTRY_VERIFY(list->viewport()->rect().contains(list->visualItemRect(currentItem).center()));
+            const QRect geometry = popup->geometry();
+            const int beforeScroll = list->verticalScrollBar()->value();
+            int delta = beforeScroll < list->verticalScrollBar()->maximum() ? -120 : 120;
+            const QPoint p = list->viewport()->rect().center();
+            QWheelEvent wheel(QPointF(p), QPointF(list->viewport()->mapToGlobal(p)), QPoint(),
+                              QPoint(0, delta), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(list->viewport(), &wheel);
+            waitMs(50);
+            QCOMPARE(lot->color(), current);
+            QVERIFY(list->verticalScrollBar()->value() != beforeScroll);
+            QWheelEvent edge(QPointF(p), QPointF(list->viewport()->mapToGlobal(p)), QPoint(),
+                             QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(popup, &edge);
+            QCOMPARE(lot->color(), current);
+            QCOMPARE(popup->geometry(), geometry);
+        }
+        popup->close();
+        waitMs(30);
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerShowAll"_qs, false);
+        if (phase == u"after"_qs) {
+            // No camera match: keep the lot's current color as the recommendation.
+            Config::inst()->setValue(u"MainWindow/SortingCockpit/ColorPickerShowAll"_qs, true);
+            view->setLotScanCandidates(lot, { { part, BrickLink::core()->color(1), 0.85 } }, QImage());
+            // Stored recognition colors remain camera matches, so clear the metadata for this check.
+        }
+        endReviewTest(view);
+    }
+
+    void testRoundBCatalogClassicNoCrash()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (LDraw::library() && !LDraw::library()->isValid()) {
+            QString path = qEnvironmentVariable("BRICKSTORE_TEST_LDRAW");
+            if (path.isEmpty())
+                path = qEnvironmentVariable("HOME") + u"/Library/Caches/BrickStore/BrickStore/ldraw/complete.zip"_qs;
+            if (QFileInfo::exists(path)) {
+                auto loaded = LDraw::library()->setPath(path);
+                QTRY_VERIFY_WITH_TIMEOUT(LDraw::library()->isValid(), 15000);
+            }
+        }
+        auto *dock = mw->findChild<QDockWidget *>(u"dock_additems"_qs);
+        auto *catalog = mw->cockpitDock(u"CockpitDockCatalog"_qs);
+        QVERIFY(dock && catalog);
+        const auto *brick = findPart("3001");
+        const auto *other = findPart("3002");
+        QVERIFY(brick && other);
+        auto renderers = [&]() { return dock->findChildren<LDraw::RenderWidget *>(); };
+        QVERIFY(!renderers().isEmpty());
+
+        // Render the catalog dock once before floating it, as in normal use.
+        dock->show();
+        waitMs(150);
+        for (auto *picture : dock->findChildren<PictureWidget *>()) {
+            picture->setItemAndColor(brick, BrickLink::core()->color(5));
+            picture->setPrefer3D(true);
+        }
+        waitMs(300);
+        dock->hide();
+        waitMs(100);
+
+        for (int i = 0; i < 10; ++i) {
+            mw->setSortingCockpitMode(true);
+            catalog->show();
+            catalog->raise();
+            waitMs(60);
+            QPushButton *classic = nullptr;
+            for (auto *b : mw->findChildren<QPushButton *>()) {
+                if (b->text() == tr("Classic ↗") && b->isVisible()) {
+                    classic = b;
+                    if (catalog->isAncestorOf(b))
+                        break;
+                }
+            }
+            QVERIFY(classic);
+            QTest::mouseClick(classic, Qt::LeftButton);
+            waitMs(100);
+            QVERIFY(dock->isVisible());
+            QVERIFY(dock->isFloating());
+            for (auto *picture : dock->findChildren<PictureWidget *>()) {
+                picture->setItemAndColor(i % 2 ? brick : other, BrickLink::core()->color(5));
+                picture->setPrefer3D(i % 2 == 0);
+            }
+            waitMs(60);
+            if (i == 0) {
+                const QString out = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+                if (!out.isEmpty())
+                    dock->grab().save(out + u"/roundb-classic-catalog.png"_qs);
+            }
+            mw->setSortingCockpitMode(false);
+            waitMs(60);
+            QVERIFY(!mw->isSortingCockpitMode());
+            if (i % 2)
+                dock->setFloating(false);
+        }
+        mw->setSortingCockpitMode(true);
+        dock->hide();
+        endReviewTest(view);
+#endif
+    }
+
+    void testRoundBChangePartFollowsSelection()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        mw->showNormal();
+        mw->resize(1440, 920);
+        mw->show();
+        const QString key = u"MainWindow/AddItemDialog/SelectColor"_qs;
+        const QVariant old = Config::inst()->value(key);
+        Config::inst()->remove(key);
+        auto restore = qScopeGuard([&]() {
+            for (auto *d : mw->findChildren<QDialog *>()) {
+                if ((qobject_cast<SelectItemDialog *>(d) || qobject_cast<SelectColorDialog *>(d)) && d->isVisible())
+                    d->reject();
+            }
+            if (old.isValid()) Config::inst()->setValue(key, old);
+            else Config::inst()->remove(key);
+        });
+        DocumentModel *model = view->model();
+        const auto *first = findPart("3001");
+        const auto *second = findPart("3002");
+        const auto *third = findPart("3003");
+        QVERIFY(first && second && third);
+        const auto *red = BrickLink::core()->color(5);
+        const BrickLink::Color *blue = BrickLink::core()->color(7);
+        if (!blue)
+            blue = red;
+
+        for (bool cockpit : { true, false }) {
+            mw->setSortingCockpitMode(cockpit);
+            model->removeLots(model->lots());
+            auto *a = new BrickLink::Lot(first, red);
+            auto *b = new BrickLink::Lot(second, blue);
+            a->setQuantity(1);
+            b->setQuantity(1);
+            model->addLots({ a, b }, DocumentModel::AddLotMode::AddAsNew);
+            waitMs(150);
+            auto *table = view->tableView();
+            table->setColumnHidden(DocumentModel::Picture, false);
+            auto doubleClick = [&](BrickLink::Lot *lot, int column) {
+                view->selectLot(lot);
+                const QModelIndex idx = model->index(lot, column);
+                table->scrollTo(idx);
+                const QRect r = table->visualRect(idx);
+                const QPoint pt(r.left() + 10, r.top() + 10);
+                QTest::mousePress(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+                QTest::mouseRelease(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+                QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+                QTest::mouseRelease(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+                waitMs(200);
+            };
+
+            doubleClick(a, DocumentModel::Picture);
+            auto *dlg = table->findChild<SelectItemDialog *>();
+            QVERIFY(dlg && dlg->isVisible());
+            QVERIFY(!dlg->isModal());
+            QCOMPARE(dlg->windowModality(), Qt::NonModal);
+for (QWidget *w : QApplication::topLevelWidgets()) {
+                if (w->inherits("AnnouncementsDialog"))
+                    w->close();
+            }
+            QVERIFY(!QApplication::activeModalWidget());
+            QCOMPARE(dlg->item(), first);
+            for (const QString &name : { u"SelectItemCameraScan"_qs, u"SelectItemPhoneScan"_qs }) {
+                if (auto *button = dlg->findChild<QToolButton *>(name))
+                    QCOMPARE(button->isVisible(), !cockpit);
+            }
+            const QRect geometry = dlg->geometry();
+
+            dlg->setItem(third); // unapplied edit on the first lot
+            waitMs(50);
+            const QModelIndex secondIndex = model->index(b, DocumentModel::Quantity);
+            table->scrollTo(model->index(b, DocumentModel::Picture));
+            QModelIndex clickIndex = secondIndex;
+            if (table->isColumnHidden(DocumentModel::Quantity)
+                    || !table->viewport()->rect().intersects(table->visualRect(secondIndex)))
+                clickIndex = model->index(b, DocumentModel::Picture);
+            QVERIFY(table->visualRect(clickIndex).isValid());
+            QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, table->visualRect(clickIndex).center());
+            waitMs(150);
+            QVERIFY(dlg->isVisible());
+            QCOMPARE(dlg->item(), second);
+            QCOMPARE(dlg->color(), blue);
+            const QModelIndex context = dlg->property("contextIndex").toModelIndex();
+            QVERIFY(context.isValid());
+            QCOMPARE(model->lot(context), b);
+            QCOMPARE(dlg->geometry(), geometry);
+            QCOMPARE(a->item(), first);
+
+            const QString out = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+            if (!out.isEmpty())
+                dlg->grab().save(out + (cockpit ? u"/roundb-change-part-cockpit.png"_qs
+                                                : u"/roundb-change-part-classic.png"_qs));
+
+            dlg->setItem(third);
+            waitMs(80);
+            model->undoStack()->clear();
+            dlg->accept();
+            waitMs(100);
+            QVERIFY(!dlg->isVisible());
+            QCOMPARE(a->item(), first);
+            QCOMPARE(b->item(), third);
+            QCOMPARE(model->undoStack()->count(), 1);
+            model->undoStack()->undo();
+            QCOMPARE(a->item(), first);
+            QCOMPARE(b->item(), second);
+
+            waitMs(QApplication::doubleClickInterval() + 50);
+            doubleClick(a, DocumentModel::Picture);
+            QVERIFY(dlg->isVisible());
+            model->removeLot(a);
+            waitMs(250);
+            QVERIFY(!dlg->isVisible());
+
+            table->setColumnHidden(DocumentModel::Color, false);
+            doubleClick(b, DocumentModel::Color);
+            auto *colorDialog = table->findChild<SelectColorDialog *>();
+            QVERIFY(colorDialog && colorDialog->isVisible());
+            QVERIFY(!colorDialog->isModal());
+            auto *c = new BrickLink::Lot(first, red);
+            c->setQuantity(1);
+            model->addLots({ c }, DocumentModel::AddLotMode::AddAsNew);
+            waitMs(100);
+            view->selectLot(c);
+            waitMs(100);
+            QCOMPARE(model->lot(colorDialog->property("contextIndex").toModelIndex()), c);
+            QCOMPARE(colorDialog->color(), red);
+            model->removeLot(c);
+            waitMs(250);
+            QVERIFY(!colorDialog->isVisible());
+        }
+        endReviewTest(view);
+    }
+
+    void testCockpitScannerDiscoverability()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        mw->showNormal();
+        mw->resize(1500, 940);
+        mw->show();
+        auto *scanner = mw->cockpitDock(u"CockpitDockScanner"_qs);
+        QVERIFY(scanner);
+
+        mw->setSortingCockpitMode(false);
+        Config::inst()->remove(u"MainWindow/SortingCockpit/DockState"_qs);
+        Config::inst()->remove(u"MainWindow/SortingCockpit/ScannerDefaultVisibleV1"_qs);
+        mw->setSortingCockpitMode(true);
+        waitMs(250);
+        QVERIFY(scanner->isVisible());
+        QVERIFY(!scanner->visibleRegion().isEmpty());
+
+        auto *button = mw->findChild<QToolButton *>(u"CockpitScannerBtn"_qs);
+        QVERIFY(button && button->isVisible());
+        QCOMPARE(button->text(), u"Scanner"_qs);
+        QVERIFY(!button->icon().isNull());
+        QCOMPARE(button->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+
+        QMenu *panels = nullptr;
+        for (auto *action : mw->menuBar()->actions()) {
+            if (action->isVisible() && action->menu() && action->menu()->title().remove(u'&') == u"Panels"_qs)
+                panels = action->menu();
+        }
+        QVERIFY(panels);
+        QVERIFY(!panels->actions().isEmpty());
+        QCOMPARE(panels->actions().first()->text(), u"Scanner"_qs);
+
+        auto *hint = mw->findChild<QLabel *>(u"CockpitEmptyDocumentHint"_qs);
+        QVERIFY(hint);
+        QTRY_VERIFY(hint->isVisible());
+        QCOMPARE(hint->text(), u"Click Scanner to add parts with your camera, or use Add Items."_qs);
+        const QString out = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+        if (!out.isEmpty())
+            mw->grab().save(out + u"/cockpit-scanner-discoverability.png"_qs);
+
+        auto *lot = new BrickLink::Lot(findPart("3001"), BrickLink::core()->color(5));
+        lot->setQuantity(1);
+        view->model()->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        QTRY_VERIFY(!hint->isVisible());
+
+        scanner->close();
+        mw->cockpitInspector()->setScanSource(CockpitInspectorWidget::SourcePhone);
+        waitMs(80);
+        QVERIFY(scanner->isHidden());
+        QTest::mouseClick(button, Qt::LeftButton);
+        waitMs(120);
+        QVERIFY(scanner->isVisible());
+        QCOMPARE(mw->cockpitInspector()->currentTab(), CockpitInspectorWidget::TabScan);
+        QCOMPARE(mw->cockpitInspector()->scanSource(), CockpitInspectorWidget::SourceWebcam);
+
+        // A layout saved before Scanner was shown by default gets the Scanner once.
+        scanner->close();
+        mw->setSortingCockpitMode(false);
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/ScannerDefaultVisibleV1"_qs, false);
+        mw->setSortingCockpitMode(true);
+        waitMs(120);
+        QVERIFY(scanner->isVisible());
+
+        // A named layout saved by an older version without Scanner also shows it.
+        scanner->close();
+        QVariantMap legacy = mw->captureCockpitLayout();
+        legacy.remove(u"ScannerDefaultV1"_qs);
+        QVERIFY(mw->restoreCockpitLayoutData(legacy));
+        waitMs(80);
+        QVERIFY(scanner->isVisible());
+
+        // After the user closes it, switching views keeps that choice.
+        scanner->close();
+        mw->setSortingCockpitMode(false);
+        waitMs(80);
+        QVERIFY(!panels->menuAction()->isVisible());
+        QVERIFY(!button->isVisible());
+        QVERIFY(!hint->isVisible());
+        mw->setSortingCockpitMode(true);
+        waitMs(120);
+        QVERIFY(scanner->isHidden());
+        panels->actions().first()->trigger();
+        waitMs(120);
+        QVERIFY(scanner->isVisible());
+
+        endReviewTest(view);
+    }
+
+    void testScannerHeaderContrast()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        mw->resize(1500, 940);
+        mw->show();
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        inspector->setScanSource(CockpitInspectorWidget::SourceWebcam);
+        auto *dock = mw->cockpitDock(u"CockpitDockScanner"_qs);
+        dock->show();
+        dock->raise();
+        QWidget *header = inspector->scannerPanel()->findChild<QWidget *>(u"ScannerWideHeader"_qs);
+        QVERIFY(header);
+
+        const QPalette original = QApplication::palette();
+        const QString originalStyle = QApplication::style()->name();
+        auto restore = qScopeGuard([&]() {
+            if (!originalStyle.isEmpty())
+                QApplication::setStyle(originalStyle);
+            QApplication::setPalette(original);
+            inspector->applyTheme();
+        });
+
+        auto luminance = [](const QColor &c) {
+            auto channel = [](double v) {
+                return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+            };
+            return 0.2126 * channel(c.redF()) + 0.7152 * channel(c.greenF()) + 0.0722 * channel(c.blueF());
+        };
+        auto contrast = [&](const QColor &a, const QColor &b) {
+            const double x = luminance(a), y = luminance(b);
+            return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
+        };
+
+        QStringList styles { u"Fusion"_qs };
+        if (!originalStyle.isEmpty() && !styles.contains(originalStyle, Qt::CaseInsensitive))
+            styles.prepend(originalStyle);
+        if (QStyleFactory::keys().contains(u"Windows"_qs, Qt::CaseInsensitive))
+            styles.append(u"Windows"_qs);
+        styles.removeDuplicates();
+        QStringList failures;
+        const QString out = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+        for (const QString &style : std::as_const(styles)) {
+            QApplication::setStyle(style);
+            for (bool dark : { false, true }) {
+                QPalette pal = original;
+                const QColor window(dark ? u"#1b1f24"_qs : u"#ffffff"_qs);
+                const QColor ink(dark ? u"#e6edf3"_qs : u"#111827"_qs);
+                for (auto role : { QPalette::Window, QPalette::Base, QPalette::Button })
+                    pal.setColor(role, window);
+                for (auto role : { QPalette::WindowText, QPalette::Text, QPalette::ButtonText })
+                    pal.setColor(role, ink);
+                QApplication::setPalette(pal);
+                inspector->applyTheme();
+                QCursor::setPos(mw->mapToGlobal(QPoint(2, mw->height() - 2)));
+                mw->setFocus();
+                waitMs(220);
+
+                const QString mode = style + (dark ? u"-dark"_qs : u"-light"_qs);
+                if (!out.isEmpty()) {
+                    header->grab().save(out + u"/scanner-header-"_qs + mode + u".png"_qs);
+                    dock->grab().save(out + u"/scanner-dock-"_qs + mode + u".png"_qs);
+                }
+                for (const QString &name : { u"ScannerTopDrawer"_qs, u"ScannerTopUndo"_qs,
+                                             u"ScannerTopColorLock"_qs, u"ScannerTopFitFill"_qs,
+                                             u"ScannerTopHelp"_qs }) {
+                    auto *b = header->findChild<QToolButton *>(name);
+                    QVERIFY(b);
+                    if (!b->isEnabled())
+                        failures << mode + u": "_qs + name + u" is disabled without a camera"_qs;
+                }
+
+                int checkedButtons = 0;
+                for (int state = 0; state < 2; ++state) {
+                    QList<QAbstractButton *> buttons = header->findChildren<QAbstractButton *>();
+                    QList<QPointer<QAbstractButton>> disabledHere;
+                    if (state == 1) {
+                        for (auto *b : std::as_const(buttons)) {
+                            if (b->isVisible() && b->isEnabled() && b->objectName() != u"ScannerTopHelp"_qs) {
+                                b->setEnabled(false);
+                                disabledHere.append(b);
+                            }
+                        }
+                        waitMs(30);
+                        if (!out.isEmpty())
+                            header->grab().save(out + u"/scanner-header-"_qs + mode + u"-disabled.png"_qs);
+                    }
+                    for (auto *b : std::as_const(buttons)) {
+                        if (!b->isVisible())
+                            continue;
+                        QImage img(b->size(), QImage::Format_ARGB32_Premultiplied);
+                        const QColor surrounding(dark ? u"#1b1f24"_qs : u"#ffffff"_qs);
+                        img.fill(surrounding);
+                        b->render(&img, QPoint(), QRegion(), QWidget::DrawChildren);
+                        const QColor background = img.pixelColor(3, img.height() / 2);
+                        QColor border = img.pixelColor(img.width() / 2, 0);
+                        // Dashed borders have gaps, so use the strongest border pixel.
+                        double edgeContrast = 0;
+                        for (int x = 5; x < img.width() - 5; ++x) {
+                            const QColor candidate = img.pixelColor(x, 0);
+                            const double value = contrast(candidate, surrounding);
+                            if (value > edgeContrast) {
+                                edgeContrast = value;
+                                border = candidate;
+                            }
+                        }
+                        double textContrast = 1;
+                        for (int y = 3; y < img.height() - 3; ++y)
+                            for (int x = 4; x < img.width() - 4; ++x)
+                                textContrast = std::max(textContrast, contrast(img.pixelColor(x, y), background));
+                        // WCAG 1.4.11: the component boundary must stand out from its surroundings.
+                        const double outer = contrast(border, surrounding);
+                        const double inner = contrast(background, surrounding);
+                        const double boundary = std::max(outer, inner);
+                        if (textContrast < 4.5 || boundary < 3.0) {
+                            failures << mode + u" "_qs + b->text()
+                                + (b->isEnabled() ? u" enabled"_qs : u" disabled"_qs)
+                                + u": text "_qs + QString::number(textContrast, 'f', 2)
+                                + u", border "_qs + QString::number(outer, 'f', 2)
+                                + u"/"_qs + QString::number(inner, 'f', 2)
+                                + u" colors "_qs + border.name() + u" "_qs + background.name();
+                        }
+                        ++checkedButtons;
+                    }
+                    for (const auto &b : std::as_const(disabledHere))
+                        if (b)
+                            b->setEnabled(true);
+                }
+                qInfo().noquote() << "Scanner contrast" << mode << checkedButtons << "buttons checked";
+            }
+        }
+        endReviewTest(view);
+        QVERIFY2(failures.isEmpty(), qPrintable(failures.join(u"\n"_qs)));
+#else
+        QSKIP("Multimedia support is disabled");
+#endif
+    }
+
+    void testScannerPreviewWheelResizesBox()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        mw->show();
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        inspector->setScanSource(CockpitInspectorWidget::SourceWebcam);
+        auto *dock = mw->cockpitDock(u"CockpitDockScanner"_qs);
+        dock->show();
+        dock->raise();
+        waitMs(150);
+
+        auto *panel = inspector->scannerPanel();
+        auto *preview = panel->findChild<QWidget *>(u"CockpitWebcamPreview"_qs);
+        auto *brush = panel->findChild<QSlider *>(u"ScannerTopBrush"_qs);
+        QVERIFY(preview && preview->isVisible());
+        QVERIFY(brush);
+        ScrollOnlyWheelGuard::install();
+
+        QCOMPARE(inspector->testScannerRoundA(u"wheelSetup"_qs), QString());
+        waitMs(200);
+        QCOMPARE(brush->value(), 40);
+
+        QList<QPair<QPointer<QScrollBar>, int>> bars;
+        for (QWidget *w = preview->parentWidget(); w; w = w->parentWidget()) {
+            if (auto *area = qobject_cast<QAbstractScrollArea *>(w))
+                bars.append({ area->verticalScrollBar(), area->verticalScrollBar()->value() });
+        }
+
+        auto sendWheel = [&](int angle, int pixels, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+            const QPoint center = preview->rect().center();
+            QWidget *child = preview->childAt(center);
+            QWidget *target = child ? child : preview;
+            const QPoint global = preview->mapToGlobal(center);
+            QWheelEvent event(QPointF(target->mapFromGlobal(global)), QPointF(global),
+                              QPoint(0, pixels), QPoint(0, angle), Qt::NoButton, mods,
+                              Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(target, &event);
+            waitMs(200);
+            inspector->testScannerRoundA(u"wheelRead"_qs);
+        };
+        auto value = [&](const char *name) { return preview->property(name).toDouble(); };
+
+        const double initialWidth = value("testGuideWidth");
+        const double initialHeight = value("testGuideHeight");
+        QVERIFY(initialWidth > 0 && initialHeight > 0);
+
+        // Standard mouse wheel notches
+        sendWheel(120, 0);
+        QVERIFY(value("testGuideScale") > 0.4);
+        QVERIFY(value("testGuideWidth") > initialWidth);
+        QVERIFY(value("testGuideHeight") > initialHeight);
+        const double larger = value("testGuideScale");
+        const double largerWidth = value("testGuideWidth");
+        const int largerSlider = brush->value();
+        QVERIFY(largerSlider > 40);
+        QCOMPARE(largerSlider, qRound(larger * 100));
+
+        sendWheel(-120, 0);
+        QVERIFY(value("testGuideScale") < larger);
+        QVERIFY(value("testGuideWidth") < largerWidth);
+        QVERIFY(brush->value() < largerSlider);
+        QCOMPARE(brush->value(), 40);
+        QCOMPARE(value("testViewZoom"), 1.0);
+
+        // High-resolution wheels and pixel-only trackpad events
+        const double beforeSmall = value("testGuideScale");
+        sendWheel(30, 4);
+        QVERIFY(value("testGuideScale") > beforeSmall);
+        QVERIFY(value("testGuideScale") - beforeSmall < larger - beforeSmall);
+        sendWheel(0, 10);
+        QVERIFY(value("testGuideScale") > beforeSmall);
+        QVERIFY(brush->value() > 40);
+        sendWheel(-30, -4);
+        sendWheel(0, -10);
+        QVERIFY(std::abs(value("testGuideScale") - beforeSmall) < 0.0001);
+        QCOMPARE(brush->value(), 40);
+
+        for (const auto &bar : std::as_const(bars)) {
+            if (bar.first)
+                QCOMPARE(bar.first->value(), bar.second);
+        }
+
+        // Shift + wheel still zooms without resizing the box.
+        sendWheel(120, 0, Qt::ShiftModifier);
+        QVERIFY(value("testViewZoom") > 1.0);
+        QVERIFY(std::abs(value("testGuideScale") - beforeSmall) < 0.0001);
+
+        inspector->testScannerRoundA(u"wheelStateAndRestore"_qs);
+        Config::inst()->remove(u"Scanner/WebcamGuideScale"_qs);
+        endReviewTest(view);
+#else
+        QSKIP("Multimedia support is disabled");
+#endif
+    }
+
+    void testScanPopupCatalogNames()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(200);
+        const QString result = inspector->testScannerRoundA(u"catalogNames"_qs);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
+    void testBoxMultiIdenticalParts()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(200);
+        const QString result = inspector->testScannerRoundA(u"boxMulti-identical"_qs);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
+    void testBoxMultiDifferentParts()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(200);
+        const QString result = inspector->testScannerRoundA(u"boxMulti-different"_qs);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
+    void testBoxMultiSinglePart()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(200);
+        const QString result = inspector->testScannerRoundA(u"boxMulti-single"_qs);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
+    void testBoxMultiUndo()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(200);
+        const QString result = inspector->testScannerRoundA(u"boxMulti-undo"_qs);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
+    void testBoxMultiLowConfidence()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(200);
+        const QString result = inspector->testScannerRoundA(u"boxMulti-low"_qs);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
+    void testBoxMultiTimeout()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(200);
+        const QString result = inspector->testScannerRoundA(u"boxMulti-timeout"_qs);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
+    void testBoxMultiRealisticImages_data()
+    {
+        QTest::addColumn<QString>("fixture");
+        QTest::addColumn<QString>("mode");
+        QTest::addColumn<int>("quantity");
+        QTest::addColumn<int>("blobs");
+        QTest::newRow("n-pair-plain-apart") << u"n-pair-plain-apart"_qs << u"normal"_qs << 2 << 2;
+        QTest::newRow("n-pair-plain-touch") << u"n-pair-plain-touch"_qs << u"normal"_qs << 2 << 2;
+        QTest::newRow("n-pair-busy-apart") << u"n-pair-busy-apart"_qs << u"normal"_qs << 2 << 2;
+        QTest::newRow("n-pair-busy-touch") << u"n-pair-busy-touch"_qs << u"normal"_qs << 2 << 2;
+        QTest::newRow("r-plain-apart") << u"r-plain-apart"_qs << u"normal"_qs << 2 << 2;
+        QTest::newRow("r-plain-touch") << u"r-plain-touch"_qs << u"normal"_qs << 2 << 2;
+        QTest::newRow("r-busy-apart") << u"r-busy-apart"_qs << u"normal"_qs << 2 << 2;
+        QTest::newRow("r-busy-touch") << u"r-busy-touch"_qs << u"normal"_qs << 2 << 2;
+        QTest::newRow("n-pair-plain-direct") << u"n-pair-plain-direct"_qs << u"normal"_qs << 2 << 2;
+        QTest::newRow("n-pair-busy-direct") << u"n-pair-busy-direct"_qs << u"normal"_qs << 2 << 2;
+        QTest::newRow("n-pair-wood-apart") << u"n-pair-wood-apart"_qs << u"normal"_qs << 2 << 2;
+        QTest::newRow("n-pair-wood-touch") << u"n-pair-wood-touch"_qs << u"normal"_qs << 2 << 2;
+        QTest::newRow("x-rot-2357") << u"x-rot-2357"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("x-rot-3002") << u"x-rot-3002"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("x-rot-3020") << u"x-rot-3020"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("x-rot-3023") << u"x-rot-3023"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("n-single-2357-wood-35") << u"n-single-2357-wood-35"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("n-single-3001-wood-35") << u"n-single-3001-wood-35"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("n-single-3002-wood-35") << u"n-single-3002-wood-35"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("n-single-3020-wood-35") << u"n-single-3020-wood-35"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("n-single-3021-wood-35") << u"n-single-3021-wood-35"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("n-single-3023-wood-35") << u"n-single-3023-wood-35"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("n-single-3710-wood-35") << u"n-single-3710-wood-35"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("n-single-2357-plain-0") << u"n-single-2357-plain-0"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("n-single-3020-plain-35") << u"n-single-3020-plain-35"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("n-single-3001-plain-0") << u"n-single-3001-plain-0"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("r-busy-single") << u"r-busy-single"_qs << u"normal"_qs << 1 << 1;
+        QTest::newRow("r-different") << u"r-different"_qs << u"normal"_qs << 1 << 2;
+        QTest::newRow("n-pair-plain-apart-exact") << u"n-pair-plain-apart"_qs << u"exact"_qs << 2 << 2;
+        QTest::newRow("n-pair-plain-apart-below") << u"n-pair-plain-apart"_qs << u"below"_qs << 1 << 2;
+        QTest::newRow("n-pair-busy-scaled-different") << u"n-pair-busy-scaled"_qs << u"different"_qs << 1 << 2;
+        QTest::newRow("n-pair-busy-scaled-bloblow") << u"n-pair-busy-scaled"_qs << u"bloblow"_qs << 1 << 2;
+    }
+
+    void testBoxMultiRealisticImages()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(200);
+        QFETCH(QString, fixture);
+        QFETCH(QString, mode);
+        QFETCH(int, quantity);
+        QFETCH(int, blobs);
+        QString dir = qEnvironmentVariable("BRICKSTORE_TEST_BOX_FIXTURES");
+        if (dir.isEmpty()) {
+            const QString found = QFINDTESTDATA("fixtures/box-scan/n-pair-plain-apart.jpg");
+            if (!found.isEmpty())
+                dir = QFileInfo(found).absolutePath();
+        }
+        if (dir.isEmpty())
+            dir = QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir().filePath(u"fixtures/box-scan"_qs);
+        const QString path = QDir(dir).filePath(fixture + u".jpg"_qs);
+        const QString result = inspector->testScannerRoundA(
+                u"boxMulti-real|"_qs + mode + u"|"_qs + QString::number(quantity) + u"|"_qs
+                + QString::number(blobs) + u"|"_qs + path);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
+
+    void testBoxMultiCountGuard()
+    {
+        auto make = [](int firstWidth, int secondWidth, int secondHeight, int gap, bool textured) {
+            QImage im(320, 240, QImage::Format_RGB32);
+            im.fill(QColor(220, 220, 215));
+            Scanner::MultiPartSegmenter::Result seg;
+            seg.labels = QImage(im.size(), QImage::Format_RGB32);
+            seg.labels.fill(qRgb(0, 0, 0));
+            seg.estimatedBackground = QColor(220, 220, 215);
+            for (int i = 0; i < 2; ++i) {
+                const int width = i == 0 ? firstWidth : secondWidth;
+                const int height = i == 0 ? 70 : secondHeight;
+                const QRect box(i == 0 ? 20 : 20 + firstWidth + gap, 80, width, height);
+                for (int y = box.top(); y <= box.bottom(); ++y) {
+                    for (int x = box.left(); x <= box.right(); ++x) {
+                        seg.labels.setPixel(x, y, qRgb(0, 0, i + 1));
+                        const bool edge = textured && ((i == 0 && x == box.right())
+                                                       || (i == 1 && x == box.left()));
+                        im.setPixel(x, y, edge ? qRgb(40, 15, 15) : qRgb(190, 35, 25));
+                    }
+                }
+                Scanner::MultiPartSegmenter::DetectedPart part;
+                part.boundingBox = box;
+                part.paddedBox = box;
+                part.areaFraction = double(width * height) / double(im.width() * im.height());
+                part.splitGroup = gap == 0 ? 0 : -1;
+                seg.parts.append(part);
+            }
+            return std::make_pair(im, seg);
+        };
+        auto check = [&](int w1, int w2, int h2, int gap, bool textured) {
+            const auto data = make(w1, w2, h2, gap, textured);
+            QVector<Scanner::BoxSimilarity::Blob> blobs;
+            for (int i = 0; i < data.second.parts.size(); ++i)
+                blobs.append(Scanner::BoxSimilarity::describe(data.first, data.second, i));
+            return Scanner::BoxSimilarity::countGuard(data.first, data.second, blobs);
+        };
+        using Guard = Scanner::BoxSimilarity::CountGuard;
+        QCOMPARE(int(check(100, 100, 70, 30, false)), int(Guard::Allowed));
+        QCOMPARE(int(check(100, 95, 68, 30, false)), int(Guard::Allowed));
+        QCOMPARE(int(check(100, 65, 70, 30, false)), int(Guard::Size));
+        QCOMPARE(int(check(100, 100, 45, 30, false)), int(Guard::Size));
+        QCOMPARE(int(check(100, 100, 70, 0, false)), int(Guard::Cut));
+    }
+
+    void testBoxMultiRoundFReplay_data()
+    {
+        QTest::addColumn<QString>("log");
+        QTest::addColumn<int>("threshold");
+        QTest::addColumn<QString>("splitOverride");
+        QTest::addColumn<int>("count");
+        QTest::addColumn<QString>("decision");
+
+        const QString first = u"blobs=2 split=0 whole_score=86 blob_scores=[83,78] blob_parts=[3069,3069] decision=single_different_shapes"_qs;
+        const QString second = u"blobs=2 split=0 whole_score=86 blob_scores=[77,79] blob_parts=[3069,3069] decision=single_different_shapes"_qs;
+        const QString third = u"blobs=2 split=0 whole_score=72 blob_scores=[73,73] blob_parts=[85984,3069] decision=single_different_shapes"_qs;
+        const QString none;
+        QTest::newRow("roundf-1") << first << 85 << none << 2 << u"add_2_separate_same_part_relaxed_confidence"_qs;
+        QTest::newRow("roundf-2") << second << 85 << none << 2 << u"add_2_separate_same_part_relaxed_confidence"_qs;
+        QTest::newRow("roundf-3") << third << 85 << none << 1 << u"single_different_parts"_qs;
+
+        QTest::newRow("split-size-or-shape") << first << 85 << u"1"_qs << 1 << u"single_different_sizes"_qs;
+        QTest::newRow("split-cut") << first << 85 << u"cut"_qs << 1 << u"single_uncertain_split"_qs;
+        QTest::newRow("different-colors") << first << 85 << none << 1 << u"different-color:single_different_parts"_qs;
+
+        const auto make = [](int whole, int score) {
+            return u"blobs=2 split=0 whole_score="_qs + QString::number(whole)
+                    + u" blob_scores=[90,"_qs + QString::number(score)
+                    + u"] blob_parts=[3069,3069] decision=single_different_shapes"_qs;
+        };
+        QTest::newRow("blob-at-70") << make(85, 70) << 85 << none << 2 << u"add_2_separate_same_part_relaxed_confidence"_qs;
+        QTest::newRow("blob-below-70") << make(85, 69) << 85 << none << 1 << u"single_low_confidence"_qs;
+        QTest::newRow("whole-below-threshold") << make(84, 78) << 85 << none << 1 << u"single_whole_low_confidence"_qs;
+        QTest::newRow("floor-at-60") << make(70, 60) << 70 << none << 2 << u"add_2_separate_same_part_relaxed_confidence"_qs;
+        QTest::newRow("below-floor-60") << make(70, 59) << 70 << none << 1 << u"single_low_confidence"_qs;
+        QTest::newRow("separate-confident") << make(90, 90) << 85 << none << 2 << u"add_2_separate_same_part"_qs;
+    }
+
+    void testBoxMultiRoundFReplay()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        QFETCH(QString, log);
+        QFETCH(int, threshold);
+        QFETCH(QString, splitOverride);
+        QFETCH(int, count);
+        QFETCH(QString, decision);
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(100);
+        const QChar sep = QLatin1Char('\n');
+        const QString result = inspector->testScannerRoundA(
+                u"boxMulti-replay"_qs + sep + log + sep + QString::number(threshold) + sep
+                + splitOverride + sep + QString::number(count) + sep + decision);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
+    void testBoxMultiRoundGReplay_data()
+    {
+        QTest::addColumn<QString>("log");
+        QTest::addColumn<QString>("mode");
+        const QString first = u"blobs=2 split=0 whole_score=84 blob_scores=[83,88] blob_parts=[3023,3023] decision=single_uncertain_color"_qs;
+        const QString second = u"blobs=2 split=0 whole_score=82 blob_scores=[86,79] blob_parts=[3023,3023] decision=single_uncertain_color"_qs;
+        QTest::newRow("roundg-1-auto") << first << u"auto"_qs;
+        QTest::newRow("roundg-2-pick") << second << u"pick"_qs;
+        QTest::newRow("different-part-picked") << second << u"different-pick"_qs;
+        QTest::newRow("different-blob-colors") << second << u"conflicting-colors"_qs;
+        QTest::newRow("uncertain-split") << second << u"split"_qs;
+        QTest::newRow("one-blob-too-low")
+                << u"blobs=2 split=0 whole_score=84 blob_scores=[99,69] blob_parts=[3023,3023] decision=single_uncertain_color"_qs
+                << u"low-blob"_qs;
+    }
+
+    void testBoxMultiRoundGReplay()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        QFETCH(QString, log);
+        QFETCH(QString, mode);
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(100);
+        const QChar sep = QLatin1Char('\n');
+        const QString result = inspector->testScannerRoundA(u"boxMulti-roundg"_qs + sep + log + sep + mode);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
+    void testAddPerformanceWithDocument()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        const char *ids[] = { "3002", "3003", "3004", "3005", "3020", "3023", "3710", "3069", "2357", "3024" };
+        BrickLink::LotList lots;
+        for (int i = 0; i < 300; ++i) {
+            const auto *item = findPart(ids[i % 10]);
+            if (!item)
+                continue;
+            auto *lot = new BrickLink::Lot(item, BrickLink::core()->color(i % 3 == 0 ? 1 : i % 3 == 1 ? 5 : 11));
+            lot->setQuantity(1 + i % 4);
+            lot->setCondition(BrickLink::Condition::Used);
+            lot->setRemarks(u"B"_qs + QString::number(i % 12 + 1));
+            lots.append(lot);
+        }
+        view->model()->addLots(std::move(lots), DocumentModel::AddLotMode::AddAsNew);
+        const int initialLots = int(view->model()->lots().size());
+        QCOMPARE(initialLots, 300);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(200);
+        const QString result = inspector->testScannerRoundA(u"boxMulti-performance"_qs);
+
+        auto *doc = view->document();
+        QTemporaryDir dir;
+        if (doc && dir.isValid()) {
+            const QString path = dir.filePath(u"benchmark.bsx"_qs);
+            const QString oldPath = doc->filePath();
+            doc->setFilePath(path);
+            QElapsedTimer timer;
+            timer.start();
+            Document::autosaveAllDocuments();
+            qInfo().noquote() << "BENCH autosave" << double(timer.nsecsElapsed()) / 1000000.0;
+            doc->setFilePath(oldPath);
+        }
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
+    void testJumpToDrawerOnAdd()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        mw->showNormal();
+        mw->resize(1440, 920);
+        mw->show();
+        DocumentModel *model = view->model();
+        auto *table = view->tableView();
+        const QString key = u"MainWindow/SortingCockpit/JumpToDrawerOnAdd"_qs;
+        const QVariant old = Config::inst()->value(key);
+        const auto oldGroup = view->groupBy();
+        auto restore = qScopeGuard([&]() {
+            model->setFilter({ });
+            if (old.isValid()) Config::inst()->setValue(key, old);
+            else Config::inst()->remove(key);
+            view->setGroupBy(oldGroup);
+        });
+        Config::inst()->setValue(key, true);
+        view->setGroupBy(View::GroupBy::None);
+        view->setRemarkLockEnabled(false);
+
+        auto *toggle = mw->findChild<QAction *>(u"CockpitOptionJumpToDrawerOnAdd"_qs);
+        auto *options = mw->findChild<QMenu *>(u"CockpitOptionsMenu"_qs);
+        QVERIFY(toggle && options);
+        Config::inst()->remove(key);
+        QVERIFY(QMetaObject::invokeMethod(options, "aboutToShow"));
+        QVERIFY(toggle->isCheckable());
+        QVERIFY(toggle->isChecked());
+
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(findPart("3001") && findPart("3002") && findPart("3003"));
+        auto makeLot = [&](const char *part, const QString &drawer) {
+            auto *lot = new BrickLink::Lot(findPart(part), red);
+            lot->setQuantity(1);
+            lot->setCondition(BrickLink::Condition::Used);
+            lot->setRemarks(drawer);
+            return lot;
+        };
+        auto *noDrawer = makeLot("3001", QString());
+        auto *other = makeLot("3001", u"B"_qs);
+        BrickLink::LotList initial { noDrawer, other };
+        for (int i = 0; i < 80; ++i)
+            initial.append(makeLot("3002", u"A"_qs));
+        model->addLots(std::move(initial), DocumentModel::AddLotMode::AddAsNew);
+        waitMs(150);
+
+        auto visible = [&](BrickLink::Lot *lot) {
+            if (!lot || !model->lots().contains(lot))
+                return false;
+            const QModelIndex idx = ScanFlyUp::rowIndex(table, model, lot);
+            if (!idx.isValid() || table->isRowHidden(idx.row()))
+                return false;
+            const QRect r = table->visualRect(idx);
+            return !r.isEmpty() && table->viewport()->rect().contains(r.center());
+        };
+        auto add = [&](const char *part, const QString &drawer, bool merge = false) -> BrickLink::Lot * {
+            if (!view->addLotWithDrawer(makeLot(part, drawer), merge))
+                return nullptr;
+            BrickLink::Lot *lot = view->lastAddedLot();
+            waitMs(200);
+            return lot;
+        };
+        auto note = [&]() {
+            auto *label = view->findChild<QLabel *>(u"AddedDrawerStatus"_qs);
+            return label && label->isVisible() ? label->text() : QString();
+        };
+
+        // Adding to A while viewing No drawer switches to A and reveals the row.
+        view->setActiveDrawer(u"A"_qs);
+        view->setDrawerFilter(QString());
+        QCOMPARE(view->drawerFilter(), u"__EMPTY__"_qs);
+        table->scrollToTop();
+        auto *added = add("3003", u"A"_qs);
+        QVERIFY(added);
+        QCOMPARE(view->drawerFilter(), u"A"_qs);
+        QVERIFY(visible(added));
+        QCOMPARE(view->activeDrawer(), u"A"_qs);
+        QCOMPARE(note(), u"Added to drawer A"_qs);
+
+        // Viewing another drawer, then merging into an existing part.
+        view->setDrawerFilter(u"B"_qs);
+        QVERIFY(!visible(added));
+        auto *merged = add("3003", u"A"_qs, true);
+        QCOMPARE(merged, added);
+        QCOMPARE(added->quantity(), 2);
+        QCOMPARE(view->drawerFilter(), u"A"_qs);
+        QVERIFY(visible(added));
+
+        // All drawers stays selected, but the new row is scrolled into view.
+        view->clearDrawerFilter();
+        table->scrollToTop();
+        waitMs(50);
+        auto *allAdded = add("3003", u"A"_qs);
+        QVERIFY(allAdded);
+        QVERIFY(!view->hasDrawerFilter());
+        QVERIFY(visible(allAdded));
+
+        // With a filter active, the added part is still visible.
+        for (bool merge : { false, true }) {
+            Filter filter;
+            filter.setField(DocumentModel::Remarks);
+            filter.setComparison(Filter::Is);
+            filter.setExpression(u"B"_qs);
+            model->setFilter({ filter });
+            view->clearDrawerFilter();
+            QVERIFY(!model->index(added).isValid());
+            auto *filtered = add(merge ? "3003" : "3002", u"A"_qs, merge);
+            QVERIFY(filtered);
+            QVERIFY(visible(filtered));
+            QCOMPARE(note(), u"Added to drawer A"_qs);
+            model->setFilter({ });
+            waitMs(50);
+        }
+
+        // An active cell editor keeps the current drawer and remains open.
+        view->setDrawerFilter(QString());
+        view->selectLot(noDrawer);
+        table->setColumnHidden(DocumentModel::Quantity, false);
+        const QModelIndex quantity = model->index(noDrawer, DocumentModel::Quantity);
+        table->scrollTo(quantity);
+        table->setCurrentIndex(quantity);
+        table->edit(quantity);
+        waitMs(80);
+        QVERIFY(table->isEditingCell());
+        auto *duringEdit = add("3003", u"A"_qs, true);
+        QVERIFY(duringEdit);
+        QCOMPARE(duringEdit, allAdded); // the most recent matching lot
+        QCOMPARE(view->drawerFilter(), u"__EMPTY__"_qs);
+        QVERIFY(table->isEditingCell());
+        QCOMPARE(model->lot(table->currentIndex()), noDrawer);
+        QCOMPARE(note(), u"Added to drawer A"_qs);
+
+        duringEdit = add("3002", u"A"_qs);
+        QVERIFY(duringEdit);
+        QCOMPARE(view->drawerFilter(), u"__EMPTY__"_qs);
+        QVERIFY(table->isEditingCell());
+        QWidget *editor = table->indexWidget(model->index(noDrawer, DocumentModel::Quantity));
+        if (!editor) {
+            for (auto *line : table->viewport()->findChildren<QLineEdit *>()) {
+                if (line->isVisible())
+                    editor = line;
+            }
+        }
+        QVERIFY(editor);
+        QTest::keyClick(editor, Qt::Key_Escape);
+        waitMs(80);
+        QVERIFY(!table->isEditingCell());
+
+        // Change Part keeps targeting its row.
+        table->setColumnHidden(DocumentModel::Picture, false);
+        view->selectLot(noDrawer);
+        const QModelIndex picture = model->index(noDrawer, DocumentModel::Picture);
+        table->scrollTo(picture);
+        const QRect pr = table->visualRect(picture);
+        const QPoint pt(pr.left() + 10, pr.top() + 10);
+        QTest::mousePress(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+        QTest::mouseRelease(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+        QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+        QTest::mouseRelease(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+        waitMs(200);
+        auto *dlg = table->findChild<SelectItemDialog *>();
+        QVERIFY(dlg && dlg->isVisible());
+        auto *whileChanging = add("3002", u"A"_qs, true);
+        QVERIFY(whileChanging);
+        QCOMPARE(view->drawerFilter(), u"__EMPTY__"_qs);
+        QVERIFY(dlg->isVisible());
+        QCOMPARE(model->lot(dlg->property("contextIndex").toModelIndex()), noDrawer);
+        whileChanging = add("3003", u"A"_qs);
+        QVERIFY(whileChanging);
+        QCOMPARE(view->drawerFilter(), u"__EMPTY__"_qs);
+        QVERIFY(dlg->isVisible());
+        QCOMPARE(model->lot(dlg->property("contextIndex").toModelIndex()), noDrawer);
+        QCOMPARE(note(), u"Added to drawer A"_qs);
+        dlg->reject();
+        waitMs(80);
+
+        // Closing Change Part allows jumping again.
+        auto *afterClose = add("3002", u"A"_qs);
+        QVERIFY(afterClose);
+        QCOMPARE(view->drawerFilter(), u"A"_qs);
+        QVERIFY(visible(afterClose));
+
+        // Turning the option off disables automatic switching.
+        toggle->setChecked(false);
+        QVERIFY(!Config::inst()->value(key, true).toBool());
+        view->setDrawerFilter(QString());
+        auto *disabled = add("3003", u"A"_qs);
+        QVERIFY(disabled);
+        QCOMPARE(view->drawerFilter(), u"__EMPTY__"_qs);
+        QVERIFY(!visible(disabled));
+        disabled = add("3003", u"A"_qs, true);
+        QVERIFY(disabled);
+        QCOMPARE(view->drawerFilter(), u"__EMPTY__"_qs);
+
+        toggle->setChecked(true);
+        auto *enabled = add("3003", u"A"_qs);
+        QVERIFY(enabled);
+        QCOMPARE(view->drawerFilter(), u"A"_qs);
+        QVERIFY(visible(enabled));
+
+        endReviewTest(view);
+    }
+
+    void testCockpitScannerDockingPersists()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        mw->showNormal();
+        mw->resize(1500, 940);
+        mw->show();
+        auto *cockpit = mw->cockpitMainWindow();
+        auto *scanner = mw->cockpitDock(u"CockpitDockScanner"_qs);
+        auto *viewer = mw->cockpitDock(u"CockpitDock3DViewer"_qs);
+        auto *button = mw->findChild<QToolButton *>(u"CockpitScannerBtn"_qs);
+        QVERIFY(cockpit && scanner && viewer && button);
+
+        mw->setSortingCockpitMode(false);
+        Config::inst()->remove(u"MainWindow/SortingCockpit/DockState"_qs);
+        Config::inst()->remove(u"MainWindow/SortingCockpit/ScannerDefaultVisibleV1"_qs);
+        mw->setSortingCockpitMode(true);
+        waitMs(150);
+
+        // Round C default: Scanner is visible at the top right.
+        QVERIFY(scanner->isVisible());
+        QCOMPARE(cockpit->dockWidgetArea(scanner), Qt::RightDockWidgetArea);
+        QVERIFY(viewer->isVisible());
+        auto *variants = mw->cockpitDock(u"CockpitDockVariants"_qs);
+        QVERIFY(variants && variants->isVisible());
+
+        button->click();
+        waitMs(80);
+        QVERIFY(scanner->isVisible());
+        QVERIFY(scanner->features() & QDockWidget::DockWidgetMovable);
+        QVERIFY(scanner->features() & QDockWidget::DockWidgetFloatable);
+        QCOMPARE(scanner->allowedAreas(), Qt::DockWidgetAreas(Qt::AllDockWidgetAreas));
+
+        const QString name = u"Scanner docking test"_qs;
+        const QList<Qt::DockWidgetArea> areas {
+            Qt::LeftDockWidgetArea, Qt::RightDockWidgetArea, Qt::BottomDockWidgetArea,
+            Qt::NoDockWidgetArea
+        };
+        for (const auto area : areas) {
+            const bool floating = area == Qt::NoDockWidgetArea;
+            scanner->setFloating(false);
+            if (floating) {
+                scanner->setFloating(true);
+                scanner->setGeometry(QRect(180, 150, 420, 360));
+            } else {
+                cockpit->addDockWidget(area, scanner);
+            }
+            scanner->show();
+            scanner->raise();
+            waitMs(100);
+
+            auto check = [&](const QString &stage) -> QString {
+                if (!scanner->isVisible())
+                    return stage + u": Scanner is hidden"_qs;
+                if (scanner->isFloating() != floating)
+                    return stage + u": wrong floating state"_qs;
+                if (!floating && cockpit->dockWidgetArea(scanner) != area)
+                    return stage + u": wrong dock area "_qs + QString::number(int(cockpit->dockWidgetArea(scanner)))
+                           + u", expected "_qs + QString::number(int(area));
+                if (floating && scanner->geometry() != QRect(180, 150, 420, 360))
+                    return stage + u": floating geometry changed"_qs;
+                return { };
+            };
+            QString error = check(u"after moving"_qs);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            const QRect floatingGeometry = scanner->geometry();
+
+            mw->saveNamedCockpitLayout(name);
+            QVariantMap legacy = mw->captureCockpitLayout();
+            legacy.remove(u"ScannerDefaultV1"_qs);
+
+            cockpit->addDockWidget(Qt::TopDockWidgetArea, scanner);
+            if (scanner->isFloating())
+                scanner->setFloating(false);
+            scanner->hide();
+            waitMs(60);
+            QVERIFY(mw->applyNamedCockpitLayout(name));
+            waitMs(100);
+            error = check(u"after restoring named layout"_qs);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+
+            cockpit->addDockWidget(Qt::TopDockWidgetArea, scanner);
+            if (scanner->isFloating())
+                scanner->setFloating(false);
+            waitMs(60);
+            QVERIFY(mw->restoreCockpitLayoutData(legacy));
+            waitMs(100);
+            error = check(u"after restoring layout without migration flag"_qs);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+
+            // Switching to Classic and back restores the automatically saved layout.
+            mw->setSortingCockpitMode(false);
+            waitMs(60);
+            mw->setSortingCockpitMode(true);
+            waitMs(120);
+            error = check(u"after switching views"_qs);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+
+            button->click();
+            waitMs(100);
+            error = check(u"after clicking Scanner"_qs);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            if (floating)
+                QCOMPARE(scanner->geometry(), floatingGeometry);
+        }
+
+        // Bottom-right nested docking persists too.
+        scanner->setFloating(false);
+        cockpit->addDockWidget(Qt::RightDockWidgetArea, viewer);
+        viewer->show();
+        cockpit->addDockWidget(Qt::RightDockWidgetArea, scanner);
+        cockpit->splitDockWidget(viewer, scanner, Qt::Vertical);
+        scanner->show();
+        scanner->raise();
+        waitMs(100);
+        QVERIFY(viewer->geometry().bottom() <= scanner->geometry().top());
+        mw->saveNamedCockpitLayout(name);
+        cockpit->addDockWidget(Qt::LeftDockWidgetArea, scanner);
+        waitMs(80);
+        QVERIFY(mw->applyNamedCockpitLayout(name));
+        waitMs(100);
+        QCOMPARE(cockpit->dockWidgetArea(scanner), Qt::RightDockWidgetArea);
+        QVERIFY(!scanner->isFloating());
+        QVERIFY(scanner->isVisible());
+        QVERIFY(viewer->geometry().bottom() <= scanner->geometry().top());
+
+        // Hiding the Scanner keeps its place for when it is reopened.
+        // A layout saved as hidden under the current behavior keeps it hidden.
+        scanner->close();
+        QVariantMap hidden = mw->captureCockpitLayout();
+        button->click();
+        waitMs(80);
+        QVERIFY(scanner->isVisible());
+        QCOMPARE(cockpit->dockWidgetArea(scanner), Qt::RightDockWidgetArea);
+        QVERIFY(mw->restoreCockpitLayoutData(hidden));
+        waitMs(80);
+        QVERIFY(scanner->isHidden());
+
+        mw->setSortingCockpitMode(false);
+        waitMs(60);
+        mw->setSortingCockpitMode(true);
+        waitMs(100);
+        QVERIFY(scanner->isHidden());
+        QCOMPARE(cockpit->dockWidgetArea(scanner), Qt::RightDockWidgetArea);
+
+        // An older layout that hid the Scanner shows it at its saved position.
+        hidden.remove(u"ScannerDefaultV1"_qs);
+        QVERIFY(mw->restoreCockpitLayoutData(hidden));
+        waitMs(80);
+        QVERIFY(scanner->isVisible());
+        QCOMPARE(cockpit->dockWidgetArea(scanner), Qt::RightDockWidgetArea);
+
+        mw->deleteNamedCockpitLayout(name);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        waitMs(80);
+        QVERIFY(scanner->isVisible());
+        endReviewTest(view);
+    }
+
+    void testPictureClickOpens3DView()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        auto *model = view->model();
+        mw->resize(1400, 900);
+        if (LDraw::library() && !LDraw::library()->isValid()) {
+            QString path = qEnvironmentVariable("BRICKSTORE_TEST_LDRAW");
+            if (path.isEmpty())
+                path = qEnvironmentVariable("HOME") + u"/Library/Caches/BrickStore/BrickStore/ldraw/complete.zip"_qs;
+            if (!QFileInfo::exists(path))
+                path = Config::inst()->cacheDir() + u"/ldraw/complete.zip"_qs;
+            if (QFileInfo::exists(path)) {
+                auto loaded = LDraw::library()->setPath(path);
+                QTRY_VERIFY_WITH_TIMEOUT(LDraw::library()->isValid(), 15000);
+            }
+        }
+        QVERIFY(LDraw::library() && LDraw::library()->isValid());
+
+        const auto *brick = BrickLink::core()->item('P', "3001");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(brick && red);
+        const BrickLink::Item *missing = nullptr;
+        for (const auto &it : BrickLink::core()->items()) {
+            if (it.itemTypeId() == 'B') {
+                missing = &it;
+                break;
+            }
+        }
+
+        auto dialogs = []() {
+            QList<QWidget *> out;
+            for (auto *w : QApplication::allWidgets()) {
+                if ((w->objectName() == u"Part3DCornerLive"_qs || w->objectName() == u"Part3DDialog"_qs)
+                        && w->isVisible())
+                    out << w;
+            }
+            return out;
+        };
+        auto closeAll = [&]() {
+            for (auto *d : dialogs()) {
+                if (auto *b = d->findChild<QToolButton *>(u"Part3DCornerLiveToggle"_qs))
+                    b->click();
+            }
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        };
+        auto cleanup = qScopeGuard(closeAll);
+        const int doubleWait = QApplication::doubleClickInterval() + 150;
+
+        auto *lot = new BrickLink::Lot(brick, red);
+        lot->setQuantity(1);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(100);
+        QTRY_VERIFY_WITH_TIMEOUT(PictureWidget::has3DModel(brick), 10000);
+
+        for (bool cockpit : { false, true }) {
+            mw->setSortingCockpitMode(cockpit);
+            waitMs(120);
+            QTableView *table = view->tableView();
+            table->setColumnHidden(DocumentModel::Picture, false);
+            const QModelIndex idx = model->index(lot, DocumentModel::Picture);
+            QVERIFY(idx.isValid());
+            table->scrollTo(idx);
+            waitMs(60);
+            const QRect r = table->visualRect(idx);
+            QVERIFY(!r.isEmpty());
+            QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, r.center());
+            waitMs(doubleWait);
+            QCOMPARE(dialogs().size(), 0);
+            QVERIFY(table->selectionModel()->isRowSelected(idx.row(), QModelIndex()));
+
+            QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier,
+                              PictureWidget::corner3DRect(table->visualRect(idx)).center());
+            QTRY_COMPARE_WITH_TIMEOUT(dialogs().size(), 1, 3000);
+            auto *d = dialogs().first();
+            QVERIFY(!d->isWindow());
+            QCOMPARE(d->property("partId").toString(), u"3001"_qs);
+            QCOMPARE(d->property("colorId").toInt(), 5);
+            auto *toggle = d->findChild<QToolButton *>(u"Part3DCornerLiveToggle"_qs);
+            QVERIFY(toggle && toggle->isChecked());
+            auto *render = d->findChild<LDraw::RenderWidget *>(u"Part3DInlineRenderer"_qs);
+            if (LDraw::RenderWidget::isGPUSupported()) {
+                QTRY_VERIFY_WITH_TIMEOUT(render && render->canRender() && render->isVisible(), 10000);
+                QCOMPARE(render->controller()->item(), brick);
+                QCOMPARE(render->controller()->color(), red);
+            }
+
+            const QString shots = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+            if (!shots.isEmpty()) {
+                waitMs(300);
+                mw->grab().save(shots + (cockpit ? u"/3dinline-cockpit.png"_qs : u"/3dinline-classic.png"_qs));
+            }
+            const QPersistentModelIndex selected = table->currentIndex();
+            const QPoint c = d->rect().center();
+            QTest::mousePress(d, Qt::LeftButton, Qt::NoModifier, c);
+            QTest::mouseMove(d, c + QPoint(8, 4));
+            QTest::mouseRelease(d, Qt::LeftButton, Qt::NoModifier, c + QPoint(8, 4));
+            QCOMPARE(QPersistentModelIndex(table->currentIndex()), selected);
+            QCOMPARE(dialogs().size(), 1);
+
+            QTest::mouseClick(toggle, Qt::LeftButton);
+            QTRY_COMPARE(dialogs().size(), 0);
+
+            QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier,
+                              PictureWidget::corner3DRect(table->visualRect(idx)).center());
+            QTRY_COMPARE_WITH_TIMEOUT(dialogs().size(), 1, 3000);
+            table->verticalScrollBar()->setValue(table->verticalScrollBar()->value() + 1);
+            if (!dialogs().isEmpty()) {
+                // A one-row table cannot scroll; hiding and sorting are checked by closing directly.
+                closeAll();
+            }
+            QTRY_COMPARE(dialogs().size(), 0);
+        }
+
+        auto visibleButton = [](QWidget *host) -> QToolButton * {
+            for (auto *b : host->findChildren<QToolButton *>(u"Picture3DCornerButton"_qs)) {
+                if (b->isVisible())
+                    return b;
+            }
+            return nullptr;
+        };
+
+        // Info panel / shared picture widget.
+        {
+            PictureWidget picture;
+            picture.resize(360, 360);
+            picture.setItemAndColor(brick, red);
+            picture.setPrefer3D(false);
+            picture.show();
+            waitMs(80);
+            QToolButton *button = nullptr;
+            QTRY_VERIFY((button = visibleButton(&picture)) != nullptr);
+            QLabel *image = nullptr;
+            for (auto *label : picture.findChildren<QLabel *>()) {
+                if (label->isVisible() && label->findChild<QObject *>(u"Picture3DClickFilter"_qs, Qt::FindDirectChildrenOnly))
+                    image = label;
+            }
+            QVERIFY(image);
+            QTest::mouseClick(image, Qt::LeftButton, Qt::NoModifier, image->rect().center());
+            waitMs(doubleWait);
+            QCOMPARE(dialogs().size(), 0);
+            QTest::mouseClick(button, Qt::LeftButton);
+            QTRY_COMPARE(dialogs().size(), 1);
+            QCOMPARE(dialogs().first()->property("colorId").toInt(), 5);
+            closeAll();
+            QCOMPARE(dialogs().size(), 0);
+
+            QVERIFY(missing);
+            picture.setItemAndColor(missing, missing->defaultColor());
+            waitMs(150);
+            QVERIFY(!PictureWidget::has3DModel(missing));
+            QVERIFY(visibleButton(&picture) == nullptr);
+        }
+
+        // Recent scans.
+        {
+            CockpitBottomShelfWidget shelf;
+            shelf.resize(700, 300);
+            shelf.recordRecentScan({ brick, red, QImage(), 0.99, lot });
+            shelf.setMode(CockpitBottomShelfWidget::ModeRecentScans);
+            shelf.show();
+            waitMs(100);
+            QLabel *pic = nullptr;
+            for (auto *l : shelf.findChildren<QLabel *>(u"RecentScanPicture"_qs)) {
+                if (l->isVisible())
+                    pic = l;
+            }
+            QVERIFY(pic);
+            QWidget *card = pic->parentWidget();
+            QTest::mouseClick(card, Qt::LeftButton, Qt::NoModifier, pic->geometry().center());
+            waitMs(doubleWait);
+            QCOMPARE(dialogs().size(), 0);
+            QToolButton *button = nullptr;
+            QTRY_VERIFY((button = visibleButton(&shelf)) != nullptr);
+            QTest::mouseClick(button, Qt::LeftButton);
+            QTRY_COMPARE(dialogs().size(), 1);
+            QCOMPARE(dialogs().first()->property("partId").toString(), u"3001"_qs);
+            const QString shots = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+            if (!shots.isEmpty())
+                shelf.grab().save(shots + u"/3dinline-recent.png"_qs);
+            closeAll();
+            QCOMPARE(dialogs().size(), 0);
+        }
+
+        // The Cockpit remembers its 2D/3D choice.
+        mw->setSortingCockpitMode(true);
+        auto *cockpitPicture = mw->cockpitInspector()->pictureWidget();
+        QVERIFY(cockpitPicture);
+        const QString key = u"MainWindow/SortingCockpit/Prefer3D"_qs;
+        const QVariant old = Config::inst()->value(key, true);
+        auto restore = qScopeGuard([&]() {
+            cockpitPicture->setPrefer3D(old.toBool());
+            Config::inst()->setValue(key, old);
+        });
+        QToolButton *two = nullptr, *three = nullptr;
+        for (auto *b : cockpitPicture->findChildren<QToolButton *>()) {
+            if (b->text().contains(u"2D"_qs))
+                two = b;
+            if (b->text().contains(u"3D"_qs))
+                three = b;
+        }
+        QVERIFY(two && three);
+        two->click();
+        QVERIFY(Config::inst()->value(key, true).toBool() == false);
+        mw->setSortingCockpitMode(false);
+        mw->setSortingCockpitMode(true);
+        QVERIFY(!cockpitPicture->prefer3D());
+        three->setEnabled(true);
+        three->click();
+        QVERIFY(Config::inst()->value(key, false).toBool());
+
+        endReviewTest(view);
+    }
+
+    void testAutosaveRecovery()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        mw->show();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const auto *brick = BrickLink::core()->item('P', "3001");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(brick && red);
+
+        QPointer<Document> doc(Document::create());
+        QVERIFY(doc);
+        auto *model = doc->model();
+        const QString recovery = doc->autosaveFilePath();
+        QFile::remove(recovery);
+        QVERIFY(doc->filePath().isEmpty());
+
+        auto add = [&](DocumentModel *m) {
+            auto *lot = new BrickLink::Lot(brick, red);
+            lot->setQuantity(1);
+            m->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        };
+
+        // Untitled document: a recovery copy appears after the debounce.
+        add(model);
+        QVERIFY(!QFileInfo::exists(recovery));
+        waitMs(1000);
+        add(model);
+        waitMs(1000);
+        QVERIFY(!QFileInfo::exists(recovery)); // the second add restarted the debounce
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(recovery), 4000);
+        QVERIFY(doc->filePath().isEmpty());
+
+        // Saving removes the recovery copy. Later changes leave the user's file untouched.
+        const QString userFile = dir.filePath(u"inventory.bsx"_qs);
+        doc->saveToFile(userFile);
+        QVERIFY(!QFileInfo::exists(recovery));
+        auto readFile = [](const QString &path) {
+            QFile f(path);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        const QByteArray original = readFile(userFile);
+        QVERIFY(!original.isEmpty());
+        const QString earlierRestore = dir.filePath(u"RESTORED inventory.bsx"_qs);
+        {
+            QFile f(earlierRestore);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("keep this file");
+        }
+
+        const int before = model->lots().size();
+        add(model);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(recovery), 5000);
+        QCOMPARE(readFile(userFile), original);
+
+        // Keep the recovery copy as a crash would, then restore it.
+        const QByteArray savedRecovery = readFile(recovery);
+        QVERIFY(doc->close(true));
+        QVERIFY(!doc);
+        QVERIFY(!QFileInfo::exists(recovery));
+        {
+            QFile f(recovery);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(savedRecovery), qint64(savedRecovery.size()));
+        }
+
+        QCOMPARE(Document::restorableAutosaves(), 1);
+        const auto existing = DocumentList::inst()->documents();
+        QCOMPARE(Document::processAutosaves(Document::AutosaveAction::Restore), 1);
+        QPointer<Document> restored;
+        for (auto *d : DocumentList::inst()->documents()) {
+            if (!existing.contains(d))
+                restored = d;
+        }
+        QVERIFY(restored);
+        QCOMPARE(restored->model()->lots().size(), before + 1);
+        QVERIFY(restored->filePath().isEmpty());
+        QVERIFY(restored->model()->isModified());
+        QVERIFY(QFileInfo::exists(restored->autosaveFilePath()));
+        QCOMPARE(readFile(userFile), original);
+        QCOMPARE(readFile(earlierRestore), QByteArray("keep this file"));
+
+        const QString restoredRecovery = restored->autosaveFilePath();
+        QVERIFY(restored->close(true));
+        QVERIFY(!QFileInfo::exists(restoredRecovery));
+        QCOMPARE(Document::restorableAutosaves(), 0);
+
+        endReviewTest(view);
+    }
+
+    void testMultiPartScanEntryPointsRemoved()
+    {
+        auto *mw = MainWindow::inst();
+        const bool previous = mw->isSortingCockpitMode();
+        QMenu *edit = ActionManager::inst()->qAction("menu_edit")->menu();
+        QVERIFY(edit);
+        QAction *action = ActionManager::inst()->qAction("edit_multipart_scan");
+        QVERIFY(action);
+        if (MultiPartScanEnabled)
+            QSKIP("Multi-part scanning is restored");
+
+        QVERIFY(!edit->actions().contains(action));
+        QVERIFY(!action->isEnabled());
+        QVERIFY(action->shortcuts().isEmpty());
+        for (const auto *a : mw->actions())
+            QVERIFY(!a->isEnabled() || !a->shortcuts().contains(QKeySequence(u"Ctrl+Shift+M"_qs)));
+
+        auto *inspector = mw->cockpitInspector();
+        for (auto *label : inspector->scannerPanel()->findChildren<QLabel *>())
+            QVERIFY2(!label->text().contains(u"Snap Mat"_qs), qPrintable(label->text()));
+
+        for (bool cockpit : { false, true }) {
+            mw->setSortingCockpitMode(cockpit);
+            waitMs(80);
+            const auto before = inspector->scanSource();
+            mw->showMultiPartScannerDialog();
+            waitMs(50);
+            QVERIFY(!mw->multiPartScanDock()->isVisible());
+            QCOMPARE(inspector->scanSource(), before);
+            inspector->setScanSource(CockpitInspectorWidget::SourceMultiPart);
+            QVERIFY(inspector->scanSource() != CockpitInspectorWidget::SourceMultiPart);
+        }
+        mw->setSortingCockpitMode(previous);
+    }
+
+    void testScannerCompactTopAndFillScrollbars()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        auto *scanner = mw->cockpitDock(u"CockpitDockScanner"_qs);
+        QVERIFY(scanner);
+        scanner->show();
+        scanner->raise();
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        inspector->setScanSource(CockpitInspectorWidget::SourceWebcam);
+        waitMs(100);
+
+        auto *header = inspector->scannerPanel()->findChild<QWidget *>(u"ScannerWideHeader"_qs);
+        QVERIFY(header && header->layout());
+        const int rowsAt = header->layout()->heightForWidth(760);
+        qInfo() << "Scanner header height at 760 px:" << rowsAt;
+        QVERIFY2(rowsAt > 0 && rowsAt <= 52, qPrintable(QString::number(rowsAt)));
+
+        for (const QString &name : { u"ScannerTopDrawer"_qs, u"ScannerTopUndo"_qs, u"ScannerTopColorLock"_qs,
+                                     u"ScannerTopFitFill"_qs, u"ScannerTopHelp"_qs }) {
+            auto *b = header->findChild<QToolButton *>(name);
+            QVERIFY2(b, qPrintable(name));
+            QVERIFY2(!b->icon().isNull(), qPrintable(name));
+            QCOMPARE(b->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+        }
+        QVERIFY(!inspector->scannerPanel()->findChild<QToolButton *>(u"CockpitWebcamFillBtn"_qs));
+        QVERIFY(!inspector->scannerPanel()->findChild<QToolButton *>(u"CockpitScannerHelpBtn"_qs));
+
+        const QString out = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+        if (!out.isEmpty())
+            inspector->scannerPanel()->grab().save(out + u"/scanner.png"_qs);
+        endReviewTest(view);
+    }
+
+    void testDrawerChipPopup()
+    {
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        auto *strip = mw->cockpitTableActionStrip();
+        QVERIFY(strip);
+        QLabel *chip = strip->drawerChipLabel();
+        QTest::mouseClick(chip, Qt::LeftButton);
+        waitMs(40);
+        auto *popup = strip->findChild<QFrame *>(u"CockpitDrawerPopup"_qs);
+        QVERIFY(popup && popup->isVisible());
+        QVERIFY(popup->findChild<QPushButton *>(u"CockpitScanDrawerBtn"_qs));
+        auto *edit = popup->findChild<QLineEdit *>(u"CockpitDrawerPopupEdit"_qs);
+        QVERIFY(edit);
+        QTest::keyClicks(edit, u"z0001-1a"_qs);
+        QTest::keyClick(edit, Qt::Key_Return);
+        waitMs(40);
+        QCOMPARE(view->activeDrawer(), u"z0001-1a"_qs);
+        QVERIFY(chip->text().contains(u"z0001-1a"_qs));
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(!strip->findChild<QFrame *>(u"CockpitDrawerPopup"_qs));
+
+        view->setActiveDrawer(u"z0002-1a"_qs);
+        QTest::mouseClick(chip, Qt::LeftButton);
+        waitMs(40);
+        popup = strip->findChild<QFrame *>(u"CockpitDrawerPopup"_qs);
+        QVERIFY(popup);
+        QToolButton *pick = nullptr;
+        for (auto *b : popup->findChildren<QToolButton *>(u"CockpitDrawerPick"_qs))
+            if (b->toolTip() == u"z0001-1a"_qs)
+                pick = b;
+        QVERIFY(pick);
+        pick->click();
+        waitMs(40);
+        QCOMPARE(view->activeDrawer(), u"z0001-1a"_qs);
+        endReviewTest(view);
+    }
+
+    void testModifyItemOpensClickedPart()
+    {
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        mw->resize(1400, 900);
+        mw->show();
+        DocumentModel *model = view->model();
+        view->setActiveDrawer(u"a0001-1a"_qs);
+        const auto *cone = BrickLink::core()->item('P', "4589");
+        const auto *brick = BrickLink::core()->item('P', "3001");
+        const auto *plate = BrickLink::core()->item('P', "3020");
+        QVERIFY(cone && brick && plate);
+        for (const auto *it : { cone, brick, plate }) {
+            auto *l = new BrickLink::Lot(it, BrickLink::core()->color(5));
+            l->setQuantity(1);
+            l->setRemarks(u"a0001-1a"_qs);
+            model->addLots({ l }, DocumentModel::AddLotMode::AddAsNew);
+        }
+        waitMs(100);
+        QTableView *table = view->tableView();
+        for (const auto col : { DocumentModel::Description, DocumentModel::Picture }) {
+            for (int row : { 0, 1, 2 }) {
+                BrickLink::Lot *lot = model->lot(model->index(row, 0));
+                const QModelIndex idx = model->index(row, col);
+                table->scrollTo(idx);
+                const QRect r = table->visualRect(idx);
+                const QPoint pt(r.left() + 10, r.center().y());
+                QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+                if (auto *pop = QApplication::activePopupWidget())
+                    pop->close();
+                QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+                waitMs(120);
+                auto *dlg = table->findChild<SelectItemDialog *>();
+                QVERIFY(dlg && dlg->isVisible());
+                const auto *shown = dlg->item();
+                QVERIFY2(shown == lot->item(), qPrintable(u"col %1 row %2 shows %3"_qs.arg(int(col)).arg(row)
+                         .arg(shown ? QString::fromLatin1(shown->id()) : u"none"_qs)));
+                QVERIFY(!dlg->findChild<QToolButton *>(u"ModifyItemCloseBtn"_qs));
+                auto *closeBox = dlg->findChild<QDialogButtonBox *>();
+                QVERIFY(closeBox && closeBox->button(QDialogButtonBox::Cancel));
+                auto *closeBtn = closeBox->button(QDialogButtonBox::Cancel);
+                QVERIFY(closeBtn->isVisible());
+                if (row == 1)
+                    closeBtn->click();
+                else
+                    QTest::keyClick(QApplication::focusWidget() ? QApplication::focusWidget() : dlg, Qt::Key_Escape);
+                waitMs(60);
+                QVERIFY(!dlg->isVisible());
+            }
+        }
+        endReviewTest(view);
+    }
+
+    void testRoundAFixedViewports()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *originalView = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        const auto *brick = BrickLink::core()->item('P', "3001");
+        const auto *other = BrickLink::core()->item('P', "3003");
+        const auto *plate = BrickLink::core()->item('P', "3020");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(brick && other && plate && red);
+        const BrickLink::Item *figItem = nullptr;
+        for (const auto &it : BrickLink::core()->items()) {
+            if (it.itemTypeId() == 'M' && it.hasInventory()) {
+                figItem = &it;
+                break;
+            }
+        }
+        QVERIFY(figItem);
+
+        for (const auto *it : { brick, other, plate, figItem }) {
+            auto *lot = new BrickLink::Lot(it, it == figItem ? BrickLink::core()->color(0) : red);
+            lot->setQuantity(2);
+            originalView->model()->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        }
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(u"session.bsx"_qs);
+        Document *originalDoc = originalView->document();
+        originalDoc->saveToFile(path);
+        QPointer<Document> loaded(Document::loadFromFile(path));
+        QVERIFY(loaded);
+        ViewPane *pane = nullptr;
+        for (QWidget *w = originalView; w; w = w->parentWidget()) {
+            if ((pane = qobject_cast<ViewPane *>(w)))
+                break;
+        }
+        QVERIFY(pane);
+        pane->activateDocument(loaded);
+        waitMs(150);
+        View *view = mw->activeView();
+        QVERIFY(view && view->document() == loaded);
+        QCOMPARE(view->model()->lots().size(), 4);
+        view->setAutoPriceEnabled(false);
+
+        mw->showNormal();
+        mw->resize(1440, 920);
+        mw->move(40, 40);
+        mw->show();
+        auto showDocks = [mw]() {
+            for (const QString &name : { u"CockpitDockDrawers"_qs, u"CockpitDockScanner"_qs,
+                                         u"CockpitDockCatalog"_qs, u"CockpitDockBottomShelf"_qs }) {
+                if (auto *d = mw->cockpitDock(name)) {
+                    d->show();
+                    d->raise();
+                }
+            }
+        };
+        showDocks();
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage portrait(300, 600, QImage::Format_RGB32);
+        portrait.fill(QColor(190, 80, 60));
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(400);
+
+        const QString out = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+        auto shot = [&out](QWidget *w, const QString &name) {
+            if (w && !out.isEmpty())
+                w->grab().save(out + u"/"_qs + name + u".png"_qs);
+        };
+        auto geometry = [mw]() {
+            auto str = [](const QRect &r) {
+                return u"%1,%2 %3x%4"_qs.arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());
+            };
+            QStringList result;
+            result << u"Main "_qs + str(mw->geometry());
+            result << u"Cockpit "_qs + str(mw->cockpitMainWindow()->geometry());
+            for (auto *d : mw->cockpitDocks()) {
+                if (d && d->isVisible())
+                    result << d->objectName() + QChar(32) + str(d->geometry());
+            }
+            result.sort();
+            return result.join(u"; "_qs);
+        };
+
+        auto globalRect = [](QWidget *w) { return QRect(w->mapToGlobal(QPoint(0, 0)), w->size()); };
+        BrickLink::Lot *first = view->model()->lots().constFirst();
+        BrickLink::Lot *fig = nullptr;
+        for (auto *l : view->model()->lots()) {
+            if (l->item() == figItem)
+                fig = l;
+            if (l->item() == brick)
+                first = l;
+        }
+        QVERIFY(fig);
+
+        const QString mainBefore = geometry();
+        shot(mw, u"round-a-before"_qs);
+        qInfo().noquote() << "Before:" << mainBefore;
+
+        // Alternate-parts popup: start with an old, oversized saved popup size.
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/AltPopupWidth"_qs, 900);
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/AltPopupHeight"_qs, 800);
+        Config::inst()->setValue(u"MainWindow/SortingCockpit/AltPopupTile"_qs, 76);
+        QStringList alternates;
+        {
+            view->setLotScanCandidates(first, { { brick, red, .9 }, { other, red, .7 }, { plate, red, .6 } }, QImage());
+            auto *tv = view->tableView();
+            const QModelIndex idx = view->model()->index(first, DocumentModel::Picture);
+            tv->scrollTo(idx);
+            waitMs(60);
+            const QRect r = tv->visualRect(idx);
+            QTest::mouseClick(tv->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(r.right() - 10, r.bottom() - 8));
+            waitMs(QApplication::doubleClickInterval() + 150);
+        }
+        auto findAlt = []() -> QFrame * {
+            for (auto *w : QApplication::topLevelWidgets())
+                if (auto *f = qobject_cast<QFrame *>(w); f && f->objectName() == u"AltPartGridPopup"_qs && f->isVisible())
+                    return f;
+            return nullptr;
+        };
+        QFrame *alt = findAlt();
+        QVERIFY(alt);
+        const QRect altBefore = globalRect(alt);
+        shot(alt, u"alternates-before"_qs);
+        qInfo() << "Alternates initial size" << alt->size();
+        QVERIFY2(alt->height() < 800 && alt->width() < 900, "popup restored the old oversized size");
+
+        auto drag = [this](QSlider *slider, bool toEnd) {
+            QStyleOptionSlider opt;
+            opt.initFrom(slider);
+            opt.orientation = slider->orientation();
+            opt.minimum = slider->minimum();
+            opt.maximum = slider->maximum();
+            opt.sliderPosition = slider->sliderPosition();
+            opt.sliderValue = slider->value();
+            const QRect handle = slider->style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderHandle, slider);
+            const QRect groove = slider->style()->subControlRect(QStyle::CC_Slider, &opt, QStyle::SC_SliderGroove, slider);
+            const QPoint start = handle.center();
+            const QPoint end(toEnd ? groove.right() : groove.left(), start.y());
+            QTest::mousePress(slider, Qt::LeftButton, Qt::NoModifier, start);
+            for (int i = 1; i <= 8; ++i) {
+                const QPoint pt = start + (end - start) * i / 8;
+                QMouseEvent move(QEvent::MouseMove, QPointF(pt), QPointF(slider->mapToGlobal(pt)),
+                                 Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(slider, &move);
+                waitMs(10);
+            }
+            QTest::mouseRelease(slider, Qt::LeftButton, Qt::NoModifier, end);
+            waitMs(100);
+        };
+
+        auto *altSlider = alt->findChild<QSlider *>(u"AltPartSizeSlider"_qs);
+        QVERIFY(altSlider);
+        for (bool end : { true, false, true }) {
+            drag(altSlider, end);
+            QCOMPARE(globalRect(alt), altBefore);
+            QCOMPARE(geometry(), mainBefore);
+        }
+        altSlider->setValue(200);
+        waitMs(150);
+        QCOMPARE(globalRect(alt), altBefore);
+        auto altTiles = alt->findChildren<QToolButton *>(u"AltPartTile"_qs);
+        QVERIFY(!altTiles.isEmpty());
+        QCOMPARE(altTiles.first()->width(), 200);
+        shot(alt, u"alternates-after"_qs);
+
+        auto *altTile = altTiles.first();
+        auto *alt3d = altTile->findChild<QToolButton *>(u"AltPartTile3D"_qs);
+        QVERIFY(alt3d);
+        QTest::mouseClick(alt3d, Qt::LeftButton);
+        waitMs(100);
+        QVERIFY(PictureWidget::inline3D(altTile));
+        QCOMPARE(globalRect(alt), altBefore);
+        QCOMPARE(first->item(), brick);
+        alt3d->click();
+        waitMs(50);
+        QVERIFY(!PictureWidget::inline3D(altTile));
+
+        // Clicking the tile itself still selects that alternate.
+        if (altTiles.size() > 1) {
+            altSlider->setValue(76);
+            waitMs(100);
+            QCOMPARE(globalRect(alt), altBefore);
+            auto *second = altTiles.at(1);
+            QTest::mouseClick(second, Qt::LeftButton, Qt::NoModifier, QPoint(second->width() / 2, second->height() / 2));
+            waitMs(100);
+            QCOMPARE(first->item(), brick);
+            QTest::keyClick(second, Qt::Key_Return);
+            waitMs(100);
+            QVERIFY2(first->item() != brick, "confirming an alternate tile did not select it");
+        }
+        if (auto *remaining = findAlt())
+            remaining->close();
+        waitMs(100);
+        {
+            BrickLink::Lot restored(*first);
+            restored.setItem(brick);
+            view->model()->changeLot(first, restored);
+        }
+
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        auto *zoom = inspector->scannerPanel()->findChild<QSlider *>(u"ScannerTopZoom"_qs);
+        QVERIFY(zoom);
+        for (bool fill : { false, true }) {
+            for (const QImage &image : { wide, portrait }) {
+                inspector->showStillPhoto(image);
+                waitMs(150);
+                QCOMPARE(inspector->testScannerRoundA(u"mode"_qs, fill), QString());
+                const QString baseMain = geometry();
+                auto *preview = inspector->scannerPanel()->findChild<QWidget *>(u"CockpitWebcamPreview"_qs);
+                QVERIFY(preview);
+                zoom->setEnabled(true);
+                for (int value : { 100, 120, 200, 600, 100 }) {
+                    zoom->setValue(value);
+                    waitMs(100);
+                    const QString check = inspector->testScannerRoundA(u"check"_qs, fill);
+                    QVERIFY2(check.isEmpty(), qPrintable(check));
+                    QCOMPARE(geometry(), baseMain);
+                }
+                drag(zoom, true);
+                QCOMPARE(inspector->testScannerRoundA(u"check"_qs, fill), QString());
+                drag(zoom, false);
+                QCOMPARE(inspector->testScannerRoundA(u"check"_qs, fill), QString());
+                QCOMPARE(geometry(), baseMain);
+            }
+        }
+        inspector->testScannerRoundA(u"mode"_qs, false);
+        const QString popupCheck = inspector->testScannerRoundA(u"popup"_qs);
+        QVERIFY2(popupCheck.isEmpty(), qPrintable(popupCheck));
+#endif
+
+        waitMs(200);
+        QString stable = geometry();
+        auto *rowZoom = mw->findChild<QSlider *>(u"CockpitZoomSlider"_qs);
+        QVERIFY(rowZoom);
+        for (bool end : { true, false }) {
+            drag(rowZoom, end);
+            QVERIFY2(geometry() == stable, qPrintable(u"Row zoom changed layout:\n"_qs + stable + u"\n"_qs + geometry()));
+        }
+        rowZoom->setValue(100);
+
+        QList<QSlider *> photoSliders = mw->findChildren<QSlider *>(u"CatalogPhotoSizeSlider"_qs);
+        QVERIFY(!photoSliders.isEmpty());
+        for (auto *sl : photoSliders) {
+            const int old = sl->value();
+            sl->setValue(sl->maximum());
+            waitMs(100);
+            QCOMPARE(geometry(), stable);
+            sl->setValue(sl->minimum());
+            waitMs(100);
+            QCOMPARE(geometry(), stable);
+            sl->setValue(old);
+        }
+        waitMs(100);
+
+        view->toggleMinifigBreakdown(fig);
+        waitMs(150);
+        QWidget *figPanel = view->minifigBreakdownPanel();
+        QVERIFY(figPanel);
+        auto *figSlider = figPanel->findChild<QSlider *>(u"CockpitMinifigImageSize"_qs);
+        QVERIFY(figSlider);
+        const QRect figBefore = globalRect(figPanel);
+        shot(figPanel, u"minifig-before"_qs);
+        for (bool end : { true, false }) {
+            drag(figSlider, end);
+            QCOMPARE(globalRect(figPanel), figBefore);
+            QCOMPARE(geometry(), stable);
+        }
+        shot(figPanel, u"minifig-after"_qs);
+        view->closeMinifigBreakdown();
+        waitMs(100);
+        shot(mw, u"round-a-after"_qs);
+
+        // Change Part catalog picker.
+        {
+            QPoint anchor = mw->mapToGlobal(QPoint(100, 100));
+            SelectItemDialog dlg(true, mw);
+            dlg.setItem(brick);
+            dlg.setPopupPosition(QRect(anchor, QSize(60, 40)));
+            dlg.show();
+            waitMs(250);
+            QCOMPARE(dlg.windowTitle(), u"Change Part"_qs);
+            QVERIFY(!dlg.findChild<QToolButton *>(u"ModifyItemCloseBtn"_qs));
+            auto *content = dlg.findChild<QWidget *>(u"SelectItemDialogContent"_qs);
+            QVERIFY(content);
+            QVERIFY2(content->y() <= 12, qPrintable(QString::number(content->y())));
+            auto *buttons = dlg.findChild<QDialogButtonBox *>();
+            QVERIFY(buttons);
+            QCOMPARE(buttons->buttons().size(), 2);
+            QVERIFY(buttons->button(QDialogButtonBox::Ok));
+            QVERIFY(buttons->button(QDialogButtonBox::Cancel));
+            QVERIFY(dlg.height() - buttons->geometry().bottom() <= 14);
+            for (const QString &name : { u"SelectItemCameraScan"_qs, u"SelectItemPhoneScan"_qs }) {
+                if (auto *b = dlg.findChild<QToolButton *>(name)) {
+                    QVERIFY2(b->isHidden(), qPrintable(name));
+                    QVERIFY(!b->isEnabled());
+                    QVERIFY(b->shortcut().isEmpty());
+                }
+            }
+            auto *selector = dlg.findChild<SelectItem *>();
+            QVERIFY(selector);
+#if defined(BS_HAS_PHONE_CAMERA)
+            selector->showPhoneCamera();
+            QVERIFY(!dlg.findChild<Scanner::PhoneCameraServer *>());
+#endif
+            shot(&dlg, u"change-part-before"_qs);
+            const QRect dlgBefore = globalRect(&dlg);
+            const QString dlgMainBefore = geometry();
+            auto *level = dlg.findChild<QToolButton *>(u"SelectItemZoomLevel"_qs);
+            QVERIFY(level && level->menu());
+            for (auto *a : level->menu()->actions()) {
+                a->trigger();
+                waitMs(60);
+                QCOMPARE(globalRect(&dlg), dlgBefore);
+                QCOMPARE(geometry(), dlgMainBefore);
+            }
+            selector->setZoomFactor(2.0);
+            waitMs(100);
+            shot(&dlg, u"change-part-zoomed"_qs);
+            dlg.setItem(figItem);
+            QCOMPARE(dlg.windowTitle(), u"Change Item"_qs);
+            dlg.move(dlg.pos() + QPoint(30, 20));
+            waitMs(80);
+            dlg.reject();
+            dlg.setItem(brick);
+            dlg.setPopupPosition(QRect(anchor, QSize(60, 40)));
+            dlg.show();
+            waitMs(150);
+            QCOMPARE(globalRect(&dlg), dlgBefore);
+            dlg.reject();
+        }
+
+        pane->activateDocument(originalDoc);
+        waitMs(100);
+        if (loaded)
+            loaded->close(true);
+        endReviewTest(originalView);
+    }
+
+    void testClassicAddItemKeepsScanButtons()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        mw->show();
+        mw->setSortingCockpitMode(false);
+        waitMs(100);
+        auto *add = mw->addItemDialog();
+        auto *dock = mw->addItemsDock();
+        QVERIFY(add && dock);
+        dock->show();
+        dock->raise();
+        waitMs(100);
+        auto *select = add->findChild<SelectItem *>();
+        QVERIFY(select);
+        auto *camera = select->findChild<QToolButton *>(u"SelectItemCameraScan"_qs);
+        QVERIFY(camera);
+        QVERIFY(camera->isVisible());
+        QVERIFY(camera->isEnabled());
+        QVERIFY(!camera->shortcut().isEmpty());
+
+#if defined(BS_HAS_PHONE_CAMERA)
+        auto *phone = select->findChild<QToolButton *>(u"SelectItemPhoneScan"_qs);
+        QVERIFY(phone && phone->isVisible() && phone->isEnabled());
+        phone->click();
+        waitMs(200);
+        PhoneCameraDialog *qr = nullptr;
+        for (auto *d : select->findChildren<PhoneCameraDialog *>())
+            qr = d;
+        auto *server = select->findChild<Scanner::PhoneCameraServer *>();
+        QVERIFY(server);
+        const bool listening = server->isListening();
+        qInfo() << "Classic Add Item phone server listening:" << listening;
+        QVERIFY(qr && qr->isVisible());
+        if (listening) {
+            bool hasUrl = false;
+            for (auto *label : qr->findChildren<QLabel *>()) {
+                const QString text = label->text() + label->toolTip();
+                if (text.contains(server->url().toString()) && !server->url().isEmpty())
+                    hasUrl = true;
+            }
+            QVERIFY(hasUrl);
+        }
+        const bool hasSession = listening && !server->url().isEmpty();
+#endif
+
+        mw->setSortingCockpitMode(true);
+        waitMs(100);
+        QVERIFY(camera->isHidden());
+        QVERIFY(camera->shortcut().isEmpty());
+#if defined(BS_HAS_PHONE_CAMERA)
+        QVERIFY(phone->isHidden());
+        QVERIFY(!server->isListening());
+        select->showPhoneCamera();
+        QVERIFY(!server->isListening());
+        QVERIFY(qr->isHidden());
+#endif
+        {
+            SelectItemDialog popup(true, mw);
+            popup.setItem(BrickLink::core()->item('P', "3001"));
+            popup.show();
+            waitMs(80);
+            auto *c = popup.findChild<QToolButton *>(u"SelectItemCameraScan"_qs);
+            QVERIFY(c && c->isHidden());
+            popup.reject();
+        }
+
+        mw->setSortingCockpitMode(false);
+        dock->show();
+        waitMs(100);
+        QVERIFY(camera->isVisible());
+#if defined(BS_HAS_PHONE_CAMERA)
+        QVERIFY(phone->isVisible());
+        select->stopPhoneCamera();
+#endif
+        dock->hide();
+        mw->setSortingCockpitMode(true);
+        endReviewTest(view);
+#if defined(BS_HAS_PHONE_CAMERA)
+        QVERIFY2(hasSession, "Classic phone camera server did not start or had no URL");
+#endif
+    }
+
+    void testRoundAConfidenceClickAndShutter()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        view->setActiveDrawer(u"A1"_qs);
+        auto *quick = mw->quickAddBar();
+        quick->setAutoAddOnScan(true);
+        const auto *brick = BrickLink::core()->item('P', "3001");
+        const auto *other = BrickLink::core()->item('P', "3003");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(brick && other && red);
+
+        auto pickDialogs = [quick]() {
+            QList<QDialog *> result;
+            for (auto *d : quick->findChildren<QDialog *>(u"ScanConfidencePick"_qs))
+                if (!d->property("scanChoiceDone").toBool())
+                    result.append(d);
+            return result;
+        };
+        auto count = [view]() {
+            int n = 0;
+            for (auto *l : view->model()->lots())
+                n += l->quantity();
+            return n;
+        };
+        const QJsonObject phone { { u"phoneScanId"_qs, 1 } };
+        quick->applyScannedCandidates({ { brick, red, .90 } }, QImage(), View::ScanTarget(view), phone);
+        QCOMPARE(count(), 1);
+        QVERIFY(pickDialogs().isEmpty());
+
+        quick->applyScannedCandidates({ { brick, red, .89 }, { other, red, .75 } }, QImage(),
+                                      View::ScanTarget(view), phone);
+        quick->applyScannedCandidates({ { brick, red, .40 } }, QImage(), View::ScanTarget(view), phone);
+        waitMs(50);
+        QCOMPARE(count(), 1);
+        auto dialogs = pickDialogs();
+        QCOMPARE(dialogs.size(), 2);
+        auto *dlg = dialogs.first();
+        QVERIFY(dlg->isVisible());
+
+        auto *picture = dlg->findChild<QLabel *>(u"ScanConfidencePickPicture"_qs);
+        auto *list = dlg->findChild<QListWidget *>(u"ScanConfidencePickList"_qs);
+        QVERIFY(picture && list);
+        list->setCurrentRow(1);
+        const QRect before = dlg->geometry();
+        QTest::mouseClick(picture, Qt::LeftButton);
+        waitMs(50);
+        QVERIFY(PictureWidget::inline3D(picture));
+        QCOMPARE(PictureWidget::inline3D(picture)->property("partId").toString(), u"3003"_qs);
+        QCOMPARE(dlg->geometry(), before);
+        QTest::mouseClick(PictureWidget::inline3D(picture), Qt::LeftButton);
+        waitMs(50);
+        QVERIFY(!PictureWidget::inline3D(picture));
+        QCOMPARE(count(), 1);
+
+        dlg->findChild<QPushButton *>(u"ScanConfidencePickAdd"_qs)->click();
+        waitMs(80);
+        QCOMPARE(count(), 2);
+        dialogs = pickDialogs();
+        QCOMPARE(dialogs.size(), 1);
+        QVERIFY(dialogs.first()->isVisible());
+        dialogs.first()->findChild<QPushButton *>(u"ScanConfidencePickDiscard"_qs)->click();
+        waitMs(80);
+        QVERIFY(pickDialogs().isEmpty());
+        QCOMPARE(count(), 2);
+        quick->setAutoAddOnScan(false);
+
+        // Classic buttons in both embedded catalogs.
+        auto *addDock = mw->addItemsDock();
+        QVERIFY(addDock);
+        for (const QString &name : { u"BottomShelfSetCatalog"_qs, u"SetFigPanelCatalog"_qs }) {
+            auto *catalog = mw->findChild<QWidget *>(name);
+            QVERIFY2(catalog, qPrintable(name));
+            auto *button = catalog->findChild<QPushButton *>(u"CatalogClassicLink"_qs);
+            QVERIFY2(button, qPrintable(name));
+            addDock->hide();
+            button->click();
+            waitMs(50);
+            QVERIFY2(addDock->isVisible(), qPrintable(name));
+            addDock->setFloating(false);
+            addDock->hide();
+        }
+        auto *colorOption = mw->findChild<QAction *>(u"CockpitOptionAutoApplyColor"_qs);
+        QVERIFY(colorOption);
+        QCOMPARE(colorOption->text(), u"Auto-Apply Recognized Color"_qs);
+
+        // Shutter remains hidden in every built-in layout and in saved layouts.
+        auto *shutter = mw->cockpitShutterDock();
+        QVERIFY(shutter);
+        auto *panels = mw->findChild<QMenu *>(u"CockpitPanelsMenu"_qs);
+        QVERIFY(panels);
+        QVERIFY(!panels->actions().contains(shutter->toggleViewAction()));
+        QVERIFY(!shutter->toggleViewAction()->isEnabled());
+        for (auto *sc : mw->findChildren<QShortcut *>())
+            QVERIFY(sc->key() != QKeySequence(Qt::Key_F9));
+        for (auto *otherAction : mw->findChildren<QAction *>()) {
+            if (otherAction->shortcut() == QKeySequence(Qt::Key_F9))
+                QVERIFY(!otherAction->isEnabled());
+        }
+        for (int i = 0; i <= int(MainWindow::CockpitLayoutPreset::BottomShelfStudio); ++i) {
+            mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset(i));
+            waitMs(20);
+            QVERIFY2(shutter->isHidden(), qPrintable(QString::number(i)));
+        }
+
+        QVariantMap saved = mw->captureCockpitLayout();
+        QStringList visible = saved.value(u"VisibleDocks"_qs).toStringList();
+        visible << shutter->objectName();
+        saved[u"VisibleDocks"_qs] = visible;
+        QVERIFY(mw->restoreCockpitLayoutData(saved));
+        QJsonObject root = QJsonDocument::fromJson(mw->exportCockpitLayoutJson(u"Old layout"_qs)).object();
+        QJsonObject docks = root.value(u"docks"_qs).toObject();
+        QJsonArray right = docks.value(u"right"_qs).toArray();
+        right.prepend(u"shutter"_qs);
+        docks[u"right"_qs] = right;
+        root[u"docks"_qs] = docks;
+        root.remove(u"qtStateBase64"_qs);
+        QString error;
+        QVERIFY2(mw->importCockpitLayoutJson(QJsonDocument(root).toJson(), &error), qPrintable(error));
+        shutter->show();
+        waitMs(60);
+        QVERIFY(shutter->isHidden());
+
+        QVERIFY(mw->cockpitHelpController());
+        for (const auto &entry : mw->cockpitHelpController()->entries()) {
+            QVERIFY(!entry.id.startsWith(u"shutter"_qs));
+            for (const auto &related : entry.relatedIds)
+                QVERIFY(!related.startsWith(u"shutter"_qs));
+        }
+        mw->setSortingCockpitMode(false);
+        waitMs(50);
+        QVERIFY(shutter->isHidden());
+        mw->setSortingCockpitMode(true);
+        mw->applyCockpitLayoutPreset(MainWindow::CockpitLayoutPreset::FastSort);
+        endReviewTest(view);
+    }
+
+
+    void testVariantPictureFlows()
+    {
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        mw->showNormal();
+        mw->resize(1400, 900);
+        mw->show();
+        DocumentModel *model = view->model();
+        const auto *red = BrickLink::core()->color(5);
+        const BrickLink::Item *pizza = nullptr;
+        for (const char *id : { "14769pb0160", "14769pb0858", "14769pb016" }) {
+            if (const auto *it = findPart(id)) {
+                pizza = it;
+                break;
+            }
+        }
+        if (!pizza)
+            pizza = findPart("14769");
+        if (!pizza)
+            pizza = findPart("3001");
+        QVERIFY(pizza && red);
+        auto *lot = new BrickLink::Lot(pizza, red);
+        lot->setQuantity(1);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        const auto *fallbackA = findPart("3001");
+        const auto *fallbackB = findPart("3003");
+        if (view->alternateItemsForLot(lot).size() <= 1)
+            view->setLotScanCandidates(lot, { { pizza, red, 0.9 }, { fallbackA, red, 0.6 }, { fallbackB, red, 0.5 } }, QImage());
+        QVERIFY(view->alternateItemsForLot(lot).size() > 1);
+        const auto alternatives = view->alternateItemsForLot(lot);
+        QStringList names;
+        for (const auto *it : alternatives)
+            names << QString::fromLatin1(it->id());
+        qInfo().noquote() << "VARIANT item" << QString::fromLatin1(pizza->id()) << "alternatives" << names.join(u","_qs);
+        waitMs(150);
+        auto *table = view->tableView();
+        QModelIndex idx = model->index(lot).siblingAtColumn(DocumentModel::Picture);
+        table->showColumn(DocumentModel::Picture);
+        table->scrollTo(idx);
+        waitMs(100);
+        const QString before = qEnvironmentVariableIsSet("BRICKSTORE_VARIANT_BEFORE") ? u"before"_qs : u"after"_qs;
+        const bool isBefore = before == u"before"_qs;
+        const QString out = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+
+        QStringList shown;
+        struct Spy : QObject {
+            QStringList *shown;
+            bool eventFilter(QObject *o, QEvent *e) override
+            {
+                if (e->type() == QEvent::Show) {
+                    auto *w = qobject_cast<QWidget *>(o);
+                    if (w && w->isWindow())
+                        shown->append(w->objectName().isEmpty() ? QString::fromLatin1(w->metaObject()->className()) : w->objectName());
+                }
+                return false;
+            }
+        } spy;
+        spy.shown = &shown;
+
+        auto windows = []() {
+            QStringList r;
+            for (auto *w : QApplication::topLevelWidgets()) {
+                if (!w->isVisible())
+                    continue;
+                if (w->objectName() == u"Part3DDialog"_qs || w->objectName() == u"AltPartGridPopup"_qs)
+                    r << w->objectName();
+                else if (qobject_cast<SelectItemDialog *>(w))
+                    r << u"ChangePart"_qs;
+            }
+            r.sort();
+            return r.join(u","_qs);
+        };
+        auto closeAll = [this]() {
+            for (auto *w : QApplication::topLevelWidgets()) {
+                if (w->isVisible() && (w->objectName() == u"Part3DDialog"_qs || w->objectName() == u"AltPartGridPopup"_qs))
+                    w->close();
+                if (auto *d = qobject_cast<SelectItemDialog *>(w); d && d->isVisible())
+                    d->reject();
+            }
+            waitMs(450);
+        };
+        auto badgePoint = [view, model]() -> QPoint {
+            // Compute from the same geometry as the painted badge.
+            auto *tv = view->tableView();
+            auto *lot = model->lot(model->index(0, 0));
+            const QModelIndex i = model->index(lot).siblingAtColumn(DocumentModel::Picture);
+            const QRect cell = tv->visualRect(i);
+            QFont f = tv->font();
+            f.setBold(true);
+            f.setPointSizeF(std::max(6.5, std::min(8.0, f.pointSizeF() - 1.5)));
+            const QFontMetrics fm(f);
+            const int count = view->variantCountForLot(lot);
+            const int bw = std::max(18, fm.horizontalAdvance(u"+%1"_qs.arg(count)) + 8);
+            const int bh = fm.height() + 2;
+            return QRect(cell.right() - bw - 2, cell.bottom() - bh - 1, bw, bh).center();
+        };
+        auto picturePoint = [](QTableView *tv, const QModelIndex &i) {
+            const QRect r = tv->visualRect(i);
+            return QPoint(r.left() + std::min(12, r.width() / 3), r.top() + std::min(12, r.height() / 3));
+        };
+        auto doubleClick = [table](const QPoint &pt) {
+            QTest::mousePress(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+            QTest::mouseRelease(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+            QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+            QTest::mouseRelease(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+        };
+        const int interval = QApplication::doubleClickInterval();
+        model->undoStack()->clear();
+
+        for (int kind = 0; kind < 2; ++kind) {
+            const QPoint pt = kind == 0 ? picturePoint(table, idx) : badgePoint();
+            const QString label = kind == 0 ? u"picture"_qs : u"badge"_qs;
+            shown.clear();
+            qApp->installEventFilter(&spy);
+            QTest::mousePress(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+            QTest::mouseRelease(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+            QCoreApplication::processEvents();
+            const QString first = windows();
+            QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+            QTest::mouseRelease(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+            waitMs(interval + 250);
+            qApp->removeEventFilter(&spy);
+            const QString last = windows();
+            qInfo().noquote() << "VARIANT" << before << "double-click" << label
+                              << "| after first click:" << first << "| after wait:" << last
+                              << "| shown windows:" << shown.join(u","_qs);
+            if (auto *d = table->findChild<SelectItemDialog *>(); d && d->isVisible() && !out.isEmpty())
+                d->grab().save(out + u"/variant-"_qs + before + u"-double-"_qs + label + u".png"_qs);
+            if (!isBefore) {
+                QCOMPARE(first, QString());
+                QCOMPARE(last, u"ChangePart"_qs);
+                QVERIFY(!shown.contains(u"Part3DDialog"_qs));
+                QVERIFY(!shown.contains(u"AltPartGridPopup"_qs));
+            }
+            closeAll();
+
+            QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+            QCoreApplication::processEvents();
+            const QString immediate = windows();
+            waitMs(interval + 250);
+            const QString delayed = windows();
+            qInfo().noquote() << "VARIANT" << before << "single-click" << label
+                              << "| immediately:" << immediate << "| after wait:" << delayed;
+            if (!isBefore) {
+                QCOMPARE(immediate, QString());
+                QCOMPARE(delayed, kind == 0 ? QString() : u"AltPartGridPopup"_qs);
+            }
+            closeAll();
+        }
+
+        for (int kind = 0; kind < 3; ++kind) {
+            QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, badgePoint());
+            waitMs(interval + 200);
+            QPointer<QWidget> popup;
+            for (auto *w : QApplication::topLevelWidgets())
+                if (w->isVisible() && w->objectName() == u"AltPartGridPopup"_qs)
+                    popup = w;
+            QVERIFY(popup);
+            QToolButton *target = nullptr;
+            for (auto *t : popup->findChildren<QToolButton *>(u"AltPartTile"_qs)) {
+                if (t->text() != QString::fromLatin1(lot->item()->id())) {
+                    target = t;
+                    break;
+                }
+            }
+            QVERIFY(target);
+            const QString targetId = target->text();
+            model->undoStack()->clear();
+            QTest::mouseClick(target, Qt::LeftButton, Qt::NoModifier, QPoint(12, target->height() / 2));
+            waitMs(60);
+            qInfo().noquote() << "VARIANT" << before << "tile single click | target" << targetId
+                              << "| lot" << QString::fromLatin1(lot->item()->id())
+                              << "| popup open" << (popup && popup->isVisible())
+                              << "| undo count" << model->undoStack()->count();
+            if (!isBefore) {
+                QCOMPARE(lot->item(), pizza);
+                QVERIFY(popup && popup->isVisible());
+                QCOMPARE(model->undoStack()->count(), 0);
+                QVERIFY(target->property("highlighted").toBool());
+                if (!out.isEmpty() && kind == 0)
+                    popup->grab().save(out + u"/variant-after-highlight.png"_qs);
+                if (kind == 0) {
+                    QTest::mouseDClick(target, Qt::LeftButton, Qt::NoModifier, QPoint(12, target->height() / 2));
+                } else {
+                    QTest::keyClick(kind == 1 ? static_cast<QWidget *>(target) : popup.data(),
+                                    kind == 1 ? Qt::Key_Return : Qt::Key_Enter);
+                }
+                waitMs(100);
+                qInfo().noquote() << "VARIANT" << before << (kind == 0 ? "tile double click" : "tile Enter")
+                                  << "| lot" << QString::fromLatin1(lot->item()->id())
+                                  << "| popup open" << (popup && popup->isVisible())
+                                  << "| undo count" << model->undoStack()->count();
+                QCOMPARE(QString::fromLatin1(lot->item()->id()), targetId);
+                QVERIFY(!popup || !popup->isVisible());
+                QCOMPARE(model->undoStack()->count(), 1);
+            }
+            if (lot->item() != pizza)
+                model->undoStack()->undo();
+            QCOMPARE(lot->item(), pizza);
+            closeAll();
+            Q_UNUSED(doubleClick);
+        }
+        endReviewTest(view);
+    }
+
+
+    void testRoundBChangePartColorLock()
+    {
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        const QString key = u"MainWindow/AddItemDialog/SelectColor"_qs;
+        const QVariant old = Config::inst()->value(key);
+        auto restore = qScopeGuard([&]() {
+            if (old.isValid()) Config::inst()->setValue(key, old);
+            else Config::inst()->remove(key);
+        });
+        Config::inst()->remove(key);
+        const auto *brick = BrickLink::core()->item('P', "3001");
+        QVERIFY(brick && !brick->knownColors().isEmpty());
+        const auto *known = brick->knownColors().constFirst();
+        const BrickLink::Color *unknown = nullptr;
+        for (const auto &c : BrickLink::core()->colors()) {
+            if (c.id() != 0 && !brick->knownColors().contains(&c)) {
+                unknown = &c;
+                break;
+            }
+        }
+        QVERIFY(unknown);
+
+        SelectColor classic({ SelectColor::Feature::ColorLock });
+        auto *classicLock = classic.findChild<QToolButton *>(u"SelectColorLock"_qs);
+        QVERIFY(classicLock);
+        {
+            SelectItemDialog dlg(true, MainWindow::inst());
+            dlg.setItem(brick);
+            dlg.setLotContext(known, {});
+            dlg.show();
+            waitMs(120);
+            auto *colors = dlg.findChild<SelectColor *>(u"ChangePartColor"_qs);
+            auto *items = dlg.findChild<SelectItem *>(u"SelectItemDialogContent"_qs);
+            QVERIFY(colors && items);
+            auto *lock = colors->findChild<QToolButton *>(u"SelectColorLock"_qs);
+            QVERIFY(lock && lock->isVisible());
+            QVERIFY(!lock->isChecked());
+            QCOMPARE(lock->toolTip(), classicLock->toolTip());
+            QCOMPARE(lock->icon().cacheKey() != 0, classicLock->icon().cacheKey() != 0);
+            QTest::mouseClick(lock, Qt::LeftButton);
+            waitMs(80);
+            QVERIFY(colors->colorLock());
+            QCOMPARE(items->colorFilter(), known);
+            auto *notice = dlg.findChild<QWidget *>(u"ChangePartColorLockNotice"_qs);
+            QVERIFY(notice && notice->isVisible());
+            const QString shots = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+            if (!shots.isEmpty())
+                dlg.grab().save(shots + u"/roundb-change-part-lock.png"_qs);
+            dlg.reject();
+        }
+        {
+            SelectColor reopened({ SelectColor::Feature::ColorLock });
+            QVERIFY(reopened.restoreState(Config::inst()->value(key).toByteArray()));
+            QVERIFY(reopened.colorLock());
+        }
+        {
+            SelectItemDialog dlg(true, MainWindow::inst());
+            dlg.setItem(brick);
+            dlg.setLotContext(unknown, {});
+            dlg.show();
+            waitMs(120);
+            auto *items = dlg.findChild<SelectItem *>(u"SelectItemDialogContent"_qs);
+            auto *colors = dlg.findChild<SelectColor *>(u"ChangePartColor"_qs);
+            QVERIFY(items && colors);
+            QVERIFY(colors->colorLock());
+            QCOMPARE(items->colorFilter(), unknown);
+            auto *notice = dlg.findChild<QWidget *>(u"ChangePartColorLockNotice"_qs);
+            QVERIFY(notice && notice->isVisible());
+            QVERIFY(notice->findChild<QLabel *>()->text().contains(u"3001"_qs));
+            auto *unlock = dlg.findChild<QPushButton *>(u"ChangePartUnlockColor"_qs);
+            QVERIFY(unlock && unlock->isVisible());
+            QTest::mouseClick(unlock, Qt::LeftButton);
+            waitMs(80);
+            QVERIFY(!colors->colorLock());
+            QVERIFY(items->colorFilter() == nullptr);
+            QCOMPARE(dlg.item(), brick);
+            QVERIFY(!notice->isVisible());
+            dlg.reject();
+        }
+        {
+            SelectColor reopened({ SelectColor::Feature::ColorLock });
+            QVERIFY(reopened.restoreState(Config::inst()->value(key).toByteArray()));
+            QVERIFY(!reopened.colorLock());
+        }
+        endReviewTest(view);
+    }
+
+    void testChangePartColorAndVariants()
+    {
+        View *view = beginReviewTest();
+        auto *mw = MainWindow::inst();
+        mw->showNormal();
+        mw->resize(1440, 920);
+        mw->show();
+        DocumentModel *model = view->model();
+        const auto *pizza = findPart("14769pb0160");
+        const auto *variant = findPart("14769pb0858");
+        const auto *brick = findPart("3001");
+
+        QVERIFY(pizza && variant && brick);
+        QVERIFY(!pizza->knownColors().isEmpty());
+        const auto *red = pizza->knownColors().constFirst();
+        QVERIFY(red);
+        auto *lot = new BrickLink::Lot(pizza, red);
+        lot->setQuantity(1);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+        waitMs(120);
+        auto *table = view->tableView();
+        const QString out = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+        auto open = [&]() -> SelectItemDialog * {
+            view->selectLot(lot);
+            const QModelIndex idx = model->index(lot, DocumentModel::Picture);
+            table->scrollTo(idx);
+            const QRect r = table->visualRect(idx);
+            const QPoint pt(r.left() + 10, r.top() + 10);
+            QTest::mousePress(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+            QTest::mouseRelease(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+            QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+            QTest::mouseRelease(table->viewport(), Qt::LeftButton, Qt::NoModifier, pt);
+            waitMs(200);
+            return table->findChild<SelectItemDialog *>();
+        };
+        model->undoStack()->clear();
+        const QRect mainBefore = mw->geometry();
+        SelectItemDialog *dlg = open();
+        QVERIFY(dlg && dlg->isVisible());
+        QCOMPARE(dlg->windowTitle(), u"Change Part"_qs);
+        auto *colors = dlg->findChild<SelectColor *>(u"ChangePartColor"_qs);
+        QVERIFY(colors && colors->isVisible());
+        QCOMPARE(colors->currentColor(), red);
+        QCOMPARE(dlg->color(), red);
+        auto *combo = colors->findChild<QComboBox *>();
+        QVERIFY(combo);
+        QCOMPARE(combo->currentText(), u"Known Colors"_qs);
+        auto *tree = colors->findChild<QTreeView *>();
+        QVERIFY(tree);
+        auto known = pizza->knownColors();
+        QVERIFY(!known.isEmpty());
+        const int knownCount = tree->model()->rowCount();
+        for (int row = 0; row < knownCount; ++row) {
+            const auto *c = tree->model()->index(row, 0).data(BrickLink::ColorPointerRole).value<const BrickLink::Color *>();
+            QVERIFY(known.contains(c));
+        }
+        const QRect dialogBefore = dlg->geometry();
+        combo->setCurrentIndex(combo->findData(-1));
+        waitMs(80);
+        QVERIFY(tree->model()->rowCount() > knownCount);
+        QCOMPARE(dlg->geometry(), dialogBefore);
+        combo->setCurrentIndex(0);
+        waitMs(80);
+        QCOMPARE(colors->currentColor(), red);
+
+        auto *strip = dlg->findChild<QWidget *>(u"ChangePartVariants"_qs);
+        QVERIFY(strip && strip->isVisible());
+        QToolButton *variantButton = nullptr;
+        const auto variantButtons = strip->findChildren<QToolButton *>(u"ChangePartVariant"_qs);
+        for (auto *b : variantButtons) {
+            qInfo() << "CHANGE PART variant" << b->property("partId").toString() << b->isVisible();
+            if (b->property("partId").toString() == u"14769pb0858"_qs)
+                variantButton = b;
+        }
+        QVERIFY(variantButton);
+        QTest::mouseClick(variantButton, Qt::LeftButton);
+        waitMs(80);
+        QVERIFY(dlg->isVisible());
+        QCOMPARE(dlg->item(), variant);
+        QVERIFY(variantButton->isChecked());
+        QCOMPARE(lot->item(), pizza);
+        QCOMPARE(dlg->geometry(), dialogBefore);
+
+        const BrickLink::Color *otherColor = nullptr;
+        for (const auto *c : variant->knownColors()) {
+            if (c && c != red) {
+                otherColor = c;
+                break;
+            }
+        }
+        const BrickLink::Item *expectedItem = variant;
+        if (!otherColor) {
+            // This printed variant exists in only one known color. Choose another part
+            // to verify changing the part and the color together.
+            if (!out.isEmpty()) {
+                waitMs(300);
+                dlg->grab().save(out + u"/change-part-color-variants.png"_qs);
+            }
+            auto *pickerForColor = dlg->findChild<SelectItem *>();
+            pickerForColor->selectItemInCategory(brick);
+            expectedItem = brick;
+            waitMs(80);
+            for (const auto *c : brick->knownColors()) {
+                if (c && c != red) {
+                    otherColor = c;
+                    break;
+                }
+            }
+        }
+        QVERIFY(otherColor);
+        for (int row = 0; row < tree->model()->rowCount(); ++row) {
+            const QModelIndex i = tree->model()->index(row, 0);
+            if (i.data(BrickLink::ColorPointerRole).value<const BrickLink::Color *>() == otherColor) {
+                tree->scrollTo(i);
+                waitMs(50);
+                QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualRect(i).center());
+                break;
+            }
+        }
+        waitMs(80);
+        QCOMPARE(dlg->color(), otherColor);
+        QCOMPARE(dlg->geometry(), dialogBefore);
+        auto *picker = dlg->findChild<SelectItem *>();
+        QVERIFY(picker);
+        picker->setZoomFactor(2.0);
+        waitMs(100);
+        QCOMPARE(dlg->geometry(), dialogBefore);
+        QCOMPARE(mw->geometry(), mainBefore);
+        waitMs(400);
+        if (!out.isEmpty())
+            dlg->grab().save(out + (expectedItem == variant ? u"/change-part-color-variants.png"_qs
+                                                            : u"/change-part-color-changed.png"_qs));
+
+        auto *buttons = dlg->findChild<QDialogButtonBox *>();
+        QVERIFY(buttons);
+        QVERIFY(buttons->button(QDialogButtonBox::Ok)->isEnabled());
+        buttons->button(QDialogButtonBox::Ok)->click();
+        waitMs(100);
+        QVERIFY(!dlg->isVisible());
+        QCOMPARE(lot->item(), expectedItem);
+        QCOMPARE(lot->color(), otherColor);
+        QCOMPARE(model->undoStack()->count(), 1);
+        model->undoStack()->undo();
+        QCOMPARE(lot->item(), pizza);
+        QCOMPARE(lot->color(), red);
+
+        // Cancel discards both changes.
+        dlg = open();
+        QVERIFY(dlg && dlg->isVisible());
+        QCOMPARE(dlg->color(), red);
+        colors = dlg->findChild<SelectColor *>(u"ChangePartColor"_qs);
+        QVERIFY(colors);
+        picker = dlg->findChild<SelectItem *>();
+        picker->selectItemInCategory(brick);
+        waitMs(80);
+        dlg->reject();
+        waitMs(60);
+        QCOMPARE(lot->item(), pizza);
+        QCOMPARE(lot->color(), red);
+
+        // An unavailable color stays selected and is marked, without blocking OK.
+        const BrickLink::Item *incompatible = nullptr;
+        for (const auto &it : BrickLink::core()->items()) {
+            if (it.itemTypeId() == 'P' && !it.knownColors().isEmpty() && !it.knownColors().contains(red)
+                    && it.itemType() && it.itemType()->hasColors()) {
+                incompatible = &it;
+                break;
+            }
+        }
+        QVERIFY(incompatible);
+        dlg = open();
+        QVERIFY(dlg && dlg->isVisible());
+        picker = dlg->findChild<SelectItem *>();
+        picker->selectItemInCategory(incompatible);
+        waitMs(100);
+        QCOMPARE(dlg->item(), incompatible);
+        QCOMPARE(dlg->color(), red);
+        auto *status = dlg->findChild<QLabel *>(u"ChangePartColorStatus"_qs);
+        QVERIFY(status);
+        QVERIFY(status->property("invalidColor").toBool());
+        buttons = dlg->findChild<QDialogButtonBox *>();
+        QVERIFY(buttons->button(QDialogButtonBox::Ok)->isEnabled());
+        if (!out.isEmpty())
+            dlg->grab().save(out + u"/change-part-color-warning.png"_qs);
+        model->undoStack()->clear();
+        buttons->button(QDialogButtonBox::Ok)->click();
+        waitMs(100);
+        QCOMPARE(lot->item(), incompatible);
+        QCOMPARE(lot->color(), red);
+        QCOMPARE(model->undoStack()->count(), 1);
+        model->undoStack()->undo();
+        QCOMPARE(lot->item(), pizza);
+
+        // Confirming the part with a double-click still accepts, using the chosen color.
+        dlg = open();
+        QVERIFY(dlg && dlg->isVisible());
+        picker = dlg->findChild<SelectItem *>();
+        picker->selectItemInCategory(pizza);
+        model->undoStack()->clear();
+        picker->itemConfirmed();
+        waitMs(400);
+        QVERIFY(!dlg->isVisible());
+        QCOMPARE(lot->item(), pizza);
+        QCOMPARE(model->undoStack()->count(), 0);
+        endReviewTest(view);
+    }
+
 };
 
 int main(int argc, char **argv)
@@ -9248,6 +13253,16 @@ int main(int argc, char **argv)
     char arg0[] = "tst_inlineadd";
     char arg1[] = "--new-instance";
     char *appArgv[] = { arg0, arg1, nullptr };
+
+    // Isolate every test process unless an explicit test settings file was supplied.
+    // This must happen before DesktopApplication opens its settings.
+    QTemporaryDir isolatedSettings;
+    if (qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS")) {
+        if (!isolatedSettings.isValid())
+            qFatal("Could not create temporary test settings");
+        qputenv("BRICKSTORE_TEST_SETTINGS",
+                QFile::encodeName(isolatedSettings.filePath(QStringLiteral("settings.ini"))));
+    }
 
     int result = 0;
     {

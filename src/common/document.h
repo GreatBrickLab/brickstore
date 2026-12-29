@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #pragma once
+#include <QElapsedTimer>
 
 #include <vector>
 #include <functional>
@@ -246,6 +247,9 @@ public:
                                        BrickLink::PartOutTraits partOutTraits = { },
                                        BrickLink::Status status = BrickLink::Status::Include);
 
+    static QString autosaveDirectory();
+    static void autosaveAllDocuments();
+    QString autosaveFilePath() const;
     static int restorableAutosaves();
     enum class AutosaveAction { Restore, Delete };
     static int processAutosaves(AutosaveAction action);
@@ -345,6 +349,8 @@ private:
 
     QUuid                 m_uuid;  // for autosave
     QTimer                m_autosaveTimer;
+    mutable QTimer        m_autosaveDebounce;
+    mutable QElapsedTimer m_autosavePending;
     mutable bool          m_autosaveClean = true;
     bool                  m_restoredFromAutosave = false;
 

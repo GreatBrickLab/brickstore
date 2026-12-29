@@ -1,9 +1,11 @@
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
+#include "utility/addperf.h"
 
 #include <algorithm>
 
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QCoreApplication>
 #include <QLoggingCategory>
 #include <QImage>
@@ -80,13 +82,17 @@ const BrickLink::Item *resolveBrickLinkItem(char itemTypeId, const QString &item
 }
 
 QNetworkReply *postBrickognizeImage(QNetworkAccessManager *nam, const QUrl &url,
-                                    const QImage &image, int preferredImageSize)
+                                    const QImage &image, int preferredImageSize,
+                                    bool avoidUpscaling = false)
 {
     QByteArray data;
     QBuffer buffer(&data);
     buffer.open(QIODevice::WriteOnly);
-    image.scaled({ preferredImageSize, preferredImageSize }, Qt::KeepAspectRatio)
-        .save(&buffer, "JPG");
+    const QImage prepared = avoidUpscaling && image.width() <= preferredImageSize
+            && image.height() <= preferredImageSize
+        ? image
+        : image.scaled({ preferredImageSize, preferredImageSize }, Qt::KeepAspectRatio);
+    prepared.save(&buffer, "JPG");
     buffer.close();
 
     QNetworkRequest req(url);
@@ -318,7 +324,7 @@ uint Core::scan(const QImage &image, const BrickLink::ItemType *filter, const QB
 }
 
 uint Core::scanDetailed(const QImage &image, const BrickLink::ItemType *filter,
-                        bool predictColor, const QByteArray &backendId)
+                        bool predictColor, const QByteArray &backendId, bool includeExtraAlternates)
 {
     auto *backend = backendFromId(backendId.isEmpty() ? defaultBackendId() : backendId);
     if (!backend || image.isNull())
@@ -347,10 +353,24 @@ uint Core::scanDetailed(const QImage &image, const BrickLink::ItemType *filter,
         QUrl url(u"https://api.brickognize.com"_qs + path);
         if (predictColor)
             url.setQuery(u"predict_color=true"_qs);
+        if (includeExtraAlternates) {
+            QString query = url.query();
+            if (!query.isEmpty())
+                query += u"&"_qs;
+            query += u"top_k_items=10&min_similarity_items=0"_qs;
+            url.setQuery(query);
+        }
 
-        QNetworkReply *reply = postBrickognizeImage(d->nam, url, image, backend->preferredImageSize);
+        QElapsedTimer timer;
+        timer.start();
+        QNetworkReply *reply = postBrickognizeImage(d->nam, url, image, backend->preferredImageSize,
+                                                    includeExtraAlternates);
+        const qint64 prepareMs = timer.elapsed();
 
-        connect(reply, &QNetworkReply::finished, this, [this, reply, scanId]() {
+        connect(reply, &QNetworkReply::finished, this, [this, reply, scanId, includeExtraAlternates, timer, prepareMs]() {
+            if (includeExtraAlternates)
+                qCInfo(LogScanner) << "Phone recognition" << scanId << "prepare" << prepareMs
+                                   << "ms, request" << timer.elapsed() << "ms";
             const auto statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toUInt();
 
             if (!statusCode) {
@@ -361,7 +381,18 @@ uint Core::scanDetailed(const QImage &image, const BrickLink::ItemType *filter,
                 emit detailedScanFailed(scanId, u"Brickognize returned an invalid status code: "_qs
                                                     + QString::number(statusCode));
             } else {
-                const auto detailed = parseBrickognizeDetailedJson(reply->readAll(), true);
+                auto detailed = parseBrickognizeDetailedJson(reply->readAll(), true);
+                if (includeExtraAlternates) {
+                    // Preserve the service's previous default threshold for automatic identification.
+                    QVector<DetailedItemMatch> primary;
+                    for (const auto &item : std::as_const(detailed.items)) {
+                        if (item.score >= 0.5)
+                            primary.append(item);
+                        else
+                            detailed.extraAlternates.append(item);
+                    }
+                    detailed.items = primary;
+                }
                 emit detailedScanFinished(scanId, detailed);
             }
             reply->deleteLater();
@@ -379,6 +410,7 @@ QString Core::Backend::icon() const
 
 QImage Core::cropPhotoToBoundingBox(const QImage &photo, const BoundingBox &bb, double padding)
 {
+    ADD_PERF("crop");
     if (photo.isNull() || !bb.isValid())
         return photo;
     const double baseW = (bb.imageSize.width() > 0.0) ? bb.imageSize.width() : double(photo.width());

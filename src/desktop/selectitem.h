@@ -1,3 +1,4 @@
+#include <QModelIndex>
 // Copyright (C) 2004-2026 Robert Griebl
 
 // SPDX-License-Identifier: GPL-3.0-only
@@ -15,9 +16,14 @@ QT_FORWARD_DECLARE_CLASS(QStringListModel)
 
 class SelectItemPrivate;
 
+// Set to true to show the catalog picker webcam and phone camera buttons in Sorting Cockpit too.
+// Both buttons are always available in Classic view.
+constexpr bool SelectItemScanButtonsInCockpitEnabled = false;
+
 class SelectItem : public QWidget
 {
     Q_OBJECT
+    friend class TestInlineAdd;
 public:
     SelectItem(QWidget *parent = nullptr);
     ~SelectItem() override;
@@ -38,10 +44,15 @@ public:
     bool setCurrentItemType(const BrickLink::ItemType *it);
     bool setCurrentItem(const BrickLink::Item *item, bool force_items_category = false);
 
+    void updateScanButtonsForMode();
+    static void updateAllScanButtonsForMode();
     double zoomFactor() const;
     void setZoomFactor(double zoom);
 
     void clearFilter();
+    // Selects this item in its own item type and category and scrolls to it.
+    void selectItemInCategory(const BrickLink::Item *item);
+    void scrollToSelectedItem() { ensureSelectionVisible(); }
     void setFilterFavoritesModel(QStringListModel *model);
 
     QByteArray saveState() const;
@@ -71,6 +82,7 @@ protected:
 private:
     void init();
     void ensureSelectionVisible();
+    void alignItemListToRows(const QModelIndex &idx);
     void sortItems(int section, Qt::SortOrder order);
     void scanItemInternal();
     void applyScannedItems(const QVector<const BrickLink::Item *> &items);

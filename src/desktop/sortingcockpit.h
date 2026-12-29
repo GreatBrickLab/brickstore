@@ -47,7 +47,8 @@ QT_FORWARD_DECLARE_CLASS(QCamera)
 QT_FORWARD_DECLARE_CLASS(QImageCapture)
 QT_FORWARD_DECLARE_CLASS(QMediaCaptureSession)
 QT_FORWARD_DECLARE_CLASS(QMediaDevices)
-QT_FORWARD_DECLARE_CLASS(QVideoWidget)
+QT_FORWARD_DECLARE_CLASS(QSlider)
+class WebcamPreviewWidget;
 #endif
 
 class DocumentModel;
@@ -234,6 +235,7 @@ public:
     void setStickyCondition(BrickLink::Condition cond);
     void showFlashBadge(const QString &text);
     void refreshColorLockBar();
+    void openDrawerPopup();
 
     QLabel *drawerChipLabel() const { return m_drawerChip; }
     QToolButton *conditionButton() const { return m_condBtn; }
@@ -245,6 +247,7 @@ public:
 
 protected:
     void changeEvent(QEvent *e) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void disconnectModel();
@@ -338,6 +341,8 @@ private:
     QByteArray m_activeCameraId;
 };
 
+namespace Scanner { class PhoneCameraServer; }
+
 class CockpitInspectorWidget : public QFrame
 {
     Q_OBJECT
@@ -351,7 +356,8 @@ public:
     enum ScanSource {
         SourceWebcam = 0,
         SourcePhone = 1,
-        SourceMultiPart = 2,
+        SourcePhoto = 2,
+        SourceMultiPart = SourcePhoto, // older layouts and tests use this name
     };
 
     explicit CockpitInspectorWidget(QWidget *parent = nullptr);
@@ -376,6 +382,26 @@ public:
 
     // Built-in Multi-Part Mat helper (also used in tests)
     int processMultiPartImage(const QImage &image);
+    // Regression check: shows the unsure webcam part pick with two candidates, clicks choice
+    // 'clickIndex' through the window (so application event filters see the QWindow press),
+    // and reports whether exactly that candidate was added and no new scan started.
+    bool testWebcamChoiceClick(int clickIndex, QString *report);
+    bool testScannerGestures(QString *report);
+    bool testScannerAutoAddPolish(QString *report);
+    bool testScannerPopupDrag(QString *report);
+    QString testScannerRoundA(const QString &action, bool fill = false);
+    // Shows a still picture in the Photo tab.
+    void showStillPhoto(const QImage &photo);
+    QImage stillPhoto() const;
+    // Adds a "Scan a Drawer" button and a hidden live webcam view to a drawer prompt.
+    static void addDrawerScanner(QWidget *host, QVBoxLayout *layout, int index, bool startNow,
+                                 std::function<void(const QString &)> onCode);
+    static QString cleanDrawerLabel(const QString &code);
+    bool openWebcamForDrawer();
+    void closeWebcamForDrawer();
+    QImage webcamFrameForDrawer() const;
+    QString webcamStatusForDrawer() const;
+    void showDrawerScanConfirmation(const QString &code);
     int multiPartDetectedCount() const { return static_cast<int>(m_mpParts.size()); }
 
     // Standalone dockable panel widgets (hosted in QDockWidgets inside Cockpit QMainWindow)
@@ -427,6 +453,9 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    Scanner::PhoneCameraServer *ensureScannerPhoneServer();
+    void showScannerPhoneImage(const QImage &image, bool live);
+    QImage m_scannerPhoneLiveFrame;
     void swapStickyToItem(const BrickLink::Item *alt);
     struct MultiPartEntry {
         uint id = 0; // unique, because the indexes change with each new photo
@@ -461,6 +490,8 @@ private:
     void updatePhonePanel();
     void fitScanSourceStack();
     void loadPhotoFromDisk();
+    void pastePhotoFromClipboard();
+    void applyPhotoMode();
     void updateMultiPartPreview();
     void rebuildMultiPartCards();
     void addMultiPartEntry(uint entryId, bool isAutoAdd);
@@ -470,7 +501,14 @@ private:
     void refreshWebcamDevices();
     void startWebcam();
     void stopWebcam();
-    void captureWebcamFrame(bool multiPartMode);
+    void captureWebcamFrame(bool multiPartMode, bool cropToGuide = false);
+    bool scanStillPhoto(bool point, const QPointF &location, const QRectF &area);
+    void startPreviewScan(const QImage &img, bool cropToGuide, bool pointCapture, bool still);
+    void updateWebcamScanTimeout();
+    QTimer *m_webcamScanTimeout = nullptr;
+    qint64 m_webcamCaptureDeadline = 0;
+    int m_webcamCaptureId = -1;
+    QVector<int> m_expiredWebcamCaptures;
 #endif
 
     QPointer<View> m_view;
@@ -504,7 +542,8 @@ private:
     QButtonGroup *m_scanSourceGroup = nullptr;
     QToolButton *m_srcWebcamBtn = nullptr;
     QToolButton *m_srcPhoneBtn = nullptr;
-    QToolButton *m_srcMultiPartBtn = nullptr;
+    QToolButton *m_srcPhotoBtn = nullptr;
+    ScanSource m_scanSource = SourcePhone;
     QToolButton *m_loadPhotoBtn = nullptr;
     QStackedWidget *m_scanSourceStack = nullptr;
 
@@ -512,8 +551,9 @@ private:
     QComboBox *m_webcamCombo = nullptr;
     bool m_destroying = false;
     QPushButton *m_webcamToggleBtn = nullptr;
-    QPushButton *m_webcamSnapSingleBtn = nullptr;
-    QPushButton *m_webcamSnapMatBtn = nullptr;
+    QWidget *m_photoControls = nullptr;
+    QToolButton *m_scannerHelpBtn = nullptr;
+    QWidget *m_scannerHelpPanel = nullptr;
     QToolButton *m_autoSnapBtn = nullptr;
     QVideoSink *m_videoSink = nullptr;
     QVector<quint8> m_autoSnapPrevFrame;
@@ -525,17 +565,101 @@ private:
     void handleAutoSnapFrame(const QVideoFrame &frame);
     QLabel *m_webcamStatusLabel = nullptr;
 #if defined(BS_HAS_QT_MULTIMEDIA)
-    QVideoWidget *m_videoWidget = nullptr;
+    WebcamPreviewWidget *m_webcamPreview = nullptr;
+    QPointer<QLabel> m_webcamPointHint;
+    QString m_webcamPointHintItem;
+    void finishWebcamPointHint();
+    bool m_nextCaptureCropToGuide = false;
+    bool m_webcamPointCapturing = false;
+    QPointF m_webcamPoint;
+    double m_webcamPointScale = 0.62;
+    QRectF m_webcamPointArea;
+    // Webcam camera controls (only the ones the selected camera supports are shown)
+    QToolButton *m_webcamLockBtn = nullptr;
+    void unlockWebcamSettings();
+    QWidget *m_webcamControlsPanel = nullptr;
+    QWidget *m_webcamZoomRow = nullptr;
+    QSlider *m_webcamZoomSlider = nullptr;
+    QWidget *m_webcamFocusRow = nullptr;
+    QComboBox *m_webcamFocusCombo = nullptr;
+    QSlider *m_webcamFocusSlider = nullptr;
+    QWidget *m_webcamExposureRow = nullptr;
+    QSlider *m_webcamExposureSlider = nullptr;
+    QWidget *m_webcamWbRow = nullptr;
+    QComboBox *m_webcamWbCombo = nullptr;
+    QLabel *m_webcamControlsNote = nullptr;
+    void updateWebcamControls();
+    void resetWebcamControls();
     QMediaDevices *m_mediaDevices = nullptr;
     QMediaCaptureSession *m_captureSession = nullptr;
     QImageCapture *m_imageCapture = nullptr;
     std::unique_ptr<QCamera> m_camera;
+    bool m_cameraPermissionOk = false;
     bool m_nextCaptureIsMultiPart = false;
+    struct BoxRecognition {
+        SavedItem item;
+        SavedColor color;
+        SavedColor recognizedColor {};
+        double score = 0;
+        QColor photoColor;
+        bool done = false;
+    };
+    struct BoxBatch {
+        Scanner::Core::DetailedScanResult original;
+        // BrickLink pointers are valid only for the database generation that started the batch.
+        quint32 generation = 0;
+        QVector<BoxRecognition> recognitions;
+        QVector<uint> requests;
+        QHash<uint, int> requestIndex;
+        QVector<int> blobGroups;
+        int count = 0;
+        int guard = 0;
+        int splitParts = -1;
+        bool relaxedConfidence = false;
+        double combinedConfidence = -1;
+        bool timedOut = false;
+        bool reused = false;
+    };
     struct SingleScan {
         QImage photo;
         View::ScanTarget target;
+        QImage fullFrame;      // set when photo is a guide crop; retried if the crop is not recognized
+        bool retried = false;  // true for the full-frame retry itself
+        bool point = false;    // Point mode: crop only, never retry the full frame
+        qint64 deadlineMs = 0;
+        bool webcam = false;
+        QPointF location { 0.5, 0.5 };
+        quint64 stillGen = 0;
+        QRectF scanArea { };
+        QString scoreLog {};
+        QImage boxPhoto {};
+        bool boxAnalyzed = false;
+        int boxAddCount = 1;
+        QString boxNote {};
+        SavedItem boxItem {};
+        SavedColor boxColor {};
+        std::shared_ptr<BoxBatch> boxBatch {};
+        QString boxDiagnostic {};
+        QString boxDecision {};
+        int boxPickCount = 1;
+        SavedItem boxPickItem {};
+        SavedColor boxPickColor {};
+        bool boxConfirmedPick = false;
     };
+    struct WebcamScanCandidate {
+        SavedItem item;
+        SavedColor color;
+        double score = 0.0;
+    };
+    QString applyWebcamScanResult(const SingleScan &scan, const QVector<WebcamScanCandidate> &candidates,
+                                  const QImage &cropPhoto, bool chosen);
     QHash<uint, SingleScan> m_singleWebcamScans;
+    bool beginBoxAnalysis(SingleScan &scan, const Scanner::Core::DetailedScanResult &result);
+    void finishBoxRequest(uint scanId, const Scanner::Core::DetailedScanResult &result);
+    void completeBoxScan(SingleScan scan);
+    void resumeBoxScan(SingleScan scan);
+    SingleScan m_completedBoxScan;
+    std::function<uint(const QImage &)> m_boxRecognizerForTesting;
 #endif
 
     // Scan -> Phone

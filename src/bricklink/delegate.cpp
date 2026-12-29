@@ -14,8 +14,14 @@
 #include <QtWidgets/QToolTip>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QTreeView>
+#include <QtGui/QTextDocument>
+#include <QtCore/QPointer>
+#include <QtGui/QAbstractTextDocumentLayout>
 
+#include "bricklink/database.h"
 #include "bricklink/category.h"
+#include "bricklink/color.h"
+#include "bricklink/itemtype.h"
 #include "bricklink/core.h"
 #include "bricklink/item.h"
 #include "bricklink/picture.h"
@@ -167,6 +173,16 @@ ToolTip *ToolTip::inst()
         connect(core()->pictureCache(), &BrickLink::PictureCache::pictureUpdated,
                 s_inst, &ToolTip::pictureUpdated);
 
+        connect(core()->database(), &BrickLink::Database::databaseAboutToBeReset,
+                s_inst, [ ]() {
+            ToolTip *t = ToolTip::s_inst;
+            ++t->m_showGeneration;
+            t->m_renderCache.clear();
+            t->m_rendered = { };
+            t->m_shown_pic.reset();
+            t->m_tooltip_pic.reset();
+        });
+
         // animated tooltips do not work for us, because the tooltip widget is not "visible"
         // until the animation is finished, effectively breaking pictureUpdated() below
         QApplication::setEffectEnabled(Qt::UI_AnimateTooltip, false);
@@ -180,17 +196,68 @@ ToolTip *ToolTip::inst()
     return s_inst;
 }
 
+namespace {
+
+QColor tooltipBackground()
+{
+    QColor bg = QApplication::palette().color(QPalette::Active, QPalette::Window);
+    if (!bg.isValid())
+        bg = QToolTip::palette().color(QPalette::ToolTipBase);
+    bg.setAlpha(255);
+    return bg;
+}
+
+QString tooltipCacheKey(const Item *item, const Color *color, const QColor &bg)
+{
+    return QString::fromLatin1(item->id()) + QChar(u'|')
+           + QString::number(color ? int(color->id()) : 0) + QChar(u'|') + bg.name();
+}
+
+}
+
 bool ToolTip::show(const Item *item, const Color *color, const Category *category,
                    const QPoint &globalPos, QWidget *parent)
 {
     QString tt;
 
     if (item) {
-        if (PictureRef pic = core()->pictureCache()->picture(item, nullptr, true)) {
+        if (item->itemType() && !item->itemType()->hasColors())
+            color = nullptr;
+        if (!color)
+            color = item->defaultColor();
+
+        if (PictureRef pic = core()->pictureCache()->picture(item, color, true)) {
             m_tooltip_pic = ((pic->updateStatus() == UpdateStatus::Updating)
                              || (pic->updateStatus() == UpdateStatus::Loading)) ? pic : PictureRef { };
 
+            const QColor bg = tooltipBackground();
+            const QString key = tooltipCacheKey(item, color, bg);
+            const bool same = m_shown_pic && !m_shown_pic->isStale()
+                              && m_shown_pic->item() == item && m_shown_pic->color() == pic->color();
+            if (!same || !QToolTip::isVisible()) {
+                ++m_showGeneration;
+                m_rendered = { };
+                if (auto *cached = m_renderCache.object(key))
+                    m_rendered = *cached;
+            }
+            m_shown_pic = pic;
+
             tt = createItemToolTip(pic->item(), pic.get());
+
+            if (m_renderer && m_rendered.isNull() && item->itemTypeId() == 'P'
+                    && (!same || !QToolTip::isVisible())) {
+                const quint64 generation = m_showGeneration;
+                QPointer<ToolTip> guard(this);
+                m_renderer(item, pic->color(), bg, [guard, generation, key](const QImage &image) {
+                    if (!guard || image.isNull())
+                        return;
+                    guard->m_renderCache.insert(key, new QImage(image));
+                    if (guard->m_showGeneration != generation)
+                        return;
+                    guard->m_rendered = image;
+                    guard->refreshToolTip();
+                });
+            }
         }
     } else if (color) {
         tt = createColorToolTip(color);
@@ -200,9 +267,78 @@ bool ToolTip::show(const Item *item, const Color *color, const Category *categor
 
     if (!tt.isEmpty()) {
         QToolTip::showText(globalPos, tt, parent);
+        applySolidBackground();
         return true;
     }
     return false;
+}
+
+void ToolTip::applySolidBackground()
+{
+    for (QWidget *w : QApplication::topLevelWidgets()) {
+        if (!w->inherits("QTipLabel"))
+            continue;
+        if (!w->property("brickstoreSolidTooltip").toBool()) {
+            w->setProperty("brickstoreSolidTooltip", true);
+            w->installEventFilter(this);
+        }
+        if (auto *label = qobject_cast<QLabel *>(w)) {
+            if (label->text().startsWith(uR"(<table class="tooltip_picture")")) {
+                w->setWindowOpacity(1.0);
+                w->setAttribute(Qt::WA_TranslucentBackground, false);
+                w->setAutoFillBackground(true);
+                QPalette pal = w->palette();
+                const QColor bg = tooltipBackground();
+                const QColor fg = bg.lightness() < 128 ? QColor(Qt::white) : QColor(Qt::black);
+                pal.setColor(QPalette::Window, bg);
+                pal.setColor(QPalette::Base, bg);
+                pal.setColor(QPalette::ToolTipBase, bg);
+                pal.setColor(QPalette::WindowText, fg);
+                pal.setColor(QPalette::Text, fg);
+                pal.setColor(QPalette::ToolTipText, fg);
+                w->setPalette(pal);
+            }
+        }
+        w->update();
+    }
+}
+
+bool ToolTip::eventFilter(QObject *watched, QEvent *event)
+{
+    if ((event->type() == QEvent::Paint) && watched->inherits("QTipLabel")) {
+        auto *label = static_cast<QLabel *>(watched);
+        if (label->text().startsWith(uR"(<table class="tooltip_picture")")) {
+            const QColor bg = tooltipBackground();
+            const QColor fg = bg.lightness() < 128 ? QColor(Qt::white) : QColor(Qt::black);
+
+            QPainter painter(label);
+            painter.setCompositionMode(QPainter::CompositionMode_Source);
+            painter.fillRect(label->rect(), bg);
+            painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+            painter.setPen(bg.lightness() < 128 ? QColor(100, 100, 100) : QColor(160, 160, 160));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(label->rect().adjusted(0, 0, -1, -1));
+
+            QRect area = label->contentsRect();
+            const int margin = label->margin();
+            area.adjust(margin, margin, -margin, -margin);
+
+            QTextDocument doc;
+            doc.setDefaultFont(label->font());
+            QPalette pal = label->palette();
+            pal.setColor(QPalette::Text, fg);
+            doc.setHtml(label->text());
+            doc.setDocumentMargin(0);
+            doc.setTextWidth(area.width());
+
+            QAbstractTextDocumentLayout::PaintContext ctx;
+            ctx.palette = pal;
+            painter.translate(area.x(), area.y() + qMax(0, (area.height() - qRound(doc.size().height())) / 2));
+            doc.documentLayout()->draw(&painter, ctx);
+            return true;
+        }
+    }
+    return QObject::eventFilter(watched, event);
 }
 
 QString ToolTip::createItemToolTip(const Item *item, const Picture *pic) const
@@ -224,17 +360,29 @@ QString ToolTip::createItemToolTip(const Item *item, const Picture *pic) const
             tr("Alternate id"), QString::fromLatin1(item->alternateIds()).replace(u' ', u", "_qs));
     }
 
-    if (pic && ((pic->updateStatus() == UpdateStatus::Updating)
+    const bool rendered = !m_rendered.isNull() && m_shown_pic && !m_shown_pic->isStale()
+                          && m_shown_pic->item() == item;
+    if (!rendered && pic && ((pic->updateStatus() == UpdateStatus::Updating)
                 || (pic->updateStatus() == UpdateStatus::Loading))) {
         return str.arg(note_left, id, item->name(), yearStr, altIds);
     } else {
         QByteArray ba;
         QBuffer buffer(&ba);
         buffer.open(QIODevice::WriteOnly);
-        const QImage img = pic->image();
+        const QImage source = rendered ? m_rendered : (pic ? pic->image() : QImage());
+        QImage img = source;
+        if (!source.isNull()) {
+            // Composite transparent image pixels onto the same opaque theme background.
+            img = QImage(source.size(), QImage::Format_RGB32);
+            img.fill(tooltipBackground());
+            QPainter painter(&img);
+            painter.drawImage(0, 0, source);
+        }
         img.save(&buffer, "PNG");
+        const int displayWidth = rendered ? img.width() / 2 : img.width();
+        const int displayHeight = rendered ? img.height() / 2 : img.height();
 
-        return str.arg(img_left.arg(QString::fromLatin1(ba.toBase64())).arg(img.width()).arg(img.height()),
+        return str.arg(img_left.arg(QString::fromLatin1(ba.toBase64())).arg(displayWidth).arg(displayHeight),
                        id, item->name(), yearStr, altIds);
     }
 }
@@ -291,23 +439,33 @@ void ToolTip::pictureUpdated(const PictureRef &pic)
             && (pic->updateStatus() != UpdateStatus::Loading)) {
         m_tooltip_pic.reset();
     }
+    refreshToolTip();
+}
+
+void ToolTip::refreshToolTip()
+{
+    if (!m_shown_pic || m_shown_pic->isStale())
+        return;
 
     if (QToolTip::isVisible() && QToolTip::text().startsWith(uR"(<table class="tooltip_picture")")) {
         const auto tlwidgets = QApplication::topLevelWidgets();
         for (QWidget *w : tlwidgets) {
             if (w->inherits("QTipLabel")) {
-                qobject_cast<QLabel *>(w)->clear();
-                qobject_cast<QLabel *>(w)->setText(createItemToolTip(pic->item(), pic.get()));
+                auto *label = qobject_cast<QLabel *>(w);
+                label->clear();
+                label->setText(createItemToolTip(m_shown_pic->item(), m_shown_pic.get()));
 
                 QRect r(w->pos(), w->sizeHint());
-                QRect desktop = w->window()->windowHandle()->screen()->availableGeometry();
-
-                r.translate(r.right() > desktop.right() ? desktop.right() - r.right() : 0,
-                            r.bottom() > desktop.bottom() ? desktop.bottom() - r.bottom() : 0);
+                if (w->window()->windowHandle() && w->window()->windowHandle()->screen()) {
+                    QRect desktop = w->window()->windowHandle()->screen()->availableGeometry();
+                    r.translate(r.right() > desktop.right() ? desktop.right() - r.right() : 0,
+                                r.bottom() > desktop.bottom() ? desktop.bottom() - r.bottom() : 0);
+                }
                 w->setGeometry(r);
                 break;
             }
         }
+        applySolidBackground();
     }
 }
 

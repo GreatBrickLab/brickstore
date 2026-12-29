@@ -5,8 +5,10 @@
 
 #include <QFrame>
 #include <QImage>
+#include <QJsonObject>
 #include <QPointer>
 #include <QSet>
+#include <QString>
 #include <QVector>
 
 #include "bricklink/global.h"
@@ -65,18 +67,27 @@ public:
         const BrickLink::Item *item = nullptr;
         const BrickLink::Color *color = nullptr;
         double score = 0.0;
+        bool phoneExtra = false;
     };
 
     // scanDrawer is the drawer that was active when the item was scanned
-    bool addCurrentItem(const QString &scanDrawer = QString());
+    bool addCurrentItem(const QString &scanDrawer = QString(), const BrickLink::Color *forcedColor = nullptr,
+                        int boxCount = 1, const QString &boxNote = QString());
+    // Same path as a drawer barcode scanned on the phone.
+    void applyScannedDrawer(const QString &code);
 
     // Auto-add on phone scan + in-place runner-up candidate swapping
     bool isAutoAddOnScan() const { return m_autoAddOnScan; }
     void setAutoAddOnScan(bool enabled);
 
     // Waits if a drawer prompt is still open. The target defaults to the current view.
+    static double AutoAddMinimumScore();
     void applyScannedCandidates(const QVector<ScanCandidate> &candidates, const QImage &photo = QImage(),
-                                const View::ScanTarget &target = View::ScanTarget());
+                                const View::ScanTarget &target = View::ScanTarget(),
+                                const QJsonObject &phoneScan = QJsonObject(),
+                                bool chosenCandidate = false,
+                                int boxCount = 1, const QString &boxNote = QString(),
+                                bool confirmedPick = false);
     QImage lastScanPhoto() const { return m_lastScanPhoto; }
     bool swapLastAddedToCandidate(int index);
     bool cycleNextMatch();
@@ -109,7 +120,7 @@ public:
     QImage phoneSessionQrImage(int size = 180) const;
     bool isPhoneRelayMode() const;
     void setPhoneRelayMode(bool relay);
-    static QString defaultPhoneRelayUrl() { return QString(); }
+    static QString defaultPhoneRelayUrl() { return QStringLiteral("https://brickstore-cam-staging.gbl.rocks"); }
     QString phoneRelayUrl() const;
     void setPhoneRelayUrl(const QString &url);
     bool isPhoneRelayActive() const;
@@ -153,6 +164,7 @@ signals:
     void phoneRelayStateChanged();
     // A receiver sets handled, if it takes care of the photo itself (e.g. the Multi-Part Mat)
     void phonePhotoReceived(const QImage &image, bool *handled);
+    void phoneStillPhotoReceived(const QImage &image);
 
 protected:
     void changeEvent(QEvent *e) override;
@@ -164,6 +176,9 @@ private slots:
     void onAddClicked();
 
 private:
+    void holdScanForChoice(const QVector<ScanCandidate> &candidates, const QImage &photo,
+                           const View::ScanTarget &target, const QJsonObject &phoneScan);
+    void showNextScanChoice();
     void languageChange();
     void populateColorsForItem(const BrickLink::Item *item);
     void showHoverPreview(const BrickLink::Item *item, const BrickLink::Color *color, const QPoint &globalPos);
@@ -176,9 +191,15 @@ private:
     void showStatus(const QString &text, int durationMs = 3500);
 #if defined(BS_HAS_PHONE_CAMERA)
     void scanPhoneImage(const QImage &image);
+    void scanPhoneImageWithFallback(const QImage &image, const QImage &fullFrame);
+    void handlePhoneClientImage(const QImage &image, const QImage &fullFrame,
+                                const QString &clientScan, bool deferred);
+    void handlePhoneFullFrame(const QString &clientScan, const QImage &image);
     void handlePhoneDrawerCode(const QString &code);
     void handlePhoneAction(const QString &action, int colorId);
     void pushPhoneFeedback(const QJsonObject &obj);
+    void publishPhoneInventory(bool details = true);
+    QString drawerLookAlikeWarning(const BrickLink::Lot *lot) const;
     void setPhoneStatus(const QString &text, bool error = false);
     void syncPhoneRelayConnection();
 #endif
@@ -231,6 +252,18 @@ private:
     int m_activeCandidateIndex = -1;
     bool m_lastScanWasAutoAdded = false; // View::lastPhoneScanLot() has the lot
     QHash<uint, QImage> m_phoneScanImages;
+    QHash<uint, QImage> m_phoneScanFallbacks;
+    QHash<uint, QString> m_phoneScanClients;
+    QSet<uint> m_deferredPhoneScans;
+    QString m_incomingPhoneClient;
+    bool m_incomingPhoneDeferred = false;
+    struct PhoneFullFrameWait {
+        QImage crop;
+        View::ScanTarget target;
+        bool multipart = false;
+    };
+    QHash<QString, PhoneFullFrameWait> m_phoneFullFrameWaits;
+    QSet<uint> m_phoneScanRetried;
     QHash<uint, View::ScanTarget> m_phoneScanTargets;
     QVector<QMetaObject::Connection> m_modelConns;
     SavedItem m_savedCurrentItem;

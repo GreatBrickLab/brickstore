@@ -130,6 +130,9 @@ target_link_libraries(tst_inlineadd PRIVATE
     QCoro6::Core
 )
 
+find_package(Qt6 REQUIRED COMPONENTS Qml Quick QuickWidgets)
+target_link_libraries(tst_inlineadd PRIVATE Qt6::Qml Qt6::Quick Qt6::QuickWidgets)
+
 if (NOT WIN32 AND NOT WASM)
     find_package(ZLIB REQUIRED)
     target_link_libraries(tst_inlineadd PRIVATE ${ZLIB_LIBRARIES})
@@ -149,4 +152,6 @@ if (BS_PHONE_RELAY)
 endif()
 
 add_test(NAME tst_inlineadd COMMAND tst_inlineadd)
-set_tests_properties(tst_inlineadd PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+file(MAKE_DIRECTORY "+v+/isolated-test-settings")
+set_tests_properties(tst_inlineadd PROPERTIES ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;BRICKSTORE_TEST_SETTINGS=+v+/isolated-test-settings/settings.ini")

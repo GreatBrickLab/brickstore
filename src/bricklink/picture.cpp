@@ -1,3 +1,4 @@
+#include "utility/addperf.h"
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -307,6 +308,7 @@ PictureRef PictureCache::cachedPicture(const Item *item, const Color *color)
 
 PictureRef PictureCache::picture(const Item *item, const Color *color, bool highPriority)
 {
+    ADD_PERF("picture");
     if (!item)
         return { };
 

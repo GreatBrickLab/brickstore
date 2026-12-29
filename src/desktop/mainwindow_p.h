@@ -7,6 +7,8 @@
 #include <QMenu>
 #include <QLabel>
 #include <QDockWidget>
+#include <QPointer>
+#include <QMenu>
 #include <QStyle>
 #include <QApplication>
 #include <QMouseEvent>
@@ -265,6 +267,46 @@ public:
             if (m_menu) {
                 m_menu->setParent(this, Qt::Popup);
                 m_button->setMenu(m_menu);
+                if (m_dock) {
+                    QPointer<QDockWidget> guard(m_dock);
+                    QMenu *menu = m_menu;
+                    QAction *first = menu->actions().isEmpty() ? nullptr : menu->actions().constFirst();
+                    auto *over = new QAction(tr("Float over"), menu);
+                    over->setObjectName(u"DockFloatOverAction"_qs);
+                    connect(over, &QAction::triggered, menu, [guard]() {
+                        if (guard) {
+                            guard->setFeatures(guard->features() | QDockWidget::DockWidgetFloatable);
+                            guard->setFloating(true);
+                            guard->show();
+                            guard->raise();
+                            guard->activateWindow();
+                        }
+                    });
+                    auto *top = new QAction(tr("Keep on top"), menu);
+                    top->setCheckable(true);
+                    connect(top, &QAction::triggered, menu, [guard](bool on) {
+                        if (!guard)
+                            return;
+                        if (on && !guard->isFloating())
+                            guard->setFloating(true);
+                        if (!guard->isFloating())
+                            return;
+                        const QRect geometry = guard->geometry();
+                        guard->setProperty("BrickStoreKeepOnTop", on);
+                        Config::inst()->setValue(u"MainWindow/DockKeepOnTop/"_qs + guard->objectName(), on);
+                        guard->setWindowFlag(Qt::WindowStaysOnTopHint, on);
+                        guard->setGeometry(geometry);
+                        guard->show();
+                        guard->raise();
+                    });
+                    connect(menu, &QMenu::aboutToShow, top, [guard, top]() {
+                        top->setChecked(guard && guard->isFloating()
+                                        && guard->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
+                    });
+                    menu->insertAction(first, over);
+                    menu->insertAction(first, top);
+                    menu->insertSeparator(first);
+                }
             }
         }, Qt::QueuedConnection);
     }

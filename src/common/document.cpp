@@ -1,3 +1,4 @@
+#include "utility/addperf.h"
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
@@ -198,11 +199,33 @@ Document::Document(DocumentModel *model, const QByteArray &columnsState, bool re
 
     updateItemFlagsMask();
 
-    connect(model->undoStack(), &QUndoStack::indexChanged,
-               this, [this]() { m_autosaveClean = false; });
+    m_autosaveDebounce.setSingleShot(true);
+    m_autosaveDebounce.setInterval(2000);
+    auto changed = [this]() {
+        m_autosaveClean = false;
+        if (!m_autosavePending.isValid())
+            m_autosavePending.start();
+        // Debounce scans, but write at least every 10 seconds during continuous scanning.
+        if (m_autosavePending.elapsed() < 8000 || !m_autosaveDebounce.isActive())
+            m_autosaveDebounce.start();
+    };
+    connect(model->undoStack(), &QUndoStack::indexChanged, this, changed);
+    connect(model, &DocumentModel::statisticsChanged, this, changed);
+    connect(model, &DocumentModel::currencyCodeChanged, this, changed);
+    connect(model, &DocumentModel::modificationChanged, this, [this, changed](bool modified) {
+        if (modified)
+            changed();
+        else if (QFileInfo::exists(autosaveFilePath())) {
+            m_autosaveDebounce.stop();
+            deleteAutosave();
+        }
+    });
+    connect(&m_autosaveDebounce, &QTimer::timeout, this, [this]() { autosave(); });
     connect(&m_autosaveTimer, &QTimer::timeout,
             this, &Document::autosave);
-    m_autosaveTimer.start(1min);
+    m_autosaveTimer.start(15s);
+    if (restoredFromAutosave)
+        changed();
 
     // This shouldn't be needed, but we are abusing layoutChanged a bit for adding and removing
     // items. The docs are a bit undecided if you should really do that, but it really helps
@@ -536,6 +559,9 @@ QCoro::Task<bool> Document::requestClose()
     bool doClose = true;
 
     if (m_model->isModified()) {
+        if (!m_autosaveClean)
+            autosave();
+
         // the file dialog is only window modal on macOS, so the document can be
         // closed and deleted while this coroutine is suspended
         QPointer<Document> that = this;
@@ -1777,6 +1803,7 @@ QCoro::Task<bool> Document::save(bool saveAs)
 
 void Document::saveToFile(const QString &fileName)
 {
+    AddPerf::Scope addPerfSave("save", true);
     QSaveFile f(fileName);
     f.setDirectWriteFallback(true);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)
@@ -2498,6 +2525,23 @@ void Document::cancelBlockingOperation()
 static const char * const autosaveMagic = "||BRICKSTORE AUTOSAVE MAGIC||";
 static const char * const autosaveTemplate = "brickstore_%1.autosave";
 
+QString Document::autosaveDirectory()
+{
+    QString dir;
+    const QString test = qEnvironmentVariable("BRICKSTORE_TEST_SETTINGS");
+    if (!test.isEmpty())
+        dir = test + u".recovery"_qs;
+    else
+        dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + u"/Recovery"_qs;
+    QDir().mkpath(dir);
+    return dir;
+}
+
+QString Document::autosaveFilePath() const
+{
+    return QDir(autosaveDirectory()).filePath(QString::fromLatin1(autosaveTemplate).arg(m_uuid.toString()));
+}
+
 bool Document::isRestoredFromAutosave() const
 {
     return m_restoredFromAutosave;
@@ -2505,61 +2549,26 @@ bool Document::isRestoredFromAutosave() const
 
 void Document::deleteAutosave()
 {
-    QDir temp(QStandardPaths::writableLocation(QStandardPaths::TempLocation));
-    QString filename = QString::fromLatin1(autosaveTemplate).arg(m_uuid.toString());
-    temp.remove(filename);
+    m_autosaveDebounce.stop();
+    m_autosavePending.invalidate();
+    m_autosaveClean = true;
+    QFile::remove(autosaveFilePath());
 }
-
-class AutosaveJob : public QRunnable
-{
-public:
-    explicit AutosaveJob(Document *document, const QByteArray &contents)
-        : QRunnable()
-        , m_document(document)
-        , m_uuid(document->m_uuid)
-        , m_contents(contents)
-    { }
-
-    void run() override;
-private:
-    QPointer<Document> m_document;
-    const QUuid m_uuid;
-    const QByteArray m_contents;
-};
-
-void AutosaveJob::run()
-{
-    QDir temp(QStandardPaths::writableLocation(QStandardPaths::TempLocation));
-    QString fileName = QString::fromLatin1(autosaveTemplate).arg(m_uuid.toString());
-    QString newFileName = fileName + u".new";
-
-    { // reading is cheaper than writing, so check first
-        QFile f(temp.filePath(fileName));
-        if (f.open(QIODevice::ReadOnly)) {
-            if (f.readAll() == m_contents)
-                return;
-        }
-    }
-
-    QSaveFile f(temp.filePath(fileName));
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        f.write(m_contents);
-        if (f.commit()) {
-            QPointer<Document> document = m_document;
-            QMetaObject::invokeMethod(qApp, [=]() {
-                if (document)
-                    document->m_autosaveClean = true;
-            });
-        } else {
-            qWarning() << "Auto-save rename from" << newFileName << "to" << fileName << "failed";
-        }
-    }
-}
-
 
 void Document::autosave() const
 {
-    if (m_uuid.isNull() || !model()->isModified() || model()->lots().isEmpty() || m_autosaveClean)
+    AddPerf::Scope addPerfSave("autosave", true);
+    m_autosaveDebounce.stop();
+    if (m_uuid.isNull())
+        return;
+    if (!model()->isModified()) {
+        m_autosavePending.invalidate();
+        if (QFileInfo::exists(autosaveFilePath()))
+            QFile::remove(autosaveFilePath());
+        m_autosaveClean = true;
+        return;
+    }
+    if (m_autosaveClean)
         return;
 
     const auto lots = m_model->lots();
@@ -2584,20 +2593,71 @@ void Document::autosave() const
     }
     ds << QByteArray(autosaveMagic);
 
-    QThreadPool::globalInstance()->start(new AutosaveJob(const_cast<Document *>(this), ba));
+    // Recovery copies are separate files. Never write to the user's document here.
+    const QString path = autosaveFilePath();
+    QFile existing(path);
+    if (existing.open(QIODevice::ReadOnly)) {
+        const bool same = existing.readAll() == ba;
+        existing.close();
+        if (same) {
+            m_autosaveClean = true;
+            m_autosavePending.invalidate();
+            return;
+        }
+    }
+
+    QSaveFile f(path);
+    f.setDirectWriteFallback(false);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)
+            || f.write(ba) != ba.size() || !f.commit()) {
+        qWarning() << "Could not write recovery copy" << path << f.errorString();
+        return; // the periodic timer retries
+    }
+    m_autosaveClean = true;
+    m_autosavePending.invalidate();
+}
+
+void Document::autosaveAllDocuments()
+{
+    for (Document *doc : DocumentList::inst()->documents()) {
+        if (doc && doc->model()->isModified()) {
+            doc->m_autosaveClean = false;
+            doc->autosave();
+        }
+    }
+}
+
+static void migrateLegacyAutosaves()
+{
+    if (!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"))
+        return;
+    QDir legacy(QStandardPaths::writableLocation(QStandardPaths::TempLocation));
+    QDir target(Document::autosaveDirectory());
+    const auto names = legacy.entryList({ QString::fromLatin1(autosaveTemplate).arg(u"*") }, QDir::Files);
+    for (const auto &name : names) {
+        const QString dest = target.filePath(name);
+        if (QFileInfo::exists(dest))
+            continue;
+        if (QFile::rename(legacy.filePath(name), dest))
+            continue;
+        if (QFile::copy(legacy.filePath(name), dest))
+            QFile::remove(legacy.filePath(name));
+    }
 }
 
 int Document::restorableAutosaves()
 {
-    QDir temp(QStandardPaths::writableLocation(QStandardPaths::TempLocation));
-    return int(temp.entryList({ QString::fromLatin1(autosaveTemplate).arg(u"*") }).count());
+    migrateLegacyAutosaves();
+    QDir temp(autosaveDirectory());
+    return int(temp.entryList({ QString::fromLatin1(autosaveTemplate).arg(u"*") }, QDir::Files).count());
 }
 
 int Document::processAutosaves(AutosaveAction action)
 {
     int restoredCount = 0;
 
-    QDir temp(QStandardPaths::writableLocation(QStandardPaths::TempLocation));
+    migrateLegacyAutosaves();
+    QDir temp(autosaveDirectory());
     const auto ondisk = temp.entryList({ QString::fromLatin1(autosaveTemplate).arg(u"*") });
 
     for (const QString &filename : ondisk) {
@@ -2615,15 +2675,20 @@ int Document::processAutosaves(AutosaveAction action)
 
             QDataStream ds(&f);
             ds >> magic >> version;
-            if ((magic != QByteArray(autosaveMagic)) || (version != 6))
+            if ((magic != QByteArray(autosaveMagic)) || (version != 6)) {
+                f.close();
+                const QString kept = f.fileName() + u".unreadable"_qs;
+                if (!QFileInfo::exists(kept))
+                    f.rename(kept);
                 continue;
+            }
             ds >> savedTitle >> savedFileName >> savedCurrencyCode >> columnState
                 >> savedSortFilterState >> startChangelogAt >> count;
 
             BrickLink::IO::ParseResult pr;
             pr.setCurrencyCode(savedCurrencyCode);
 
-            if (count > 0) {
+            if (count >= 0) {
                 for (int i = 0; i < count; ++i) {
                     if (auto lot = Lot::restore(ds, startChangelogAt)) {
                         bool hasBase = false;
@@ -2643,7 +2708,7 @@ int Document::processAutosaves(AutosaveAction action)
                 }
                 ds >> magic;
 
-                if (magic == QByteArray(autosaveMagic)) {
+                if (magic == QByteArray(autosaveMagic) && ds.status() == QDataStream::Ok) {
                     QString restoredTag = tr("RESTORED", "Tag for document restored from autosave");
 
                     // Document owns the items now
@@ -2652,25 +2717,29 @@ int Document::processAutosaves(AutosaveAction action)
                     model->restoreSortFilterState(savedSortFilterState);
                     auto *doc = create(model, columnState, true /* is autosave restore*/);
 
-                    if (!savedFileName.isEmpty()) {
-                        QFileInfo fi(savedFileName);
-                        QString newFileName = fi.dir().filePath(restoredTag + u" " + fi.fileName());
-                        try {
-                            doc->saveToFile(newFileName);
-                        } catch (const Exception &) {
-                            // not really much we can do here
-                        }
-                    } else {
-                        doc->setTitle(restoredTag + u" " + savedTitle);
-                    }
+                    // Restore as an unsaved document. Saving asks where to put it.
+                    const QString original = savedFileName.isEmpty() ? savedTitle : QFileInfo(savedFileName).fileName();
+                    doc->setTitle(restoredTag + u" " + original);
+                    doc->autosave();
                     QMetaObject::invokeMethod(doc, &Document::requestActivation, Qt::QueuedConnection);
 
                     ++restoredCount;
+                    f.close();
+                    f.remove();
+                    continue;
                 }
             }
             f.close();
         }
-        f.remove();
+        if (action == AutosaveAction::Delete) {
+            f.remove();
+        } else {
+            // Keep an unreadable recovery copy rather than deleting it or asking forever.
+            const QString kept = f.fileName() + u".unreadable"_qs;
+            if (!QFileInfo::exists(kept))
+                f.rename(kept);
+            qWarning() << "Could not restore recovery copy" << filename;
+        }
     }
     return restoredCount;
 }

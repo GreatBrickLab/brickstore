@@ -1,10 +1,15 @@
+#include "utility/addperf.h"
+#include <QPersistentModelIndex>
+#include "lotdialogfollower.h"
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include <QToolButton>
+#include <QCursor>
 #include <QMenu>
 #include <QPainter>
 #include <QLineEdit>
+#include <QWheelEvent>
 #include <QTextDocument>
 #include <QTextBlock>
 #include <QTextLayout>
@@ -32,6 +37,7 @@
 #include "common/eventfilter.h"
 #include "utility/utility.h"
 #include "documentdelegate.h"
+#include "picturewidget.h"
 #include "view.h"
 #include "selectitemdialog.h"
 #include "selectcolordialog.h"
@@ -141,6 +147,7 @@ inline size_t qHash(const DocumentDelegate::TextLayoutCacheKey &key, size_t seed
 
 void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &idx) const
 {
+    ADD_PERF("view_paint");
     if (!idx.isValid())
         return;
 
@@ -594,6 +601,38 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
         }
     }
 
+    if (!isPrinting && idx.column() == DocumentModel::Picture && lot->item()
+        && option.widget && option.widget->property("Picture3DCornerTable").toBool()) {
+        QWidget *widget = const_cast<QWidget *>(option.widget);
+        QPointer<QWidget> guarded(widget);
+        if (!widget->property("Picture3DWatching").toBool()) {
+            widget->setProperty("Picture3DWatching", true);
+            PictureWidget::watch3DModels(widget, [guarded]() {
+                if (auto *view = qobject_cast<QAbstractItemView *>(guarded.data()))
+                    view->viewport()->update();
+            });
+        }
+        if (PictureWidget::has3DModel(lot->item())) {
+            const QRect r = PictureWidget::corner3DRect(option.rect, cockpitExcluded ? 4 : 0);
+            bool overlap = false;
+            if (!cockpitExcluded && m_cockpitView && m_cockpitView->isCockpitMode()) {
+                const int count = m_cockpitView->variantCountForLot(lot);
+                if (count > 0) {
+                    QFont vf = option.font;
+                    vf.setBold(true);
+                    vf.setPointSizeF(std::max(6.5, std::min(8.0, option.font.pointSizeF() - 1.5)));
+                    const QFontMetrics vfm(vf);
+                    const int bw = std::max(18, vfm.horizontalAdvance(u"+%1"_qs.arg(count)) + 8);
+                    const int bh = vfm.height() + 2;
+                    overlap = r.intersects(QRect(option.rect.right() - bw - 2,
+                                                 option.rect.bottom() - bh - 1, bw, bh));
+                }
+            }
+            if (r.isValid() && !overlap)
+                PictureWidget::paintCorner3D(p, r);
+        }
+    }
+
     // v2.7: Subtle hover "See similar" icon button on Description cell
     if (!isPrinting && idx.column() == DocumentModel::Description
         && m_cockpitView && m_cockpitView->isCockpitMode()
@@ -605,14 +644,18 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
                 const bool darkBg = normalbg.lightness() < 128;
                 p->save();
                 p->setRenderHint(QPainter::Antialiasing, true);
-                p->setBrush(darkBg ? QColor(u"#2b333d"_qs) : QColor(u"#e2e8f0"_qs));
-                p->setPen(QPen(QColor(u"#1a7f8a"_qs), 1.0));
-                p->drawRoundedRect(btnR, 5.0, 5.0);
+                const auto *tableView = qobject_cast<const QAbstractItemView *>(option.widget);
+                const bool over = tableView && btnR.contains(tableView->viewport()->mapFromGlobal(QCursor::pos()));
+                const QColor accent(u"#1a7f8a"_qs);
+                QColor chip = over ? accent : (darkBg ? QColor(u"#30363d"_qs) : QColor(u"#e6edf3"_qs));
+                p->setBrush(chip);
+                p->setPen(QPen(over ? accent.lighter(130) : (darkBg ? QColor(u"#57606a"_qs) : QColor(u"#8c959f"_qs)), 1.0));
+                p->drawRoundedRect(QRectF(btnR).adjusted(0.5, 0.5, -0.5, -0.5), 5.0, 5.0);
                 QFont sf = option.font;
                 sf.setBold(true);
                 sf.setPointSizeF(std::max(7.5, option.font.pointSizeF() - 1.0));
                 p->setFont(sf);
-                p->setPen(darkBg ? QColor(u"#e6edf3"_qs) : QColor(u"#0f172a"_qs));
+                p->setPen(over ? QColor(Qt::white) : (darkBg ? QColor(u"#e6edf3"_qs) : QColor(u"#0f172a"_qs)));
                 p->drawText(btnR, Qt::AlignCenter, u"⊞"_qs);
                 p->restore();
             }
@@ -695,6 +738,14 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
         p->drawText(pillRect, Qt::AlignCenter, expanded ? u"−"_qs : u"+"_qs);
         p->restore();
         w = std::max(0, w - (pillW + 10));
+    }
+
+    // Keep description text clear of the Show in catalog button.
+    if (!isPrinting && idx.column() == DocumentModel::Description && lot->item()
+            && m_cockpitView && m_cockpitView->isCockpitMode()) {
+        const QRect btnR = seeSimilarButtonRect(option.rect, drawCockpitMinifigPill);
+        if (option.rect.contains(btnR))
+            w = std::max(0, std::min(w, btnR.left() - 4 - x + margin));
     }
 
     if (!str.isEmpty()) {
@@ -921,6 +972,11 @@ bool DocumentDelegate::nonInlineEdit(QEvent *e, const QStyleOptionViewItem &opti
                 return false;
         }
 
+        if (dblclick && cockpitMode && item && seeSimilarButtonRect(option.rect, item->itemTypeId() == 'M' && item->hasInventory())
+                .contains(static_cast<QMouseEvent *>(e)->pos())) {
+            break; // the Show in catalog button already handled this click
+        }
+
         if (dblclick && item && item->hasInventory()) {
             auto me = static_cast<QMouseEvent *>(e);
             int d = option.rect.height() / 2;
@@ -940,19 +996,77 @@ bool DocumentDelegate::nonInlineEdit(QEvent *e, const QStyleOptionViewItem &opti
         if (dblclick || (keypress && (editkey || fakeeditkey))) {
             if (!m_select_item) {
                 m_select_item = new SelectItemDialog(true /*popup mode*/, m_table);
-                m_select_item->setWindowTitle(tr("Modify Item"));
-                m_select_item->setWindowModality(Qt::ApplicationModal);
+                m_select_item->setWindowTitle(tr("Change Part"));
+                m_select_item->setModal(false);
+                m_select_item->setWindowModality(Qt::NonModal);
+
+                new LotDialogFollower(m_select_item, m_table, DocumentModel::Picture,
+                                      [this](const QModelIndex &target) {
+                    auto *dm = qobject_cast<DocumentModel *>(const_cast<QAbstractItemModel *>(target.model()));
+                    Lot *lot = dm ? dm->lot(target) : nullptr;
+                    if (!lot || !m_select_item)
+                        return;
+                    m_select_item->setItem(lot->item());
+                    QVector<const BrickLink::Item *> variants;
+                    if (m_cockpitView)
+                        variants = m_cockpitView->alternateItemsForLot(lot);
+                    m_select_item->setLotContext(lot->color(), variants);
+                    m_select_item->scrollListToCurrentItem();
+                });
 
                 connect(m_select_item, &QDialog::finished, this, [this](int result) {
-                    if (result == QDialog::Accepted) {
-                        auto ctxIdx = m_select_item->property("contextIndex").toModelIndex();
-                        auto *ctxModel = const_cast<QAbstractItemModel *>(ctxIdx.model());
+                    if (result != QDialog::Accepted)
+                        return;
+                    if (auto *follower = LotDialogFollower::of(m_select_item);
+                            follower && !follower->prepareApply())
+                        return;
+                    auto ctxIdx = m_select_item->property("contextIndex").toModelIndex();
+                    auto *ctxModel = const_cast<QAbstractItemModel *>(ctxIdx.model());
+                    auto *dm = qobject_cast<DocumentModel *>(ctxModel);
+                    if (!dm || !ctxIdx.isValid() || !m_select_item->hasColorChoice()) {
                         setModelDataInternal(QVariant::fromValue(m_select_item->item()), ctxModel, ctxIdx);
+                        return;
                     }
+                    const auto *newItem = m_select_item->item();
+                    if (!newItem)
+                        return;
+                    const auto *newColor = m_select_item->color();
+                    QList<BrickLink::Lot *> lots;
+                    const auto selected = m_table->selectionModel()->selectedRows();
+                    for (const auto &s : selected) {
+                        if (auto *l = dm->lot(ctxIdx.siblingAtRow(s.row())))
+                            lots.append(l);
+                    }
+                    const bool changeColor = m_select_item->colorChanged() && newColor;
+                    bool anyChange = false;
+                    for (auto *l : std::as_const(lots)) {
+                        if (l->item() != newItem || (changeColor && l->color() != newColor))
+                            anyChange = true;
+                    }
+                    if (!anyChange)
+                        return;
+                    dm->beginMacro();
+                    setModelDataInternal(QVariant::fromValue(newItem), ctxModel, ctxIdx);
+                    if (changeColor) {
+                        const QModelIndex colorIndex = dm->index(lots.isEmpty() ? dm->lot(ctxIdx) : lots.constFirst(),
+                                                                 DocumentModel::Color);
+                        if (colorIndex.isValid())
+                            setModelDataInternal(QVariant::fromValue(newColor), ctxModel, colorIndex);
+                    }
+                    dm->endMacro(tr("Change item and color"));
                 });
             }
-            auto item = idx.data(Qt::EditRole).value<const BrickLink::Item *>();
+            // Always use the clicked row: the Picture column's edit data is an image, not an item.
+            const Lot *clickedLot = idx.data(DocumentModel::LotPointerRole).value<const Lot *>();
+            const BrickLink::Item *item = clickedLot ? clickedLot->item()
+                    : idx.siblingAtColumn(DocumentModel::Description).data(Qt::EditRole).value<const BrickLink::Item *>();
             m_select_item->setItem(item);
+            QVector<const BrickLink::Item *> variants;
+            if (clickedLot && m_cockpitView)
+                variants = m_cockpitView->alternateItemsForLot(clickedLot);
+            const BrickLink::Color *color = clickedLot ? clickedLot->color()
+                    : idx.siblingAtColumn(DocumentModel::Color).data(Qt::EditRole).value<const BrickLink::Color *>();
+            m_select_item->setLotContext(color, variants);
 
             QRect centerOn;
             if (!fakeeditkey) {
@@ -960,9 +1074,18 @@ bool DocumentDelegate::nonInlineEdit(QEvent *e, const QStyleOptionViewItem &opti
                                  option.rect.size());
             }
 
-            m_select_item->setPopupPosition(centerOn);
+            const bool itemDialogWasOpen = m_select_item->isVisible();
+            if (!itemDialogWasOpen) {
+                m_select_item->setPopupPosition(centerOn);
+                m_select_item->updateScanButtons();
+            }
             m_select_item->setProperty("contextIndex", idx);
+            if (auto *follower = LotDialogFollower::of(m_select_item)) {
+                follower->resetRetarget();
+                follower->bind(idx);
+            }
             m_select_item->show();
+            m_select_item->raise();
         }
         break;
 
@@ -971,10 +1094,22 @@ bool DocumentDelegate::nonInlineEdit(QEvent *e, const QStyleOptionViewItem &opti
             if (!m_select_color) {
                 m_select_color = new SelectColorDialog(true /*popup mode*/, m_table);
                 m_select_color->setWindowTitle(tr("Modify Color"));
-                m_select_color->setWindowModality(Qt::ApplicationModal);
+                m_select_color->setModal(false);
+                m_select_color->setWindowModality(Qt::NonModal);
+
+                new LotDialogFollower(m_select_color, m_table, DocumentModel::Color,
+                                      [this](const QModelIndex &target) {
+                    auto *dm = qobject_cast<DocumentModel *>(const_cast<QAbstractItemModel *>(target.model()));
+                    Lot *lot = dm ? dm->lot(target) : nullptr;
+                    if (lot && m_select_color)
+                        m_select_color->setColorAndItem(lot->color(), lot->item());
+                });
 
                 connect(m_select_color, &QDialog::finished, this, [this](int result) {
                     if (result == QDialog::Accepted) {
+                        if (auto *follower = LotDialogFollower::of(m_select_color);
+                                follower && !follower->prepareApply())
+                            return;
                         auto ctxIdx = m_select_color->property("contextIndex").toModelIndex();
                         auto *ctxModel = const_cast<QAbstractItemModel *>(ctxIdx.model());
                         setModelDataInternal(QVariant::fromValue(m_select_color->color()), ctxModel, ctxIdx);
@@ -992,8 +1127,13 @@ bool DocumentDelegate::nonInlineEdit(QEvent *e, const QStyleOptionViewItem &opti
                                  option.rect.size());
             }
 
-            m_select_color->setPopupPosition(centerOn);
+            if (!m_select_color->isVisible())
+                m_select_color->setPopupPosition(centerOn);
             m_select_color->setProperty("contextIndex", idx);
+            if (auto *follower = LotDialogFollower::of(m_select_color)) {
+                follower->resetRetarget();
+                follower->bind(idx);
+            }
             m_select_color->show();
         }
         break;
@@ -1041,7 +1181,33 @@ QWidget *DocumentDelegate::createEditor(QWidget *parent, const QStyleOptionViewI
         m_lineedit = new QLineEdit(parent);
         m_lineedit->setFrame(m_lineedit->style()->styleHint(QStyle::SH_ItemView_DrawDelegateFrame,
                                                             nullptr, m_lineedit));
+        // Wheel on an open quantity editor changes the number. The edit is committed
+        // by the normal delegate path when the editor loses focus.
+        new EventFilter(m_lineedit, { QEvent::Wheel }, [edit = m_lineedit](QObject *, QEvent *e) {
+            if (!edit || !edit->property("wheelQuantityEditor").toBool() || !edit->hasFocus())
+                return EventFilter::ContinueEventProcessing;
+            auto *we = static_cast<QWheelEvent *>(e);
+            int dy = we->angleDelta().y();
+            if (dy == 0)
+                dy = we->pixelDelta().y();
+            if (dy == 0)
+                return EventFilter::ContinueEventProcessing;
+            bool ok = false;
+            int value = edit->text().trimmed().toInt(&ok);
+            if (!ok)
+                return EventFilter::ContinueEventProcessing;
+            value += (dy > 0) ? 1 : -1;
+            if (value < 1)
+                value = 1;
+            edit->setText(QString::number(value));
+            edit->selectAll();
+            e->accept();
+            return EventFilter::StopEventProcessing;
+        });
     }
+    const bool qtyEditor = (idx.column() == DocumentModel::Quantity
+                            || idx.column() == DocumentModel::QuantityDiff);
+    m_lineedit->setProperty("wheelQuantityEditor", qtyEditor);
     m_lineedit->setAlignment(Qt::Alignment(idx.data(Qt::TextAlignmentRole).toInt()));
 
     if (valid)
@@ -1078,17 +1244,34 @@ bool DocumentDelegate::helpEvent(QHelpEvent *event, QAbstractItemView *view,
     if (!item)
         return false;
 
+    if (f == DocumentModel::Description && item->item() && m_cockpitView && m_cockpitView->isCockpitMode()) {
+        const bool hasMinifig = (item->item()->itemTypeId() == 'M' && item->item()->hasInventory());
+        const QRect btnR = seeSimilarButtonRect(option.rect, hasMinifig);
+        if (btnR.contains(event->pos())) {
+            QToolTip::showText(event->globalPos(), tr("Show in catalog"), view, btnR);
+            return true;
+        }
+    }
     if (f == DocumentModel::Picture) {
+        if (view->property("Picture3DCornerTable").toBool() && item->item()
+            && PictureWidget::has3DModel(item->item())) {
+            const bool excluded = item->status() == BrickLink::Status::Exclude;
+            const QRect button = PictureWidget::corner3DRect(option.rect, excluded ? 4 : 0);
+            if (button.contains(event->pos())) {
+                QToolTip::showText(event->globalPos(), tr("Open a 3D view to rotate and zoom this part"), view, button);
+                return true;
+            }
+        }
         if (m_cockpitView && m_cockpitView->isCockpitMode()) {
             const int varCount = m_cockpitView->variantCountForLot(item);
             if (varCount > 0) {
-                const QString tip = tr("Click to view %n variant(s)", "", varCount);
+                const QString tip = tr("Click the +%1 badge to view variants. Double-click to change this part.").arg(varCount);
                 QToolTip::showText(event->globalPos(), tip, view, option.rect);
                 return true;
             }
         }
         if (item->item())
-            BrickLink::ToolTip::inst()->show(item->item(), nullptr, nullptr, event->globalPos(), view);
+            BrickLink::ToolTip::inst()->show(item->item(), item->color(), nullptr, event->globalPos(), view);
     } else {
         QString text = idx.data(Qt::DisplayRole).toString();
         QString tip = idx.data(Qt::ToolTipRole).toString();

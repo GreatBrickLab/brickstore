@@ -1,7 +1,9 @@
+#include <QPointer>
 // Copyright (C) 2004-2026 Robert Griebl
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include <QtCore/QFileInfo>
+#include <QtCore/QDir>
 #include <QtCore/QEvent>
 #include <QtCore/QTranslator>
 #include <QtCore/QSysInfo>
@@ -49,6 +51,8 @@
 #include "common/checkforupdates.h"
 #include "common/config.h"
 #include "common/document.h"
+#include <QSessionManager>
+#include <QGuiApplication>
 #include "common/documentio.h"
 #include "common/documentlist.h"
 #include "common/onlinestate.h"
@@ -357,6 +361,13 @@ void Application::afterInit()
 
     Scanner::Core::inst();
 
+    connect(qApp, &QCoreApplication::aboutToQuit, this, []() {
+        Document::autosaveAllDocuments();
+    });
+    connect(qApp, &QGuiApplication::commitDataRequest, this, [](QSessionManager &) {
+        Document::autosaveAllDocuments();
+    });
+
     auto delayedInit = [this]() {
         if ((!BrickLink::core()->database()->isValid()
              || BrickLink::core()->database()->isUpdateNeeded()) && OnlineState::inst()->isOnline()) {
@@ -595,14 +606,20 @@ void Application::mimeClipboardSet(QMimeData *data)
 
 QCoro::Task<bool> Application::closeAllDocuments()
 {
-    const auto docs = DocumentList::inst()->documents();
+    QVector<QPointer<Document>> docs;
+    for (Document *doc : DocumentList::inst()->documents())
+        docs.append(doc);
 
-    for (const auto doc : docs) {
+    for (const auto &doc : docs) {
+        if (!doc || !DocumentList::inst()->documents().contains(doc.data()))
+            continue;
         if (doc->model()->isModified()) {
             // bring a View of the doc to the front, preferably in the active ViewPane
 
             emit doc->requestActivation();
         }
+        if (!doc)
+            continue;
         if (!co_await doc->requestClose())
             co_return false;
     }
@@ -1160,6 +1177,19 @@ void Application::setupQml()
             m_engine, &QQmlEngine::retranslate);
 
     m_engine->setBaseUrl(QUrl(u"qrc:/"_qs));
+#if defined(Q_OS_MACOS)
+    {
+        const QString bundled = QDir::cleanPath(QCoreApplication::applicationDirPath() + u"/../Resources/qml"_qs);
+        if (QDir(bundled).exists())
+            m_engine->addImportPath(bundled);
+    }
+#elif defined(Q_OS_WINDOWS)
+    {
+        const QString bundled = QCoreApplication::applicationDirPath() + u"/qml"_qs;
+        if (QDir(bundled).exists())
+            m_engine->addImportPath(bundled);
+    }
+#endif
     m_engine->addImportPath(u"qrc:/"_qs);
 
     // we need to call this early for the QmlDocumentList to be in sync
