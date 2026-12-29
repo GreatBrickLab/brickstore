@@ -928,3 +928,10 @@ BrickStore is a Qt desktop app and serves its phone page directly, so there are 
 - src/desktop/sortingcockpit.cpp, src/desktop/quickaddbar.cpp (color sorting path): sorting the popup's known colors re-decoded the part's catalog appearances on every comparison. Now read once per lookup. Add with 300 lots: 6.7–8.3 s before, 0.23–0.32 s after. Timings are written to a local scan-add-perf.log.
 - Multi-add rule: when the blobs agree, confidence = max(whole_score, average(blob_scores)), and each blob must be >= max(threshold-15, 60). Picking the same part from the choice popup now adds N. A shared recognized color only resolves an uncertain shade; it never overrides different visible colors. One Undo removes the whole add.
 - Tests: replays of Dylan's 11:24 AM log lines (auto-add 2; pick then add 2), red/orange mismatch adds 1, perf under 1 s. 66 checks pass in isolation.
+
+## [Chris] Roundi scan popup and single add sound (Dec 29, 2026, 4:04–4:07 PM CT)
+- Requested by: Chris.
+- src/desktop/sortingcockpit.cpp, src/desktop/view.cpp, src/desktop/view.h: When the scanned color is uncertain, the popup shows up to six 32 px catalog color swatches, with the camera's best matches first, color names on hover, and a clear selected ring. **More colors…** opens the existing full color popup. The wheel guard and color lock still apply.
+- src/desktop/sortingcockpit.cpp: The picture now fills the width of both Added and Not sure cards, with the confidence badge and 3D button as corner overlays. When the color is certain, the empty swatch row is removed and the popup is shorter.
+- src/desktop/phoneaddfeedback.h, src/desktop/view.cpp, src/desktop/quickaddbar.cpp, src/desktop/sortingcockpit.cpp: Each desktop scan add plays one sound, including multi-adds and adds after picking. Confident adds play the normal new-part or merged-part sound; adds that need checking play the check sound.
+- tests/tst_inlineadd.cpp, src/desktop/sortingcockpit.cpp: Added testRoundIScanPopup and testRoundIWebcamAddSound.

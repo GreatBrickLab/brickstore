@@ -1272,12 +1272,15 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
     m_lastAddMergedQuantity = 0;
     const bool phoneAdd = PhoneAddFeedback::active;
     const auto phoneSound = phoneAdd ? PhoneAddFeedback::sound : nullptr;
-    auto playAddTone = [phoneSound](FeedbackTone tone) {
+    const auto desktopSound = phoneAdd ? nullptr : DesktopScanSound::current;
+    auto playAddTone = [phoneSound, desktopSound](FeedbackTone tone) {
         PhoneAddFeedback::Scope normal(false);
+        DesktopScanSound::Deliver desktop(desktopSound);
         if (phoneSound) {
             if (!phoneSound->emitTone)
                 phoneSound->emitTone = [](int value) {
                     PhoneAddFeedback::Scope direct(false);
+                    DesktopScanSound::Deliver desktopDirect(nullptr);
                     View::playFeedbackTone(static_cast<FeedbackTone>(value));
                 };
             phoneSound->normal = static_cast<int>(tone);
@@ -1292,6 +1295,7 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
         {
             // The modal prompt can run nested events; let unrelated actions keep their sounds.
             PhoneAddFeedback::Scope prompt(false);
+            DesktopScanSound::Deliver desktopPrompt(nullptr);
             prompt.setKeepFocus(PhoneAddFeedback::keepFocus);
             confirmed = confirmDrawerBeforeAdd();
         }
@@ -1343,7 +1347,7 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
                     if (phoneAdd) {
                         playAddTone(FeedbackTone::MergedPart);
                     } else {
-                        playFeedbackTone(FeedbackTone::MergedPart);
+                        playAddTone(FeedbackTone::MergedPart);
                     }
                 }
                 return true;
@@ -1351,8 +1355,11 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
         }
         // No matching lot in the same drawer: add as a new row rather than merging into another drawer
         m_lastAddedLot = lot;
+        if (desktopSound)
+            ++desktopSound->pending;
         m_model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew)
-            .then([view = QPointer<View>(this), lot, phoneAdd, playAddTone](int lastAddedRow) {
+            .then([view = QPointer<View>(this), lot, phoneAdd, playAddTone, desktopSound](int lastAddedRow) {
+            DesktopScanSound::PendingFinish finishSound { desktopSound };
                 if (view && lastAddedRow < 0 && view->m_model->lots().contains(lot)
                         && view->m_cockpitMode && view->m_drawerModeEnabled
                         && ScanFlyUp::jumpEnabled() && !view->m_model->filter().isEmpty()) {
@@ -1379,7 +1386,7 @@ bool View::addLotWithDrawer(BrickLink::Lot *lot, bool merge)
                                 playAddTone(FeedbackTone::NewPart);
                             else {
                                 PhoneAddFeedback::Scope normal(false);
-                                playFeedbackTone(FeedbackTone::NewPart);
+                                playAddTone(FeedbackTone::NewPart);
                             }
                         }
                     }
@@ -2097,6 +2104,16 @@ void View::playFeedbackTone(FeedbackTone tone)
         }
         return;
     }
+    if (DesktopScanSound::current && tone != FeedbackTone::NotRecognized
+            && tone != FeedbackTone::RowDeleted && tone != FeedbackTone::RowUndone) {
+        DesktopScanSound::current->emitTone = [](int value) {
+            DesktopScanSound::Deliver direct(nullptr);
+            PhoneAddFeedback::Scope normal(false);
+            View::playFeedbackTone(static_cast<FeedbackTone>(value));
+        };
+        DesktopScanSound::current->add(static_cast<int>(tone));
+        return;
+    }
     const int toneIdx = static_cast<int>(tone);
     if (toneIdx >= 0 && toneIdx < 9)
         ++s_feedbackToneCounts[toneIdx];
@@ -2287,13 +2304,14 @@ private:
 // Fully responsive QPainter-drawn circular radial color wheel widget
 } // namespace
 
-static const BrickLink::Color *colorRecommendation(View *view, const BrickLink::Lot *lot)
+static const BrickLink::Color *colorRecommendation(View *view, const BrickLink::Lot *lot,
+                                                   const QImage *detachedPhoto = nullptr)
 {
     if (!view || !lot)
         return nullptr;
     const auto *item = lot->item();
     if (item) {
-        const QImage photo = view->photoPatchForLot(lot);
+        const QImage photo = detachedPhoto ? *detachedPhoto : view->photoPatchForLot(lot);
         if (!photo.isNull()) {
             const auto matches = View::photoMatchTopColors(item, photo, 3);
             for (const auto *c : matches) {
@@ -2317,6 +2335,16 @@ struct CockpitColorPickerWidget::Impl {
 
     QPointer<View> view;
     BrickLink::Lot *lot = nullptr;
+    std::unique_ptr<BrickLink::Lot> detachedLot;
+    QImage detachedPhoto;
+    std::function<void(const BrickLink::Color *)> detachedChoice;
+
+    QImage photoForLot() const
+    {
+        if (detachedLot && lot == detachedLot.get())
+            return detachedPhoto;
+        return view && lot ? view->photoPatchForLot(lot) : QImage();
+    }
     const BrickLink::Color *suggested = nullptr;
     const BrickLink::Color *mostCommon = nullptr;
     QHash<const BrickLink::Color *, int> setCounts;
@@ -2412,6 +2440,14 @@ struct CockpitColorPickerWidget::Impl {
 
     void pickColor(const BrickLink::Color *col)
     {
+        if (detachedChoice) {
+            if (isDatabaseResetting() || !col)
+                return;
+            auto callback = detachedChoice;
+            emit q->colorPicked(col);
+            callback(col);
+            return;
+        }
         if (view && view->model() && lot && col && view->model()->index(lot).isValid()) {
             BrickLink::Lot updated(*lot);
             updated.setColor(col);
@@ -3040,6 +3076,43 @@ void CockpitColorPickerWidget::scrollToCurrentColor()
         d->scrollToCurrent();
 }
 
+void CockpitColorPickerWidget::setDetachedTarget(View *view, const BrickLink::Item *item,
+                                                 const BrickLink::Color *color, const QImage &photo,
+                                                 std::function<void(const BrickLink::Color *)> chosen)
+{
+    if (!item || d->isDatabaseResetting())
+        return;
+    d->lot = nullptr;
+    d->detachedLot = std::make_unique<BrickLink::Lot>(item, color);
+    d->detachedPhoto = photo;
+    d->detachedChoice = std::move(chosen);
+    setTarget(view, d->detachedLot.get());
+    // Open on this part's known catalog colors without changing the saved preference.
+    if (!d->knownWithSets.isEmpty()) {
+        d->showAll = false;
+        d->knownAllBtn->blockSignals(true);
+        d->knownAllBtn->setChecked(false);
+        d->knownAllBtn->setText(tr("Known"));
+        d->knownAllBtn->blockSignals(false);
+        d->rebuildList();
+        refreshSmartSections();
+        if (d->listWidget && color) {
+            bool present = false;
+            for (int i = 0; i < d->listWidget->count(); ++i)
+                present = present || d->listWidget->item(i)->data(Qt::UserRole).toUInt() == color->id();
+            if (!present) {
+                d->showAll = true;
+                d->knownAllBtn->blockSignals(true);
+                d->knownAllBtn->setChecked(true);
+                d->knownAllBtn->setText(tr("All"));
+                d->knownAllBtn->blockSignals(false);
+                d->rebuildList();
+                refreshSmartSections();
+            }
+        }
+    }
+}
+
 void CockpitColorPickerWidget::setCloseOnPick(bool closeOnPick)
 {
     d->closeOnPick = closeOnPick;
@@ -3115,12 +3188,19 @@ void CockpitColorPickerWidget::setTarget(View *view, BrickLink::Lot *lot)
         lot = nullptr;
     d->view = view;
     d->lot = lot;
+    if (d->detachedLot && lot != d->detachedLot.get()) {
+        d->detachedLot.reset();
+        d->detachedPhoto = QImage();
+        d->detachedChoice = nullptr;
+    }
     if (QWidget *fw = QApplication::focusWidget(); fw && !fw->isVisible() && view && view->tableView())
         view->tableView()->setFocus(Qt::OtherFocusReason);
     d->setCounts.clear();
     d->knownWithSets.clear();
     d->mostCommon = nullptr;
-    d->suggested = (view && lot) ? colorRecommendation(view, lot) : nullptr;
+    d->suggested = (view && lot) ? colorRecommendation(view, lot,
+                              d->detachedLot && lot == d->detachedLot.get() ? &d->detachedPhoto : nullptr)
+                          : nullptr;
 
     const BrickLink::Item *item = lot ? lot->item() : nullptr;
     if (item) {
@@ -3176,6 +3256,7 @@ namespace {
 
 class CockpitColorWheelPopup : public QFrame
 {
+    friend class ::View;
 public:
     CockpitColorWheelPopup(View *view, BrickLink::Lot *lot, QWidget *parent = nullptr)
         : QFrame(parent, Qt::Popup | Qt::FramelessWindowHint)
@@ -3260,6 +3341,7 @@ protected:
     }
 
 private:
+    friend class View;
     CockpitColorPickerWidget *m_picker = nullptr;
 };
 
@@ -3343,6 +3425,30 @@ void View::showQuickColorPopup(const QModelIndex &index)
     }
     popup->move(pos);
     popup->show();
+}
+
+QWidget *View::showScanColorPopup(View *view, QWidget *anchor, const BrickLink::Item *item,
+                                  const BrickLink::Color *color, const QImage &photo,
+                                  std::function<void(const BrickLink::Color *)> chosen)
+{
+    if (!anchor || !item)
+        return nullptr;
+    auto *popup = new CockpitColorWheelPopup(nullptr, nullptr, anchor->window());
+    popup->m_picker->setDetachedTarget(view, item, color, photo, std::move(chosen));
+    popup->adjustSize();
+    QPoint pos = anchor->mapToGlobal(QPoint(0, anchor->height() + 4));
+    if (const QScreen *scr = QGuiApplication::screenAt(pos)) {
+        const QRect avail = scr->availableGeometry();
+        popup->resize(popup->width(), std::min(popup->height(), avail.height() - 8));
+        pos.setX(std::clamp(pos.x(), avail.left(), std::max(avail.left(), avail.right() - popup->width() + 1)));
+        if (pos.y() + popup->height() > avail.bottom())
+            pos.setY(anchor->mapToGlobal(QPoint(0, 0)).y() - popup->height() - 4);
+        pos.setY(std::clamp(pos.y(), avail.top(), std::max(avail.top(), avail.bottom() - popup->height() + 1)));
+    }
+    popup->move(pos);
+    popup->show();
+    popup->m_picker->scrollToCurrentColor();
+    return popup;
 }
 
 void View::setLotScanCandidates(const BrickLink::Lot *lot,
@@ -6626,7 +6732,8 @@ bool CockpitColorPickerWidget::applyPhotoMatchIndex(int index)
 
 void CockpitColorPickerWidget::refreshSmartSections()
 {
-    if (d->lot && !(d->view && d->view->model() && d->view->model()->index(d->lot).isValid()))
+    if (d->lot && !(d->detachedLot && d->lot == d->detachedLot.get())
+            && !(d->view && d->view->model() && d->view->model()->index(d->lot).isValid()))
         d->lot = nullptr;
     const bool showPhoto = Config::inst()->value(u"MainWindow/SortingCockpit/ColorsPanel/ShowPhotoMatch"_qs, true).toBool();
     const bool showEra = Config::inst()->value(u"MainWindow/SortingCockpit/ColorsPanel/ShowEraCompare"_qs, true).toBool();
@@ -6640,12 +6747,12 @@ void CockpitColorPickerWidget::refreshSmartSections()
     d->photoMatches.clear();
     const BrickLink::Item *item = (d->lot) ? d->lot->item() : nullptr;
     if (showPhoto && item && d->view) {
-        d->photoMatches = View::photoMatchTopColors(item, d->view->photoPatchForLot(d->lot), 3);
+        d->photoMatches = View::photoMatchTopColors(item, d->photoForLot(), 3);
     }
     if (d->photoHost)
         d->photoHost->setVisible(showPhoto && !d->photoMatches.isEmpty());
     if (d->photoThumb) {
-        const QImage photo = (d->view && d->lot) ? d->view->photoPatchForLot(d->lot) : QImage();
+        const QImage photo = (d->view && d->lot) ? d->photoForLot() : QImage();
         if (!photo.isNull()) {
             d->photoThumb->setPixmap(QPixmap::fromImage(photo.scaled(60, 60, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
             d->photoThumb->setText(QString());
@@ -6691,7 +6798,7 @@ void CockpitColorPickerWidget::refreshSmartSections()
         if (d->lot && d->lot->color())
             focus.append(d->lot->color()->id());
         if (d->lot && d->view) {
-            const QImage photo = d->view->photoPatchForLot(d->lot);
+            const QImage photo = d->photoForLot();
             if (!photo.isNull()) {
                 const auto top = View::photoMatchTopColors(item, photo, 1);
                 if (!top.isEmpty() && top.constFirst() && !focus.contains(top.constFirst()->id()))

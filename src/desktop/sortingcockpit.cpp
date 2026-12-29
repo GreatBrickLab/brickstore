@@ -1,3 +1,5 @@
+#include "desktop/wheelguard.h"
+#include "desktop/phoneaddfeedback.h"
 #include "utility/addperf.h"
 #include <QScopeGuard>
 #include <QCheckBox>
@@ -5493,6 +5495,47 @@ static QString webcamColorName(const BrickLink::Color *color)
     return color && color->id() != 0 ? detachedFromDatabase(color->name()) : QString();
 }
 
+QPixmap scanCardPicture(const QPixmap &source, const QSize &size)
+{
+    if (source.isNull() || size.width() <= 0 || size.height() <= 0)
+        return { };
+    QImage image = source.toImage().convertToFormat(QImage::Format_ARGB32);
+    const QColor corner = image.pixelColor(0, 0);
+    const bool transparent = corner.alpha() < 32;
+    const QColor background = transparent || corner.alpha() < 200 ? QColor(Qt::white) : corner;
+
+    // Remove only uniform outer catalog padding; never stretch or crop the part itself.
+    auto isBackground = [&](int x, int y) {
+        const QColor px = image.pixelColor(x, y);
+        if (px.alpha() < 32)
+            return true;
+        return std::abs(px.red() - background.red()) <= 10
+            && std::abs(px.green() - background.green()) <= 10
+            && std::abs(px.blue() - background.blue()) <= 10;
+    };
+    int left = image.width(), right = -1, top = image.height(), bottom = -1;
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            if (!isBackground(x, y)) {
+                left = std::min(left, x);
+                right = std::max(right, x);
+                top = std::min(top, y);
+                bottom = std::max(bottom, y);
+            }
+        }
+    }
+    if (right >= left && bottom >= top)
+        image = image.copy(QRect(QPoint(left, top), QPoint(right, bottom)));
+
+    QImage canvas(size, QImage::Format_ARGB32_Premultiplied);
+    canvas.fill(background);
+    const QImage scaled = image.scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QPainter painter(&canvas);
+    painter.drawImage((size.width() - scaled.width()) / 2, (size.height() - scaled.height()) / 2, scaled);
+    painter.end();
+    return QPixmap::fromImage(canvas);
+}
+
 class PopupGrip : public QWidget
 {
 public:
@@ -5733,6 +5776,7 @@ public:
             if (m_addedPopup)
                 return;
             if (m_choiceResizing || m_choiceMoving || PictureWidget::hasInline3D(m_choices)
+                    || (m_fullColorPopup && m_fullColorPopup->isVisible())
                     || (m_choices && m_choices->underMouse())) {
                 m_choiceTimer->start();
                 return;
@@ -5784,6 +5828,7 @@ public:
     }
 
     std::function<DocumentModel *()> currentModel;
+    std::function<View *()> currentView;
 
     void resetSession()
     {
@@ -5948,7 +5993,14 @@ public:
             // The view trims remarks for its own checks; its merge branch uses the final remarks.
             const bool special = played(View::FeedbackTone::VariantOrLowConfidence)
                     || played(View::FeedbackTone::RareColor);
-            if (!special && e.newDrawer && !played(View::FeedbackTone::NewDrawer)) {
+            if (auto sound = DesktopScanSound::current; sound && !View::isAudioMuted()) {
+                sound->fallback = static_cast<int>(e.newLot ? View::FeedbackTone::NewPart
+                                                            : View::FeedbackTone::MergedPart);
+                sound->emitTone = [](int value) {
+                    DesktopScanSound::Deliver direct(nullptr);
+                    View::playFeedbackTone(static_cast<View::FeedbackTone>(value));
+                };
+            } else if (!special && e.newDrawer && !played(View::FeedbackTone::NewDrawer)) {
                 View::playFeedbackTone(View::FeedbackTone::NewDrawer);
             } else if (!existingDrawerPath && !special
                        && !played(View::FeedbackTone::NewPart)
@@ -6315,7 +6367,7 @@ public:
                     ci.colorLabel->setText(QFontMetrics(ci.colorLabel->font()).elidedText(ci.colorText, Qt::ElideRight, w - 8));
                 ci.source = partThumbnailPixmap(item, color, choiceThumbSize());
                 if (ci.label)
-                    ci.label->setPixmap(ci.source);
+                    renderChoicePicture(ci);
             }
             for (const auto &candidate : std::as_const(m_addedAlternatives)) {
                 if (candidate.item.resolve() == item) {
@@ -6380,7 +6432,8 @@ public:
         const QPoint local = m_choices->mapFromGlobal(QCursor::pos());
         const bool over = m_choices->underMouse() && m_choices->rect().contains(local);
         const bool paused = PictureWidget::hasInline3D(m_choices) || over || m_choiceMoving
-                || m_choiceResizing || m_addedCardPressed;
+                || m_choiceResizing || m_addedCardPressed
+                || (m_fullColorPopup && m_fullColorPopup->isVisible());
         if (!paused)
             m_autoRemaining -= std::max(0, delta);
         if (m_autoRemaining <= 0) {
@@ -6534,47 +6587,179 @@ public:
         const auto *item = ci.item.resolve();
         if (!item)
             return;
-        auto order = rankedKnownColors(item, m_choicePhoto);
-        if (order.size() > 16)
-            order.resize(16);
+        const auto known = knownColorsOf(item);
+        QVector<const BrickLink::Color *> order;
         const auto *current = ci.color.resolve();
-        if (current && knownColorsOf(item).contains(current) && !order.contains(current) && !order.isEmpty())
-            order.last() = current;
-        if (m_addedPopup && m_addedLocked)
-            order.clear();
-        if (!current || !knownColorsOf(item).contains(current)) {
-            if (current && !order.isEmpty() && !order.contains(current))
-                order.prepend(current);
+        const bool locked = choiceColorsLocked();
+        bool uncertain = choiceColorUncertain(item, current, m_choicePhoto);
+        if (ci.button) {
+            const QString key = QString::fromLatin1(item->id()) + QLatin1Char('/')
+                    + (item->itemType() ? QString::number(int(item->itemTypeId())) : QString());
+            if (ci.button->property("ScanColorItem").toString() != key) {
+                ci.button->setProperty("ScanColorItem", key);
+                ci.button->setProperty("ScanColorUncertain", uncertain);
+            } else {
+                uncertain = ci.button->property("ScanColorUncertain").toBool();
+            }
+        }
+        if (!locked && uncertain && known.size() > 1) {
+            auto add = [&](const BrickLink::Color *color) {
+                if (order.size() < 6 && color && color->id() != 0 && known.contains(color)
+                        && BrickLink::core()->color(color->id()) == color && !order.contains(color))
+                    order.append(color);
+            };
+            const auto ranked = rankedKnownColors(item, m_choicePhoto);
+            if (View::samplePhotoPatchColor(m_choicePhoto).isValid()) {
+                for (int i = 0; i < ranked.size() && i < 3; ++i)
+                    add(ranked.at(i));
+            } else {
+                add(current);
+                for (const auto &other : std::as_const(m_choiceImages)) {
+                    if (other.item.resolve() == item)
+                        add(other.color.resolve());
+                    if (order.size() >= 3)
+                        break;
+                }
+            }
+            for (const auto *color : known)
+                add(color);
+            // Keep the selected color visible without changing the order of the other swatches.
+            if (current && known.contains(current) && !order.contains(current) && !order.isEmpty())
+                order.last() = current;
         }
         for (const auto *color : std::as_const(order)) {
             auto *sw = new QToolButton(m_choiceColorContent);
             sw->setObjectName(u"WebcamChoiceColor_"_qs + QString::number(color->id()));
             sw->setProperty("colorId", color->id());
             sw->setProperty("itemId", QString::fromLatin1(item->id()));
-            sw->setFixedSize(18, 18);
+            sw->setProperty("selected", color == current);
+            sw->setCheckable(true);
+            sw->setChecked(color == current);
+            sw->setFixedSize(32, 32);
             sw->setFocusPolicy(Qt::NoFocus);
             sw->setCursor(Qt::PointingHandCursor);
             sw->setToolTip(detachedFromDatabase(color->name()));
             sw->setAccessibleName(detachedFromDatabase(color->name()));
             const bool selected = color == current;
             sw->setStyleSheet(QStringLiteral(
-                "QToolButton, QToolButton:hover { background: %1; border: %2; border-radius: 3px; padding: 0; }")
-                .arg(color->color().name(), selected ? u"2px solid #22c55e"_qs : u"1px solid #8b949e"_qs));
+                "QToolButton { background: %1; border: %2; border-radius: 5px; padding: 0; }"
+                "QToolButton:hover { background: %1; border: %3; border-radius: 5px; padding: 0; }")
+                .arg(color->color().name(),
+                     selected ? u"3px solid #ffffff"_qs : u"1px solid #8b949e"_qs,
+                     selected ? u"3px solid #ffffff"_qs : u"2px solid #22c55e"_qs));
             const SavedColor saved(color);
             const int index = m_choiceColorIndex;
             connect(sw, &QToolButton::clicked, m_choices, [this, index, saved]() {
                 setChoiceColor(index, saved.resolve());
+                QPointer<QFrame> frame(m_choices);
+                QTimer::singleShot(0, this, [this, frame]() {
+                    if (frame && frame == m_choices)
+                        rebuildChoiceColors();
+                });
             });
-            m_choiceColorLayout->addWidget(sw);
+            m_choiceColorLayout->addWidget(sw, 0, Qt::AlignVCenter);
         }
-        m_choiceColorLayout->addStretch(1);
-        if (m_choiceColorScroll)
-            m_choiceColorScroll->setVisible(m_choiceColorsReserved);
+        if (!order.isEmpty()) {
+            auto *more = new QToolButton(m_choiceColorContent);
+            more->setObjectName(u"WebcamChoiceMoreColors"_qs);
+            more->setText(tr("More colors…"));
+            more->setToolTip(tr("Show more catalog colors for this part"));
+            more->setAccessibleName(tr("More colors…"));
+            more->setFocusPolicy(Qt::NoFocus);
+            more->setCursor(Qt::PointingHandCursor);
+            more->setFixedHeight(32);
+            more->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+            more->setStyleSheet(u"QToolButton { color: #e6edf3; background: #21262d; border: 1px solid #475569; border-radius: 5px; padding: 0 5px; font-size: 11px; }"
+                                u"QToolButton:hover { border-color: #22c55e; }"_qs);
+            connect(more, &QToolButton::clicked, m_choices, [this, more]() { openChoiceColorPopup(more); });
+            m_choiceColorLayout->addWidget(more, 0, Qt::AlignVCenter);
+        }
+        const bool visible = !order.isEmpty();
+        const bool changed = m_choiceColorContent->isHidden() == visible;
+        m_choiceColorContent->setVisible(visible);
+        if (changed && m_choices->isVisible()) {
+            QPointer<QFrame> frame(m_choices);
+            QTimer::singleShot(0, this, [this, frame]() {
+                if (frame && frame == m_choices)
+                    layoutChoices(false);
+            });
+        }
+    }
+
+    View *choiceView() const
+    {
+        if (m_addedPopup && m_confirmView)
+            return m_confirmView;
+        return currentView ? currentView() : m_confirmView.data();
+    }
+
+    bool choiceColorsLocked() const
+    {
+        View *view = choiceView();
+        return (m_addedPopup && m_addedLocked) || (view && view->isColorLockEnabled());
+    }
+
+    bool fullColorPopupContains(QObject *object) const
+    {
+        if (!m_fullColorPopup || !object)
+            return false;
+        for (QObject *o = object; o; o = o->parent()) {
+            if (o == m_fullColorPopup)
+                return true;
+        }
+        if (auto *w = qobject_cast<QWidget *>(object)) {
+            for (QWidget *x = w; x; x = x->parentWidget()) {
+                if (x == m_fullColorPopup)
+                    return true;
+            }
+        }
+        return QApplication::activePopupWidget()
+                && fullColorPopupContains(static_cast<QObject *>(nullptr), QApplication::activePopupWidget());
+    }
+
+    bool fullColorPopupContains(QObject *, QWidget *popup) const
+    {
+        for (QWidget *x = popup; x; x = x->parentWidget()) {
+            if (x == m_fullColorPopup)
+                return true;
+        }
+        return false;
+    }
+
+    void openChoiceColorPopup(QWidget *anchor)
+    {
+        if (!m_choices || (m_ready && !m_ready()) || choiceColorsLocked()
+                || m_choiceColorIndex < 0 || m_choiceColorIndex >= m_choiceImages.size())
+            return;
+        if (m_fullColorPopup)
+            m_fullColorPopup->close();
+        const int index = m_choiceColorIndex;
+        const auto &ci = m_choiceImages.at(index);
+        const auto *item = ci.item.resolve();
+        if (!item)
+            return;
+        const SavedItem savedItem(item);
+        QPointer<QFrame> frame(m_choices);
+        QPointer<WebcamFeedback> self(this);
+        m_fullColorPopup = View::showScanColorPopup(
+            choiceView(), anchor, item, ci.color.resolve(), m_choicePhoto,
+            [self, frame, index, savedItem](const BrickLink::Color *color) {
+                if (!self || !frame || frame != self->m_choices || index >= self->m_choiceImages.size())
+                    return;
+                if (self->m_choiceImages.at(index).item.resolve() != savedItem.resolve()
+                        || self->choiceColorsLocked())
+                    return;
+                self->m_choiceColorIndex = index;
+                self->setChoiceColor(index, color);
+            });
+        m_choiceTimer->start();
     }
 
     void setChoiceColor(int index, const BrickLink::Color *color)
     {
         if ((m_ready && !m_ready()) || index < 0 || index >= m_choiceImages.size() || !color)
+            return;
+        if (choiceColorsLocked())
             return;
         auto &ci = m_choiceImages[index];
         const auto *item = ci.item.resolve();
@@ -6597,7 +6782,7 @@ public:
         }
         if (ci.label) {
             ci.source = partThumbnailPixmap(item, color, choiceThumbSize());
-            ci.label->setPixmap(ci.source);
+            renderChoicePicture(ci);
         }
         if (ci.button) {
             ci.button->setAccessibleName(ci.caption);
@@ -6617,6 +6802,10 @@ public:
     {
         if ((m_ready && !m_ready()) || index < 0 || index >= m_choiceImages.size())
             return false;
+        if (choiceColorsLocked()) {
+            wheel->accept();
+            return true;
+        }
         const auto &ci = m_choiceImages.at(index);
         const auto *item = ci.item.resolve();
         const auto order = rankedKnownColors(item, m_choicePhoto);
@@ -6725,8 +6914,8 @@ public:
                              "QFrame#WebcamCandidateChoices QToolButton:hover { border-color: #22c55e; background: #21262d; }"
                              "QFrame#WebcamCandidateChoices QLabel { color: #e6edf3; background: transparent; border: none; font-size: 11px; }"_qs);
         auto *outer = new QVBoxLayout(frame);
-        outer->setContentsMargins(5, 4, 5, 13);
-        outer->setSpacing(3);
+        outer->setContentsMargins(3, 2, 3, 7);
+        outer->setSpacing(2);
         const int realCount = int(real.size());
         m_choiceCustomSize = ScannerPopupPrefs::customSize(true);
         const QString titleText = realCount <= 1
@@ -6849,10 +7038,17 @@ public:
             button->setCursor(Qt::PointingHandCursor);
             button->setFocusPolicy(Qt::NoFocus);
             button->setFixedSize(100, 82);
+            button->setObjectName(u"WebcamChoiceCard"_qs);
+            button->setStyleSheet(u"QFrame#WebcamCandidateChoices QToolButton#WebcamChoiceCard { color: #e6edf3; background: #161b22; border: 1px solid #30363d; border-radius: 4px; padding: 0; margin: 0; }"
+                                  u"QFrame#WebcamCandidateChoices QToolButton#WebcamChoiceCard:hover { border-color: #22c55e; background: #21262d; }"_qs);
             auto *bl = new QVBoxLayout(button);
-            bl->setContentsMargins(3, 2, 3, 2);
+            bl->setContentsMargins(0, 0, 0, 0);
             bl->setSpacing(0);
             auto *image = new QLabel(button);
+            image->setObjectName(u"WebcamChoicePicture"_qs);
+            image->setContentsMargins(0, 0, 0, 0);
+            image->setIndent(0);
+            image->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             image->setAlignment(Qt::AlignCenter);
             image->setFixedHeight(44);
             const QString part = QString::fromLatin1(c.item->id());
@@ -6940,14 +7136,15 @@ public:
             three->setCursor(Qt::PointingHandCursor);
             three->setFixedSize(22, 16);
             three->setStyleSheet(u"QToolButton { color: #e6edf3; background: #21262d; border: 1px solid #475569; border-radius: 3px; padding: 0; font-size: 9px; }"_qs);
-            three->move(button->width() - 24, 2);
+            three->move(button->width() - three->width() - 2, 2);
             PictureWidget::bind3DToggle(three, c.item);
             auto *scoreLabel = new QLabel(ScanScores::percent(c.score), button);
             scoreLabel->setObjectName(u"WebcamChoiceCardScore"_qs);
             scoreLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
             scoreLabel->setAlignment(Qt::AlignCenter);
-            scoreLabel->setStyleSheet(u"QLabel { color: #e6edf3; background: #21262d; border-radius: 3px; font-size: 10px; font-weight: 700; }"_qs);
-            scoreLabel->setGeometry(2, 2, 30, 15);
+            scoreLabel->setStyleSheet(u"QLabel { color: #e6edf3; background: #21262d; border: none; border-radius: 3px; padding: 0; font-size: 10px; font-weight: 700; }"_qs);
+            scoreLabel->ensurePolished();
+            scoreLabel->setGeometry(2, 2, std::max(36, scoreLabel->fontMetrics().horizontalAdvance(scoreLabel->text()) + 8), 16);
             if (m_addedPopup && m_addedScore < 0)
                 scoreLabel->hide();
             scoreLabel->raise();
@@ -7010,21 +7207,15 @@ public:
             });
         }
         m_choiceColorContent = new QWidget(frame);
+        m_choiceColorContent->setObjectName(u"WebcamChoiceColors"_qs);
+        m_choiceColorContent->setProperty("BrickStoreScrollOnly", true);
+        ScrollOnlyWheelGuard::install();
         m_choiceColorLayout = new QHBoxLayout(m_choiceColorContent);
         m_choiceColorLayout->setContentsMargins(0, 0, 0, 0);
-        m_choiceColorLayout->setSpacing(3);
-        m_choiceColorScroll = new QScrollArea(frame);
-        m_choiceColorScroll->setObjectName(u"WebcamChoiceColors"_qs);
-        m_choiceColorScroll->setFrameShape(QFrame::NoFrame);
-        m_choiceColorScroll->setWidgetResizable(true);
-        m_choiceColorScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-        m_choiceColorScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        m_choiceColorScroll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        m_choiceColorScroll->setMinimumWidth(100);
-        m_choiceColorScroll->setStyleSheet(u"QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }"_qs);
-        m_choiceColorScroll->setWidget(m_choiceColorContent);
-        m_choiceColorScroll->setFixedHeight(realCount >= 3 ? 24 : 34);
-        outer->addWidget(m_choiceColorScroll);
+        m_choiceColorLayout->setSpacing(4);
+        m_choiceColorLayout->setAlignment(Qt::AlignHCenter);
+        m_choiceColorContent->setFixedHeight(32);
+        outer->addWidget(m_choiceColorContent);
         rebuildChoiceColors();
 
         if (m_addedPopup && !m_choiceImages.isEmpty()) {
@@ -7252,7 +7443,7 @@ public:
     QSize choiceThumbSize() const
     {
         const double s = choiceCardScale();
-        return QSize(qRound(88 * s), qRound(42 * s));
+        return QSize(qRound(240 * s), qRound(160 * s));
     }
 
     void arrangeChoices(const QSize &available)
@@ -7268,6 +7459,11 @@ public:
         const int total = int(m_choiceImages.size());
         int shown = total;
         int cols = total;
+        const int baseWidth = qRound((total > 1 ? 120 : 100) * choiceCardScale());
+        for (auto &ci : m_choiceImages) {
+            if (ci.button)
+                ci.button->setFixedWidth(baseWidth);
+        }
         if (total > 3) {
             const QSize card = m_choiceImages.first().button ? m_choiceImages.first().button->size() : QSize(100, 82);
             const int headerH = m_choiceLabels ? 22 : 18;
@@ -7305,6 +7501,39 @@ public:
         }
         grid->invalidate();
         outer->invalidate();
+
+        // Use the width the popup already needs; don't leave a narrow card centered in it.
+        int innerWidth = cols * baseWidth + std::max(0, cols - 1) * 4;
+        for (int i = 0; i < outer->count(); ++i) {
+            QLayoutItem *entry = outer->itemAt(i);
+            if (entry->layout() == grid)
+                continue;
+            if (entry->isEmpty())
+                continue;
+            innerWidth = std::max(innerWidth, entry->sizeHint().width());
+        }
+        const QMargins margins = outer->contentsMargins();
+        const int frame = 2 * m_choices->frameWidth();
+        const int side = margins.left() + margins.right() + frame;
+        innerWidth = std::max(innerWidth, m_choices->minimumWidth() - side);
+        if (total > 3 && !m_choiceCustomSize.isEmpty())
+            innerWidth = std::max(innerWidth, m_choiceCustomSize.toSize().width() - side);
+        innerWidth = std::min(innerWidth, std::max(cols * baseWidth + std::max(0, cols - 1) * 4,
+                                                   available.width() - side));
+        const int cardWidth = std::max(1, (innerWidth - std::max(0, cols - 1) * 4) / std::max(1, cols));
+        for (int i = 0; i < total; ++i) {
+            auto &ci = m_choiceImages[i];
+            if (ci.button) {
+                ci.button->setFixedWidth(i < shown ? cardWidth : baseWidth);
+                ci.button->layout()->activate();
+                const QFontMetrics fm(ci.nameLabel->font());
+                ci.nameLabel->setText(fm.elidedText(ci.nameText, Qt::ElideRight, ci.button->width() - 6));
+                ci.colorLabel->setText(fm.elidedText(ci.colorText, Qt::ElideRight, ci.button->width() - 6));
+            }
+            renderChoicePicture(ci);
+        }
+        grid->invalidate();
+        outer->invalidate();
     }
 
     void applyChoiceSizes(bool rerender)
@@ -7314,7 +7543,7 @@ public:
         const double s = choiceCardScale();
         const int w = qRound((m_choiceImages.size() > 1 ? 120 : 100) * s);
         const int imageH = qRound(44 * s);
-        const int h = m_choiceLabels ? imageH + 38 : imageH + 6;
+        const int h = m_choiceLabels ? imageH + 32 : imageH + 2;
         for (auto &ci : m_choiceImages) {
             if (!ci.button)
                 continue;
@@ -7329,7 +7558,7 @@ public:
                 if (rerender)
                     ci.label->clear();
                 else if (!ci.source.isNull())
-                    ci.label->setPixmap(ci.source.scaled(choiceThumbSize(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                    renderChoicePicture(ci);
             }
         }
         if (rerender)
@@ -7339,7 +7568,7 @@ public:
     void placeChoiceGrip()
     {
         if (m_choices && m_choiceGrip) {
-            m_choiceGrip->move(m_choices->width() - 14, m_choices->height() - 14);
+            m_choiceGrip->move(m_choices->width() - 12, m_choices->height() - 12);
             m_choiceGrip->raise();
         }
     }
@@ -7478,7 +7707,6 @@ public:
         m_choiceColorShown.clear();
         m_choiceColorLayout = nullptr;
         m_choiceColorContent = nullptr;
-        m_choiceColorScroll = nullptr;
         m_choiceColorWheelAccum = 0;
         m_choicePhoto = QImage();
         m_choiceCaptionText.clear();
@@ -7494,6 +7722,11 @@ public:
             m_choiceCaption->deleteLater();
             m_choiceCaption = nullptr;
         }
+        if (m_fullColorPopup) {
+            m_fullColorPopup->hide();
+            m_fullColorPopup->close();
+            m_fullColorPopup = nullptr;
+        }
         if (m_choices) {
             m_choices->hide();
             m_choices->setObjectName(QString());
@@ -7507,6 +7740,26 @@ public:
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
+        if (m_choices && m_fullColorPopup && m_fullColorPopup->isVisible()) {
+            const auto type = event->type();
+            bool inFull = fullColorPopupContains(watched);
+            if (auto *window = qobject_cast<QWindow *>(watched)) {
+                for (QWindow *w = window; w; w = w->transientParent()) {
+                    if (w == m_fullColorPopup->windowHandle()) {
+                        inFull = true;
+                        break;
+                    }
+                }
+            }
+            if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick) {
+                const auto *me = static_cast<QMouseEvent *>(event);
+                QWidget *under = QApplication::widgetAt(me->globalPosition().toPoint());
+                inFull = inFull || fullColorPopupContains(under)
+                        || m_fullColorPopup->frameGeometry().contains(me->globalPosition().toPoint());
+            }
+            if (inFull && type != QEvent::ApplicationDeactivate)
+                return false;
+        }
         if (watched == m_preview && (event->type() == QEvent::Hide || event->type() == QEvent::Resize)) {
             if (m_choices)
                 dismissChoices();
@@ -7712,6 +7965,23 @@ private:
         QString caption = QString();
     };
 
+    void renderChoicePicture(ChoiceImage &ci)
+    {
+        if (!ci.label)
+            return;
+        if (ci.source.isNull()) {
+            ci.label->clear();
+            return;
+        }
+        if (ci.button && ci.button->layout())
+            ci.button->layout()->activate();
+        const QSize size(std::max(1, ci.button
+                                      ? std::max(ci.button->width() - 2, ci.label->width())
+                                      : ci.label->width()),
+                         std::max(1, ci.label->minimumHeight()));
+        ci.label->setPixmap(scanCardPicture(ci.source, size));
+    }
+
     void refreshChoiceImages()
     {
         if (m_ready && !m_ready())
@@ -7719,7 +7989,7 @@ private:
         for (auto &ci : m_choiceImages) {
             if (ci.label && ci.label->pixmap().isNull()) {
                 ci.source = partThumbnailPixmap(ci.item.resolve(), ci.color.resolve(), choiceThumbSize());
-                ci.label->setPixmap(ci.source);
+                renderChoicePicture(ci);
             }
         }
     }
@@ -7920,7 +8190,7 @@ private:
     bool m_choiceColorsReserved = false;
     QSet<int> m_choiceColorsChanged;
     QSet<int> m_choiceColorShown;
-    QPointer<QScrollArea> m_choiceColorScroll;
+    QPointer<QWidget> m_fullColorPopup;
     QPointer<QWidget> m_choiceColorContent;
     QHBoxLayout *m_choiceColorLayout = nullptr;
     int m_choiceCount = 0;
@@ -9298,6 +9568,7 @@ QWidget *CockpitInspectorWidget::buildScanPage()
         cl->addWidget(m_webcamControlsPanel, 0);
         auto *feedback = new WebcamFeedback(this, m_webcamPreview, m_webcamStatusLabel, camCard);
         feedback->currentModel = [this]() -> DocumentModel * { return m_view ? m_view->model() : nullptr; };
+        feedback->currentView = [this]() -> View * { return m_view; };
         feedback->setDatabaseCheck([this]() { return !m_destroying && !isDatabaseResetting(); });
         m_webcamPreview->databaseReady = [this]() { return !m_destroying && !isDatabaseResetting(); };
         auto *webcamStatusRow = new QHBoxLayout();
@@ -12212,6 +12483,471 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
                     + u", status="_qs + status() + u", popup="_qs + popupText();
         };
 
+        if (kind == u"roundi-popup"_qs || kind == u"roundi-sound"_qs) {
+            auto wait = [](int ms = 60) {
+                QEventLoop loop;
+                QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+                loop.exec();
+                QCoreApplication::processEvents();
+            };
+            const QStringList prefKeys { u"Scanner/PopupScale"_qs, u"Scanner/PopupLabels"_qs };
+            QVector<QVariant> prefs;
+            for (const auto &key : prefKeys)
+                prefs.append(Config::inst()->value(key));
+            const bool oldMute = View::isAudioMuted();
+            auto restore = qScopeGuard([&]() {
+                fb->dismissChoices();
+                for (int i = 0; i < prefKeys.size(); ++i) {
+                    if (prefs.at(i).isValid()) Config::inst()->setValue(prefKeys.at(i), prefs.at(i));
+                    else Config::inst()->remove(prefKeys.at(i));
+                }
+                View::setAudioMuted(oldMute);
+            });
+            Config::inst()->setValue(u"Scanner/PopupScale"_qs, 1.0);
+            Config::inst()->setValue(u"Scanner/PopupLabels"_qs, true);
+            Config::inst()->setValue(u"Scanner/ConfirmDurationMs"_qs, 3000);
+            View::setAudioMuted(false);
+
+            auto reset = [&]() {
+                fb->dismissChoices();
+                fb->discardUndo();
+                BrickLink::LotList added;
+                for (auto *lot : model->lots())
+                    if (!before.contains(lot))
+                        added.append(lot);
+                if (!added.isEmpty())
+                    model->removeLots(added);
+                wait(30);
+            };
+            auto makeImage = [](const QColor &color, bool pair) {
+                QImage im(320, 240, QImage::Format_RGB32);
+                if (pair) {
+                    im.fill(QColor(25, 25, 25));
+                    QPainter painter(&im);
+                    painter.fillRect(QRect(30, 90, 100, 50), color);
+                    painter.fillRect(QRect(185, 90, 100, 50), color);
+                } else {
+                    im.fill(QColor(25, 25, 25));
+                    QPainter painter(&im);
+                    painter.fillRect(QRect(130, 100, 60, 40), color);
+                }
+                return im;
+            };
+            // Keep the camera preview stable: resizing it intentionally dismisses scan popups.
+            QList<QWidget *> stable;
+            if (m_webcamStatusLabel)
+                stable.append(m_webcamStatusLabel);
+            stable.append(p);
+            QList<QList<QSize>> oldSizes;
+            QList<QSizePolicy> oldPolicies;
+            for (auto *w : std::as_const(stable)) {
+                oldSizes.append({ w->minimumSize(), w->maximumSize() });
+                oldPolicies.append(w->sizePolicy());
+            }
+            auto restoreSizes = qScopeGuard([&]() {
+                for (int i = 0; i < stable.size(); ++i) {
+                    stable.at(i)->setMinimumSize(oldSizes.at(i).at(0));
+                    stable.at(i)->setMaximumSize(oldSizes.at(i).at(1));
+                    stable.at(i)->setSizePolicy(oldPolicies.at(i));
+                }
+            });
+            if (m_webcamStatusLabel)
+                m_webcamStatusLabel->setFixedHeight(std::max(40, m_webcamStatusLabel->height()));
+            wait(50);
+            p->setFixedHeight(p->height());
+            wait(50);
+            auto scan = [&](const QImage &im, const BrickLink::Color *color, double score, bool choice) {
+                fb->dismissChoices();
+                requests.clear();
+                const uint initial = ++nextId;
+                usedIds.append(initial);
+                SingleScan sc;
+                sc.photo = im;
+                sc.boxPhoto = im;
+                sc.target = View::ScanTarget(m_view);
+                sc.point = true;
+                sc.webcam = true;
+                sc.deadlineMs = QDateTime::currentMSecsSinceEpoch() + 8000;
+                m_singleWebcamScans.insert(initial, sc);
+                auto result = resultFor(first, color, score);
+                if (choice) {
+                    Scanner::Core::DetailedItemMatch alt;
+                    alt.item = second;
+                    alt.score = std::max(0.1, score - 0.1);
+                    result.items.append(alt);
+                }
+                onDetailedScanFinished(initial, result);
+                for (int i = 0; i < requests.size(); ++i)
+                    onDetailedScanFinished(requests.at(i), resultFor(first, color, score));
+                wait();
+            };
+
+            if (kind == u"roundi-sound"_qs) {
+                View::setAudioMuted(false);
+                QStringList failures;
+                struct Case { const char *name; bool pair; bool pick; bool merge; bool alternatives; };
+                const QVector<Case> cases {
+                    { "single", false, false, false, false },
+                    { "single-merged", false, false, true, false },
+                    { "times2", true, false, false, false },
+                    { "times2-merged", true, false, true, false },
+                    { "add-after-pick", false, true, false, true },
+                    { "pick-times2", true, true, false, false },
+                    { "single-warning", false, false, false, true },
+                };
+                auto toneList = []() {
+                    QString text;
+                    for (int i = 0; i < 9; ++i)
+                        text += QString::number(i) + u":"_qs
+                              + QString::number(View::feedbackToneCount(static_cast<View::FeedbackTone>(i))) + u" "_qs;
+                    return text;
+                };
+                auto allTones = []() {
+                    int n = 0;
+                    for (int i = 0; i < 9; ++i)
+                        n += View::feedbackToneCount(static_cast<View::FeedbackTone>(i));
+                    return n;
+                };
+                for (const auto &c : cases) {
+                    reset();
+                    const QImage im = c.pair ? makeImage(red->color(), true) : makeImage(red->color(), false);
+                    if (c.merge) {
+                        scan(makeImage(red->color(), false), red, 0.98, false);
+                        fb->dismissChoices();
+                        wait();
+                    }
+                    const int start = total();
+                    const double score = c.pick ? (c.pair ? 0.75 : 0.50) : 0.98;
+                    View::resetFeedbackToneCounts();
+                    scan(im, red, score, c.alternatives);
+                    if (c.pick) {
+                        if (!fb->m_choices || fb->m_addedPopup || total() != start) {
+                            failures.append(QString::fromLatin1(c.name) + u": no choice popup; "_qs + details(toneList()));
+                            continue;
+                        }
+                        if (allTones() != 0)
+                            failures.append(QString::fromLatin1(c.name) + u": sound before picking; "_qs + toneList());
+                        View::resetFeedbackToneCounts();
+                        auto *card = fb->m_choiceImages.first().button.data();
+                        if (card)
+                            card->click();
+                        else
+                            fb->pick(0);
+                        wait(150);
+                    }
+                    wait(100);
+                    const int added = View::feedbackToneCount(View::FeedbackTone::NewPart)
+                            + View::feedbackToneCount(View::FeedbackTone::MergedPart)
+                            + View::feedbackToneCount(View::FeedbackTone::VariantOrLowConfidence)
+                            + View::feedbackToneCount(View::FeedbackTone::RareColor);
+                    const int all = allTones();
+                    qInfo().noquote() << "ROUNDI SOUND" << c.name << "quantity" << total() - start
+                                      << "tones" << toneList();
+                    if (total() - start != (c.pair ? 2 : 1))
+                        failures.append(QString::fromLatin1(c.name) + u": wrong quantity; "_qs + details(toneList()));
+                    if (added != 1 || all != 1)
+                        failures.append(QString::fromLatin1(c.name) + u": expected exactly one added sound; "_qs + toneList());
+                    const auto expectedTone = c.merge ? View::FeedbackTone::MergedPart : View::FeedbackTone::NewPart;
+                    if (!c.alternatives || c.pick) {
+                        if (View::feedbackToneCount(expectedTone) != 1)
+                            failures.append(QString::fromLatin1(c.name) + u": wrong added sound; "_qs + toneList());
+                    }
+                }
+
+                // The disabled old multi-part mode must remain disabled.
+                if (MultiPartScanEnabled)
+                    failures.append(u"MultiPartScanEnabled must remain false"_qs);
+                return failures.join(u"\n"_qs);
+            }
+
+            QStringList failures;
+            auto fail = [&](const QString &text) { failures.append(details(text)); };
+            const auto known = WebcamFeedback::knownColorsOf(first);
+            const BrickLink::Color *certain = nullptr, *uncertain = nullptr;
+            for (const auto *c : known) {
+                const QImage im = makeImage(c->color(), false);
+                if (!WebcamFeedback::choiceColorUncertain(first, c, im)) {
+                    if (!certain || c == red)
+                        certain = c;
+                } else if (!uncertain) {
+                    uncertain = c;
+                }
+            }
+            if (!certain)
+                return details(u"could not find a decisive catalog color"_qs);
+
+            auto swatches = [&]() {
+                QList<QToolButton *> result;
+                if (fb->m_choiceColorContent) {
+                    for (int i = 0; i < fb->m_choiceColorLayout->count(); ++i) {
+                        auto *b = qobject_cast<QToolButton *>(fb->m_choiceColorLayout->itemAt(i)->widget());
+                        if (b && b->isVisible() && b->objectName().startsWith(u"WebcamChoiceColor_"_qs))
+                            result.append(b);
+                    }
+                }
+                return result;
+            };
+            auto checkCards = [&](const QString &where) {
+                if (!fb->m_choices) {
+                    fail(where + u": popup missing"_qs);
+                    return;
+                }
+                for (const auto &ci : std::as_const(fb->m_choiceImages)) {
+                    if (!ci.button || !ci.button->isVisible())
+                        continue;
+                    if (!ci.label || ci.label->width() < ci.button->width() - 2
+                            || ci.label->x() > 1 || ci.label->y() > 1)
+                        fail(where + u": picture does not fill the card width"_qs);
+                    if (!ci.label)
+                        continue;
+                    if (ci.source.isNull()) {
+                        // Offline test fixture: a padded picture on a white catalog background.
+                        QImage fixture(160, 100, QImage::Format_ARGB32);
+                        fixture.fill(Qt::white);
+                        {
+                            QPainter painter(&fixture);
+                            const auto *c = ci.color.resolve();
+                            painter.fillRect(QRect(40, 25, 80, 50), c ? c->color() : QColor(Qt::red));
+                        }
+                        auto replacement = WebcamFeedback::ChoiceImage(ci);
+                        replacement.source = QPixmap::fromImage(fixture);
+                        // ci refers to the stored card; keep the fixture for later layouts.
+                        const_cast<WebcamFeedback::ChoiceImage &>(ci).source = replacement.source;
+                    }
+                    {
+                        auto &stored = const_cast<WebcamFeedback::ChoiceImage &>(ci);
+                        fb->renderChoicePicture(stored);
+                    }
+                    if (ci.label->pixmap().isNull())
+                        fail(where + u": picture was not rendered"_qs);
+                    if (!ci.label->pixmap().isNull()) {
+                        const QSize pix = ci.label->pixmap().deviceIndependentSize().toSize();
+                        if (pix.width() < ci.label->width() - 1)
+                            fail(where + u": rendered picture is narrower than its card; picture="_qs
+                                 + QString::number(pix.width()) + u", label="_qs + QString::number(ci.label->width())
+                                 + u", card="_qs + QString::number(ci.button->width()));
+                    }
+                    for (const QString &name : { u"WebcamChoice3D"_qs, u"WebcamChoiceCardScore"_qs }) {
+                        auto *overlay = ci.button->findChild<QWidget *>(name);
+                        if (!overlay)
+                            fail(where + u": missing overlay "_qs + name);
+                        else if (!ci.button->rect().contains(overlay->geometry()) || overlay->y() > 2)
+                            fail(where + u": overlay is not in a top corner "_qs + name);
+                    }
+                }
+                qInfo().noquote() << "ROUNDI POPUP" << where << fb->m_choices->size()
+                                  << "card" << (fb->m_choiceImages.first().button
+                                        ? fb->m_choiceImages.first().button->size() : QSize())
+                                  << "swatches" << swatches().size();
+            };
+            auto wheel = [&](QWidget *w, int delta) {
+                const QPointF pos(w->rect().center());
+                QWheelEvent e(pos, w->mapToGlobal(pos), QPoint(), QPoint(0, delta),
+                              Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                QCoreApplication::sendEvent(w, &e);
+                wait(30);
+            };
+
+            // Certain color: no swatch row at all.
+            // The first added row can change the camera preview width.
+            scan(makeImage(certain->color(), false), certain, 0.98, false);
+            scan(makeImage(certain->color(), false), certain, 0.98, false);
+            if (!fb->m_choices || !fb->m_addedPopup)
+                return details(u"certain scan did not show the Added popup after layout settled"_qs);
+            scan(makeImage(certain->color(), false), certain, 0.98, false);
+            if (!fb->m_choices || !fb->m_addedPopup)
+                return details(u"certain scan did not show the Added popup"_qs);
+            checkCards(u"added-certain"_qs);
+            if (fb->m_choiceColorContent->isVisible() || !swatches().isEmpty())
+                fail(u"certain color still shows swatches"_qs);
+            const int certainHeight = fb->m_choices->height();
+            saveShot(u"roundi-added.png"_qs);
+
+            // Uncertain color: at most six large catalog swatches.
+            reset();
+            const QImage uncertainImage = uncertain ? makeImage(uncertain->color(), false) : QImage();
+            const auto *uncertainColor = uncertain ? uncertain : red;
+            fb->showChoices({ QuickAddBar::ScanCandidate { first, uncertainColor, 0.70 },
+                              QuickAddBar::ScanCandidate { second, second->defaultColor(), 0.60 } },
+                            QPointF(0.5, 0.5), [](int) {}, false, uncertainImage);
+            wait();
+            if (!fb->m_choices)
+                return details(u"uncertain choice popup missing"_qs);
+            checkCards(u"not-sure"_qs);
+            auto list = swatches();
+            if (list.size() != std::min(6, int(known.size())))
+                fail(u"wrong number of color swatches: "_qs + QString::number(list.size()));
+            for (auto *b : std::as_const(list)) {
+                const auto *c = BrickLink::core()->color(b->property("colorId").toUInt());
+                if (!c || !known.contains(c))
+                    fail(u"swatch is not a known catalog color"_qs);
+                else if (b->toolTip() != c->name())
+                    fail(u"swatch tooltip does not name its color"_qs);
+                if (b->width() < 32 || b->height() < 32)
+                    fail(u"swatch is smaller than 32 px"_qs);
+                if (!fb->m_choices->rect().contains(QRect(b->mapTo(fb->m_choices, QPoint()), b->size())))
+                    fail(u"swatch is clipped by the popup"_qs);
+                const bool selected = c == fb->m_choiceImages.at(0).color.resolve();
+                if (b->isChecked() != selected || (selected && !b->styleSheet().contains(u"3px solid"_qs)))
+                    fail(u"selected swatch ring is wrong"_qs);
+            }
+            const auto ranked = WebcamFeedback::rankedKnownColors(first, uncertainImage);
+            if (uncertain && !list.isEmpty() && list.first()->property("colorId").toUInt() != ranked.first()->id())
+                fail(u"first swatch is not the camera's top color match"_qs);
+            if (!fb->m_choices->findChildren<QScrollArea *>(u"WebcamChoiceColors"_qs).isEmpty()
+                    || fb->m_choiceColorContent->findChild<QScrollBar *>())
+                fail(u"the old scrolling color strip is still present"_qs);
+            auto *more = fb->m_choiceColorContent->findChild<QToolButton *>(u"WebcamChoiceMoreColors"_qs);
+            if (!more || !more->isVisible() || more->text() != tr("More colors…"))
+                return details(u"More colors button missing"_qs);
+            if (!fb->m_choices->rect().contains(QRect(more->mapTo(fb->m_choices, QPoint()), more->size())))
+                fail(u"More colors button is clipped"_qs);
+            saveShot(u"roundi-not-sure.png"_qs);
+
+            if (list.size() > 1) {
+                QToolButton *targetButton = nullptr;
+                for (auto *b : std::as_const(list))
+                    if (!b->isChecked()) { targetButton = b; break; }
+                if (targetButton) {
+                    const uint id = targetButton->property("colorId").toUInt();
+                    targetButton->click();
+                    wait();
+                    if (fb->m_choiceImages.at(0).color.resolve()->id() != id)
+                        fail(u"clicking a swatch did not select its color"_qs);
+                }
+            }
+            const auto *beforeWheel = fb->m_choiceImages.at(0).color.resolve();
+            list = swatches();
+            if (!list.isEmpty())
+                wheel(list.first(), -120);
+            if (fb->m_choiceImages.at(0).color.resolve() != beforeWheel)
+                fail(u"wheel over a swatch changed the color"_qs);
+            wheel(fb->m_choiceImages.at(0).button, -120);
+            if (fb->m_choiceImages.at(0).color.resolve() == beforeWheel)
+                fail(u"wheel over the picture did not change the color"_qs);
+
+            // More colors opens the existing full picker and preserves the scan popup.
+            more = nullptr;
+            for (auto *b : fb->m_choiceColorContent->findChildren<QToolButton *>(u"WebcamChoiceMoreColors"_qs))
+                if (b->isVisible()) more = b;
+            if (!more)
+                return details(u"More colors button disappeared"_qs);
+            more->click();
+            wait();
+            if (!fb->m_fullColorPopup || !fb->m_fullColorPopup->isVisible()
+                    || fb->m_fullColorPopup->objectName() != u"CockpitColorWheelPopup"_qs || !fb->m_choices)
+                return details(u"More colors did not open the full color popup"_qs);
+            auto *fullList = fb->m_fullColorPopup->findChild<QListWidget *>(u"CockpitColorListWidget"_qs);
+            if (!fullList)
+                return details(u"full color list missing"_qs);
+            const auto *currentColor = fb->m_choiceImages.at(0).color.resolve();
+            QListWidgetItem *chooseItem = nullptr;
+            bool currentVisible = false;
+            for (int i = fullList->count() - 1; i >= 0; --i) {
+                auto *it = fullList->item(i);
+                const auto *c = BrickLink::core()->color(it->data(Qt::UserRole).toUInt());
+                if (c == currentColor)
+                    currentVisible = !it->isHidden()
+                            && fullList->viewport()->rect().intersects(fullList->visualItemRect(it));
+                if (!chooseItem && c && c != currentColor && known.contains(c))
+                    chooseItem = it;
+            }
+            if (!currentVisible)
+                fail(u"full color popup did not scroll to the current color"_qs);
+            if (chooseItem) {
+                const auto *chosen = BrickLink::core()->color(chooseItem->data(Qt::UserRole).toUInt());
+                emit fullList->itemClicked(chooseItem);
+                wait();
+                if (!fb->m_choices || fb->m_choiceImages.at(0).color.resolve() != chosen)
+                    fail(u"full color popup selection was not applied to the scan"_qs);
+                if (total() != 0)
+                    fail(u"choosing a color added a part before picking"_qs);
+            } else {
+                fail(u"full color popup has no alternative catalog color"_qs);
+            }
+
+            // Added but uncertain: same controls, and choosing from the full popup corrects the lot.
+            reset();
+            fb->showChoices({ QuickAddBar::ScanCandidate { first, red, 0.70 } },
+                            QPointF(0.5, 0.5), [](int) {}, false, QImage());
+            {
+                auto *lot = new BrickLink::Lot(first, red);
+                lot->setQuantity(1);
+                fb->dismissChoices();
+                fb->captureBefore(model);
+                model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+                fb->recordConfident(model, m_view, lot, QPointF(0.5, 0.5), QImage(), red, 0,
+                                    { WebcamFeedback::SavedAutoCandidate { SavedItem(first), 0.86 } }, QRectF());
+                wait();
+                checkCards(u"added-uncertain"_qs);
+                if (swatches().isEmpty())
+                    fail(u"uncertain Added popup has no color swatches"_qs);
+                if (fb->m_choices) {
+                    const int uncertainHeight = fb->m_choices->height();
+                    qInfo() << "ROUNDI HEIGHT" << certainHeight << uncertainHeight;
+                    if (uncertainHeight - certainHeight > 36)
+                        fail(u"color row makes the popup too tall"_qs);
+                    saveShot(u"roundi-added-uncertain.png"_qs);
+                }
+                more = nullptr;
+                for (auto *b : fb->m_choiceColorContent->findChildren<QToolButton *>(u"WebcamChoiceMoreColors"_qs))
+                    if (b->isVisible()) more = b;
+                if (!more)
+                    return details(u"Added popup More colors button missing"_qs);
+                more->click();
+                wait();
+                fullList = fb->m_fullColorPopup
+                        ? fb->m_fullColorPopup->findChild<QListWidget *>(u"CockpitColorListWidget"_qs) : nullptr;
+                if (!fullList)
+                    return details(u"Added popup did not open the full color list"_qs);
+                chooseItem = nullptr;
+                for (int i = 0; i < fullList->count(); ++i) {
+                    if (fullList->item(i)->data(Qt::UserRole).toUInt() == blue->id())
+                        chooseItem = fullList->item(i);
+                }
+                if (!chooseItem)
+                    return details(u"blue is missing from the full color list"_qs);
+                emit fullList->itemClicked(chooseItem);
+                wait();
+                int blueCount = 0;
+                for (auto *l : model->lots())
+                    if (!before.contains(l) && l->color() == blue)
+                        blueCount += l->quantity();
+                if (blueCount != 1 || total() != 1)
+                    fail(u"full color popup did not correct the added lot"_qs);
+            }
+
+            // Color lock prevents changing colors.
+            fb->dismissChoices();
+            m_view->setColorLock(true, red);
+            fb->showChoices({ QuickAddBar::ScanCandidate { first, red, 0.70 } },
+                            QPointF(0.5, 0.5), [](int) {}, false, QImage());
+            wait();
+            if (!fb->m_choices)
+                return details(u"locked popup missing"_qs);
+            if (fb->m_choiceColorContent->isVisible())
+                fail(u"color lock still shows editable swatches"_qs);
+            wheel(fb->m_choiceImages.at(0).button, -120);
+            fb->setChoiceColor(0, blue);
+            if (fb->m_choiceImages.at(0).color.resolve() != red)
+                fail(u"color lock did not preserve the color"_qs);
+            m_view->setColorLock(false);
+
+            // Larger popup, as on a scaled-up Mac display.
+            reset();
+            Config::inst()->setValue(u"Scanner/PopupScale"_qs, 2.0);
+            scan(makeImage(certain->color(), false), certain, 0.98, false);
+            checkCards(u"added-certain-scaled"_qs);
+            saveShot(u"roundi-added-scaled.png"_qs);
+            fb->showChoices({ QuickAddBar::ScanCandidate { first, uncertainColor, 0.70 },
+                              QuickAddBar::ScanCandidate { second, second->defaultColor(), 0.60 } },
+                            QPointF(0.5, 0.5), [](int) {}, false, uncertainImage);
+            wait();
+            checkCards(u"not-sure-scaled"_qs);
+            saveShot(u"roundi-not-sure-scaled.png"_qs);
+            return failures.join(u"\n"_qs);
+        }
+
         if (kind.startsWith(u"replay\n"_qs)) {
             const QStringList f = kind.split(QLatin1Char('\n'));
             if (f.size() != 6)
@@ -13085,7 +13821,7 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
         QWidget *choices = p->window()->findChild<QWidget *>(u"WebcamCandidateChoices"_qs);
         if (!choices || !choices->isVisible())
             return u"pick popup missing"_qs;
-        auto *swatches = choices->findChild<QScrollArea *>(u"WebcamChoiceColors"_qs);
+        auto *swatches = choices->findChild<QWidget *>(u"WebcamChoiceColors"_qs);
         if (!swatches || !swatches->isVisible())
             return u"pick popup color swatches are not visible"_qs;
         int swatchCount = 0;
@@ -13177,7 +13913,7 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
             QWidget *count = popup->findChild<QWidget *>(u"WebcamAutoCountdown"_qs);
             if (!count || !count->isVisible() || count->width() < 20)
                 return u"auto-add countdown is not visible"_qs;
-            auto *popupSwatches = popup->findChild<QScrollArea *>(u"WebcamChoiceColors"_qs);
+            auto *popupSwatches = popup->findChild<QWidget *>(u"WebcamChoiceColors"_qs);
             if (!popupSwatches || !popupSwatches->isVisible())
                 return u"auto-add popup color swatches are not visible"_qs;
             if (fb->m_choiceImages.isEmpty() || !fb->m_choiceImages.at(0).button)

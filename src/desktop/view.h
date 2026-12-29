@@ -284,6 +284,9 @@ public:
     bool stepLotQuantity(BrickLink::Lot *lot, int delta);
     void flashLotRow(BrickLink::Lot *lot, const QString &badgeText = QString());
     void showQuickColorPopup(const QModelIndex &index);
+    static QWidget *showScanColorPopup(View *view, QWidget *anchor, const BrickLink::Item *item,
+                                       const BrickLink::Color *color, const QImage &photo,
+                                       std::function<void(const BrickLink::Color *)> chosen);
 
     enum class FeedbackTone {
         NewPart = 0,
@@ -542,6 +545,8 @@ public:
     ~CockpitColorPickerWidget() override;
 
     void setTarget(View *view, BrickLink::Lot *lot);
+    void setDetachedTarget(View *view, const BrickLink::Item *item, const BrickLink::Color *color,
+                           const QImage &photo, std::function<void(const BrickLink::Color *)> chosen);
     void setCloseOnPick(bool closeOnPick);
     void scrollToCurrentColor();
     void handleTypeToFilter(const QString &text);

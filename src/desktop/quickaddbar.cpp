@@ -1617,6 +1617,7 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
     // Automatic phone scans must keep the user's keyboard focus where it was.
     const bool keepFocus = fromPhone && !chosenCandidate;
     PhoneAddFeedback::Scope phoneFeedback(fromPhone, fromPhone);
+    DesktopScanSound::Scope scanFeedback(!fromPhone);
     phoneFeedback.setKeepFocus(keepFocus);
     selectItem(best.item);
     emit partScanned(best.item, best.color);
@@ -1719,7 +1720,15 @@ void QuickAddBar::applyScannedCandidates(const QVector<ScanCandidate> &candidate
                 view->setLotScanCandidates(addedLot, viewCands, scanPhoto);
                 const double secondScore = (valid.size() >= 2) ? valid.at(1).score : 0.0;
                 if (view->isCockpitMode()) {
-                    if (view->shouldPlayVariantOrLowConfidenceCue(addedLot, best.score, secondScore)) {
+                    bool checkSound = view->shouldPlayVariantOrLowConfidenceCue(addedLot, best.score, secondScore);
+                    if (!fromPhone) {
+                        // A confident desktop add or an explicit pick uses the normal added sound.
+                        // Catalog mold variants alone do not make such an add uncertain.
+                        checkSound = !effectiveBoxNote.isEmpty()
+                                || (!chosenCandidate && (best.score < AutoAddMinimumScore()
+                                    || (secondScore > 0.0 && best.score - secondScore <= 0.10)));
+                    }
+                    if (checkSound) {
                         View::playFeedbackTone(View::FeedbackTone::VariantOrLowConfidence);
                     } else if (const auto *it = addedLot->item()) {
                         const auto *c = view->suggestedColorForLot(addedLot);
