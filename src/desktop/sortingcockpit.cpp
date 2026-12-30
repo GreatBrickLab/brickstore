@@ -13445,6 +13445,101 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
             return { };
         }
 
+        if (kind.startsWith(u"roundm-"_qs)) {
+            const QString mode = kind.mid(7);
+            const auto *whole = BrickLink::core()->item('P', "14716");
+            const auto *other = BrickLink::core()->item('P', "4519");
+            const auto *black = BrickLink::core()->color(11);
+            const auto *white = BrickLink::core()->color(1);
+            const auto *dbg = BrickLink::core()->color(85);
+            const auto *dg = BrickLink::core()->color(10);
+            if (!whole || !other || !black || !white || !dbg || !dg)
+                return u"round m test catalog item missing"_qs;
+            const BrickLink::Color *left = black;
+            const BrickLink::Color *right = black;
+            const BrickLink::Item *secondItem = whole;
+            double firstScore = 0.83, secondScore = 0.61;
+            int wanted = 2;
+            bool wantFlag = false;
+            QString wantGuard = u"ok"_qs;
+            if (mode == u"weak-different"_qs) {
+                secondItem = other;
+                firstScore = 0.84;
+                secondScore = 0.58;
+                wantFlag = true;
+            } else if (mode == u"confident-different"_qs) {
+                secondItem = other;
+                firstScore = 0.90;
+                secondScore = 0.95;
+                wanted = 1;
+                wantGuard = u"different_part"_qs;
+            } else if (mode == u"black-white"_qs) {
+                right = white;
+                firstScore = 0.91;
+                secondScore = 0.93;
+                wanted = 1;
+                wantGuard = u"color"_qs;
+            } else if (mode == u"dbg-dg"_qs) {
+                left = dbg;
+                right = dg;
+                firstScore = 0.91;
+                secondScore = 0.90;
+                wantFlag = true;
+            } else if (mode != u"same-low"_qs) {
+                return u"unknown round m mode"_qs;
+            }
+            Config::inst()->setValue(u"Scanner/AutoAddThresholdPercent"_qs, 85);
+            auto batch = std::make_shared<BoxBatch>();
+            batch->original = resultFor(whole, left, 0.88);
+            batch->generation = BrickLink::Database::generation();
+            batch->count = 2;
+            batch->splitParts = 0;
+            batch->guard = int(Scanner::BoxSimilarity::CountGuard::Allowed);
+            for (int i = 0; i < 2; ++i) {
+                BoxRecognition rec;
+                rec.done = true;
+                rec.item = SavedItem(i == 0 ? whole : secondItem);
+                const auto *co = i == 0 ? left : right;
+                rec.color = SavedColor(co);
+                rec.recognizedColor = SavedColor(co);
+                rec.photoColor = co->color();
+                rec.score = i == 0 ? firstScore : secondScore;
+                batch->recognitions.append(rec);
+                batch->blobGroups.append(i);
+            }
+            SingleScan scan;
+            scan.photo = image;
+            scan.boxPhoto = image;
+            scan.target = View::ScanTarget(m_view);
+            scan.point = true;
+            scan.webcam = true;
+            scan.boxAnalyzed = true;
+            scan.boxBatch = batch;
+            completeBoxScan(scan);
+            const SingleScan completed = m_completedBoxScan;
+            if (completed.boxAddCount != wanted)
+                return u"round m expected count "_qs + QString::number(wanted)
+                        + u", got "_qs + QString::number(completed.boxAddCount)
+                        + u": "_qs + completed.boxDecision + u" "_qs + completed.boxDiagnostic;
+            if (!completed.boxDiagnostic.contains(u" guard="_qs + wantGuard))
+                return u"round m expected guard="_qs + wantGuard + u": "_qs + completed.boxDiagnostic;
+            if (wanted == 2 && completed.boxItem.resolve() != whole)
+                return u"round m did not use the whole-box part: "_qs + completed.boxDecision;
+            if (wanted == 2 && mode != u"same-low"_qs && completed.boxColorUncertain != wantFlag)
+                return u"round m color-uncertain flag mismatch: "_qs + completed.boxDecision;
+            resumeBoxScan(completed);
+            if (wanted == 2) {
+                if (total() != 2)
+                    return details(u"round m added the wrong quantity"_qs);
+                fb->undo(QPointF(0.5, 0.5));
+                if (total() != 0)
+                    return details(u"one Undo did not remove the round m add"_qs);
+            } else if (total() > 1) {
+                return details(u"round m guard case added more than one"_qs);
+            }
+            return { };
+        }
+
         if (kind.startsWith(u"colorgroup-"_qs)) {
             const QString mode = kind.mid(11);
             const auto *part = BrickLink::core()->item('P', "3001");
@@ -15605,6 +15700,41 @@ bool boxAssignedPairGroups(const BrickLink::Color *a, const BrickLink::Color *b,
     return true;
 }
 
+// Round m: colors only block a brush multi-add when they are clearly different.
+// Clearly different means the catalog colors are more than 25 apart in Lab, or both
+// samples have real chroma (C* of at least 15) and their hues differ by 15 degrees or more.
+// Closer shades, such as Dark Bluish Gray and Dark Gray, add together and are flagged.
+constexpr double BoxClearColorDeltaE = 25.0;
+constexpr double BoxClearHueDegrees = 15.0;
+
+bool boxSamplesClearlyDiffer(const QColor &a, const QColor &b)
+{
+    if (!a.isValid() || !b.isValid())
+        return false;
+    if (View::labDeltaE(a, b) > BoxClearColorDeltaE)
+        return true;
+    double l1, a1, b1, l2, a2, b2;
+    boxSampleLab(a, l1, a1, b1);
+    boxSampleLab(b, l2, a2, b2);
+    if (std::hypot(a1, b1) < BoxPhotoHueMinChroma || std::hypot(a2, b2) < BoxPhotoHueMinChroma)
+        return false;
+    double h1 = std::atan2(b1, a1) * 180.0 / 3.14159265358979323846;
+    double h2 = std::atan2(b2, a2) * 180.0 / 3.14159265358979323846;
+    double dh = std::abs(h1 - h2);
+    if (dh > 180.0)
+        dh = 360.0 - dh;
+    return dh >= BoxClearHueDegrees;
+}
+
+bool boxColorsClearlyDiffer(const BrickLink::Color *a, const BrickLink::Color *b)
+{
+    if (!a || !b || a == b)
+        return false;
+    if (a->id() == 0 || b->id() == 0)
+        return false;
+    return boxSamplesClearlyDiffer(a->color(), b->color());
+}
+
 // Determine the visible color without letting a color lock hide a different physical color.
 const BrickLink::Color *boxBlobColor(const BrickLink::Item *item, const QColor &sample,
                                      const BrickLink::Color *recognized)
@@ -15881,6 +16011,8 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
     }
     const int count = batch->count;
     bool low = false, differ = false, uncertainColor = false;
+    bool clearColorSplit = false;
+    bool confidentDifferentPart = false;
     const BrickLink::Item *item = nullptr;
     const BrickLink::Color *color = nullptr;
     const double threshold = ScanScores::threshold();
@@ -16135,9 +16267,16 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
             if (!item) {
                 item = it;
                 color = co;
-            } else if (it != item || !boxCatalogColorsGroup(color, co)) {
+            } else if (it != item) {
+                // Round m: a blob named as another part blocks only when it is confident.
+                if (rec.score >= threshold) {
+                    differ = true;
+                    confidentDifferentPart = true;
+                }
+            } else if (boxColorsClearlyDiffer(color, co)) {
                 differ = true;
-            } else if (co != color) {
+                clearColorSplit = true;
+            } else if (co != color || !boxCatalogColorsGroup(color, co)) {
                 mixedCatalogColors = true;
             }
         }
@@ -16149,8 +16288,16 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
             const bool assignedGroup = firstAssigned && assigned && firstAssigned->id() != 0 && assigned->id() != 0
                     && boxAssignedPairGroups(firstAssigned, assigned, firstRec.photoColor, rec.photoColor);
             if (!assignedGroup && !boxPhotoColorsGroup(firstRec.photoColor, rec.photoColor)
-                    && !recognizedColorsAgree)
-                differ = true;
+                    && !recognizedColorsAgree) {
+                // Round m: near shades are flagged, not blocked.
+                if (boxSamplesClearlyDiffer(firstRec.photoColor, rec.photoColor)
+                        || boxColorsClearlyDiffer(firstAssigned, assigned)) {
+                    differ = true;
+                    clearColorSplit = true;
+                } else {
+                    mixedCatalogColors = true;
+                }
+            }
         }
         const auto *initial = topBoxMatch(batch->original);
         if (initial && item && initial->item != item && initial->score >= threshold)
@@ -16196,9 +16343,16 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
             if (!seenItem) {
                 seenItem = it;
                 seenColor = co;
-            } else if (seenItem != it || (seenColor && co && !boxCatalogColorsGroup(seenColor, co))) {
+            } else if (seenItem != it) {
+                // Round m: a blob named as another part blocks only when it is confident.
+                if (std::isfinite(rec.score) && rec.score >= threshold) {
+                    differ = true;
+                    confidentDifferentPart = true;
+                }
+            } else if (seenColor && co && boxColorsClearlyDiffer(seenColor, co)) {
                 differ = true;
-            } else if (seenColor && co && seenColor != co) {
+                clearColorSplit = true;
+            } else if (seenColor && co && (seenColor != co || !boxCatalogColorsGroup(seenColor, co))) {
                 mixedCatalogColors = true;
             }
         }
@@ -16214,7 +16368,9 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
     // Fallback: the whole box is confident and the blobs look alike, but blob
     // recognition was weak, empty, or left the color uncertain.
     bool wholeBoxFallback = false;
-    if ((low || uncertainColor || !item || !color) && current && !batch->timedOut && count >= 2
+    // Round m: also runs when a weak blob named another part, and accepts blobs of any score.
+    if ((low || differ || uncertainColor || !item || !color) && !confidentDifferentPart
+            && current && !batch->timedOut && count >= 2
             && wholeMatch && wholeMatch->item && std::isfinite(wholeMatch->score)
             && wholeMatch->score >= threshold
             && Guard(batch->guard) == Guard::Allowed
@@ -16227,20 +16383,20 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
         bool havePhoto = false;
         for (const auto &rec : std::as_const(batch->recognitions)) {
             const auto *it = rec.item.resolve();
-            if (it && it != wholeItem && std::isfinite(rec.score) && rec.score >= minimumBlob)
+            if (it && it != wholeItem && std::isfinite(rec.score) && rec.score >= threshold)
                 confidentDifferent = true;
             const auto *co = rec.color.resolve();
             if (co && co->id() != 0) {
                 if (!firstAssigned)
                     firstAssigned = co;
-                else if (!boxCatalogColorsGroup(firstAssigned, co))
+                else if (boxColorsClearlyDiffer(firstAssigned, co))
                     colorsOk = false;
             }
             if (rec.photoColor.isValid()) {
                 if (!havePhoto) {
                     firstPhoto = rec.photoColor;
                     havePhoto = true;
-                } else if (!boxPhotoColorsGroup(firstPhoto, rec.photoColor)) {
+                } else if (boxSamplesClearlyDiffer(firstPhoto, rec.photoColor)) {
                     colorsOk = false;
                 }
             }
@@ -16248,6 +16404,8 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
         const auto *wholeColor = batch->original.colors.isEmpty() ? nullptr : batch->original.colors.first().color;
         if (m_view && m_view->isColorLockEnabled() && wholeColor != m_view->lockedColor())
             colorsOk = false;
+        if (!colorsOk)
+            clearColorSplit = true;
         if (!confidentDifferent && colorsOk && wholeColor && wholeColor->id() != 0) {
             item = wholeItem;
             color = wholeColor;
@@ -16340,6 +16498,18 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
         if (bestColor)
             scan.boxPickColor = SavedColor(bestColor);
         scan.boxColorUncertain = true;
+    }
+    {
+        QString guardName = QStringLiteral("ok");
+        if (scan.boxAddCount < 2) {
+            if (confidentDifferentPart || (differ && !clearColorSplit))
+                guardName = QStringLiteral("different_part");
+            else if (clearColorSplit)
+                guardName = QStringLiteral("color");
+            else if (guard != Guard::Allowed)
+                guardName = QStringLiteral("shape");
+        }
+        scan.boxDiagnostic += QStringLiteral(" guard=") + guardName;
     }
     m_completedBoxScan = scan;
 }
