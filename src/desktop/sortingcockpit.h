@@ -604,8 +604,16 @@ private:
         QColor photoColor;
         bool done = false;
     };
+    struct BoxCropInfo {
+        int width = 0;
+        int height = 0;
+        bool padded = false;
+        bool upscaled = false;
+        int foregroundPixels = 0;
+    };
     struct BoxBatch {
         Scanner::Core::DetailedScanResult original;
+        QVector<BoxCropInfo> cropInfo;
         // BrickLink pointers are valid only for the database generation that started the batch.
         quint32 generation = 0;
         QVector<BoxRecognition> recognitions;
@@ -619,6 +627,7 @@ private:
         double combinedConfidence = -1;
         bool timedOut = false;
         bool reused = false;
+        bool failedRequest = false;
     };
     struct SingleScan {
         QImage photo;

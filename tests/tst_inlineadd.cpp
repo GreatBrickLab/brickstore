@@ -10946,6 +10946,45 @@ for (QWidget *w : QApplication::topLevelWidgets()) {
 #endif
     }
 
+    void testRoundKBlobFallback_data()
+    {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("empty-blobs") << u"empty"_qs;
+        QTest::newRow("uncertain-color") << u"uncertain"_qs;
+        QTest::newRow("different-shapes") << u"shapes"_qs;
+        QTest::newRow("confident-different-part") << u"different"_qs;
+    }
+
+    void testRoundKBlobFallback()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        QFETCH(QString, mode);
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(100);
+        const QString result = inspector->testScannerRoundA(u"boxMulti-fallback-"_qs + mode);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
     void testRoundJBrushColorGroup_data()
     {
         QTest::addColumn<QString>("mode");
@@ -11214,7 +11253,7 @@ for (QWidget *w : QApplication::topLevelWidgets()) {
         QTest::newRow("n-pair-plain-apart-exact") << u"n-pair-plain-apart"_qs << u"exact"_qs << 2 << 2;
         QTest::newRow("n-pair-plain-apart-below") << u"n-pair-plain-apart"_qs << u"below"_qs << 1 << 2;
         QTest::newRow("n-pair-busy-scaled-different") << u"n-pair-busy-scaled"_qs << u"different"_qs << 1 << 2;
-        QTest::newRow("n-pair-busy-scaled-bloblow") << u"n-pair-busy-scaled"_qs << u"bloblow"_qs << 1 << 2;
+        QTest::newRow("n-pair-busy-scaled-bloblow") << u"n-pair-busy-scaled"_qs << u"bloblow"_qs << 2 << 2;
     }
 
     void testBoxMultiRealisticImages()

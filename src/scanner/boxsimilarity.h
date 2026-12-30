@@ -19,6 +19,9 @@ struct Blob {
     QColor color;
     QImage normalized;
     QImage crop;
+    bool cropPadded = false;
+    bool cropUpscaled = false;
+    int foregroundPixels = 0;
 };
 
 inline double distance(QRgb a, QRgb b)
@@ -125,17 +128,21 @@ inline Blob describe(const QImage &source, const MultiPartSegmenter::Result &seg
 
     // Isolate this blob so neighboring parts inside the padding are not sent with it.
     const QRect padded = part.paddedBox.intersected(image.rect());
+    b.cropPadded = padded != tight;
     b.crop = QImage(padded.size(), QImage::Format_RGB32);
     b.crop.fill(seg.estimatedBackground);
     for (int y = tight.top(); y <= tight.bottom(); ++y) {
         for (int x = tight.left(); x <= tight.right(); ++x) {
             const QRgb p = image.pixel(x, y);
-            if (foreground(x, y, p))
+            if (foreground(x, y, p)) {
                 b.crop.setPixel(x - padded.left(), y - padded.top(), p);
+                ++b.foregroundPixels;
+            }
         }
     }
     if (!seg.labels.isNull() && !b.crop.isNull()
             && std::max(b.crop.width(), b.crop.height()) < 224) {
+        b.cropUpscaled = true;
         const double factor = 224.0 / double(std::max(b.crop.width(), b.crop.height()));
         b.crop = b.crop.scaled(std::max(1, int(std::lround(b.crop.width() * factor))),
                                std::max(1, int(std::lround(b.crop.height() * factor))),

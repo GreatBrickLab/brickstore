@@ -13218,6 +13218,134 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
             return { };
         }
 
+        if (kind.startsWith(u"fallback-"_qs)) {
+            const QString mode = kind.mid(9);
+            const auto *whole = BrickLink::core()->item('P', mode == u"uncertain"_qs ? "34103" : "2431");
+            const auto *other = BrickLink::core()->item('P', "59233");
+            const auto *shade = BrickLink::core()->color(mode == u"uncertain"_qs ? 48 : 103);
+            if (!whole || !other || !shade)
+                return u"fallback test catalog item missing"_qs;
+            auto batch = std::make_shared<BoxBatch>();
+            batch->original = resultFor(whole, shade, 0.87);
+            batch->generation = BrickLink::Database::generation();
+            batch->count = 3;
+            batch->splitParts = 0;
+            batch->guard = int(Scanner::BoxSimilarity::CountGuard::Allowed);
+            if (mode == u"shapes"_qs)
+                batch->guard = int(Scanner::BoxSimilarity::CountGuard::Shape);
+            for (int i = 0; i < 3; ++i) {
+                BoxRecognition rec;
+                rec.done = true;
+                rec.photoColor = shade->color();
+                if (mode == u"empty"_qs) {
+                    if (i == 0) {
+                        rec.item = SavedItem(other);
+                        rec.score = 0.51;
+                        rec.color = SavedColor(shade);
+                    } else {
+                        rec.score = 0.0;
+                    }
+                } else if (mode == u"uncertain"_qs) {
+                    rec.item = SavedItem(whole);
+                    rec.score = i == 0 ? 0.70 : 0.86;
+                    rec.color = SavedColor();
+                    rec.photoColor = QColor();
+                } else if (mode == u"shapes"_qs) {
+                    rec.item = SavedItem(whole);
+                    rec.score = 0.40;
+                } else if (mode == u"different"_qs) {
+                    rec.item = SavedItem(i == 2 ? other : whole);
+                    rec.score = i == 2 ? 0.90 : 0.88;
+                    rec.color = SavedColor(shade);
+                } else {
+                    return u"unknown fallback mode"_qs;
+                }
+                batch->recognitions.append(rec);
+                batch->blobGroups.append(i);
+            }
+            SingleScan scan;
+            scan.photo = image;
+            scan.boxPhoto = image;
+            scan.target = View::ScanTarget(m_view);
+            scan.point = true;
+            scan.webcam = true;
+            scan.boxAnalyzed = true;
+            scan.boxBatch = batch;
+            completeBoxScan(scan);
+            const SingleScan completed = m_completedBoxScan;
+            const int wanted = (mode == u"empty"_qs || mode == u"uncertain"_qs) ? 3 : 1;
+            if (completed.boxAddCount != wanted)
+                return u"fallback expected count "_qs + QString::number(wanted)
+                        + u", got "_qs + QString::number(completed.boxAddCount)
+                        + u": "_qs + completed.boxDecision;
+            if (wanted == 3 && completed.boxItem.resolve() != whole)
+                return u"fallback did not use the whole-box part"_qs;
+            if (wanted == 3 && !completed.boxColorUncertain
+                    && !completed.boxDecision.contains(u"whole_box_fallback"_qs)
+                    && completed.boxAddCount == 3 && mode == u"empty"_qs)
+                return u"fallback add was not marked color-uncertain"_qs;
+            if (wanted == 3 && mode == u"uncertain"_qs && completed.boxAddCount != 3)
+                return u"uncertain color case did not add 3"_qs;
+            if (wanted == 3 && (!completed.boxColorUncertain
+                    || completed.boxDecision != u"add_3_whole_box_fallback"_qs))
+                return u"fallback add was not marked uncertain"_qs;
+            if (mode == u"empty"_qs) {
+                // Exercise the response path with two pending blobs; the last response
+                // is deliberately left pending so this diagnostic check adds nothing.
+                auto pending = std::make_shared<BoxBatch>();
+                pending->original = batch->original;
+                pending->generation = batch->generation;
+                pending->count = 3;
+                pending->blobGroups = { 0, 1, 1 };
+                pending->recognitions.resize(3);
+                BoxCropInfo info;
+                info.width = 224;
+                info.height = 112;
+                info.padded = true;
+                info.upscaled = true;
+                info.foregroundPixels = 500;
+                pending->cropInfo = { info, info, info };
+                pending->requestIndex.insert(0xfffe0001u, 1);
+                SingleScan waiting = scan;
+                waiting.boxBatch = pending;
+                m_singleWebcamScans.insert(0xfffe0001u, waiting);
+                const QString logName = ScanScores::logPath() + u".empty-blobs.log"_qs;
+                const qint64 logBefore = QFileInfo(logName).size();
+                Scanner::Core::DetailedScanResult unresolved;
+                Scanner::Core::DetailedItemMatch raw {};
+                raw.score = 0.37;
+                unresolved.items.append(raw);
+                finishBoxRequest(0xfffe0001u, unresolved);
+                m_singleWebcamScans.remove(0xfffe0001u);
+                QFile log(logName);
+                if (!log.open(QIODevice::ReadOnly) || !log.seek(logBefore))
+                    return u"empty blob diagnostic log was not written"_qs;
+                const auto lines = log.readAll().split(char(10));
+                int logged = 0;
+                for (const auto &line : lines) {
+                    if (line.isEmpty())
+                        continue;
+                    ++logged;
+                    if (!line.contains("crop_width=224 crop_height=112 padded=1 upscaled=1")
+                            || !line.contains("candidates=1 top_raw_score=0.37"))
+                        return QString::fromUtf8(line);
+                }
+                if (logged != 2)
+                    return u"expected one diagnostic line for each empty blob"_qs;
+            }
+            resumeBoxScan(completed);
+            if (wanted == 3) {
+                if (total() != 3)
+                    return details(u"fallback added the wrong quantity"_qs);
+                fb->undo(QPointF(0.5, 0.5));
+                if (total() != 0)
+                    return details(u"one Undo did not remove the fallback add"_qs);
+            } else if (total() > 1) {
+                return details(u"guard case added more than one"_qs);
+            }
+            return { };
+        }
+
         if (kind.startsWith(u"colorgroup-"_qs)) {
             const QString mode = kind.mid(11);
             const auto *part = BrickLink::core()->item('P', "3001");
@@ -13328,14 +13456,14 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
                 QPainter painter(&source);
                 painter.fillRect(QRect(18, 12, 40, 32), QColor(180, 40, 40));
             }
-            const int before = s_scanCardPictureComputes;
+            const int cacheBefore = s_scanCardPictureComputes;
             const QPixmap a = scanCardPicture(source, QSize(64, 40));
             const int afterFirst = s_scanCardPictureComputes;
             const QPixmap b = scanCardPicture(source, QSize(64, 40));
             const int afterSecond = s_scanCardPictureComputes;
             if (a.isNull() || b.isNull())
                 return u"card picture cache returned an empty picture"_qs;
-            if (afterFirst != before + 1)
+            if (afterFirst != cacheBefore + 1)
                 return u"first card picture was not computed"_qs;
             if (afterSecond != afterFirst)
                 return u"layout recomputed the card picture"_qs;
@@ -13360,9 +13488,9 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
                               << "null" << miss.isNull();
             if (!fb->m_choices) {
                 const auto *item = BrickLink::core()->item('P', "3001");
-                const auto *red = BrickLink::core()->color(5);
-                if (item && red)
-                    fb->showChoices({ QuickAddBar::ScanCandidate { item, red, 0.9 } },
+                const auto *cacheRed = BrickLink::core()->color(5);
+                if (item && cacheRed)
+                    fb->showChoices({ QuickAddBar::ScanCandidate { item, cacheRed, 0.9 } },
                                     QPointF(0.5, 0.5), [](int) {}, false, QImage());
                 QCoreApplication::processEvents();
             }
@@ -15184,6 +15312,66 @@ const BrickLink::Color *boxBlobColor(const BrickLink::Item *item, const QColor &
 
 }
 
+// Record why an individual blob produced no usable part. Stored beside scan-scores.csv.
+template <typename Crops>
+void logEmptyBoxRecognition(const QVector<int> &blobGroups, int group,
+                            const QString &reason, const Scanner::Core::DetailedScanResult &result,
+                            const Crops &crops)
+{
+    const int candidates = int(result.items.size() + result.extraAlternates.size());
+    bool haveScore = false;
+    double topRaw = 0;
+    auto consider = [&](const QVector<Scanner::Core::DetailedItemMatch> &matches) {
+        for (const auto &match : matches) {
+            if (std::isfinite(match.score) && (!haveScore || match.score > topRaw)) {
+                topRaw = match.score;
+                haveScore = true;
+            }
+        }
+    };
+    consider(result.items);
+    consider(result.extraAlternates);
+
+    QByteArray data;
+    for (int i = 0; i < blobGroups.size(); ++i) {
+        if (blobGroups.at(i) != group)
+            continue;
+        QString line = QDateTime::currentDateTime().toString(Qt::ISODateWithMs)
+                + QStringLiteral(" blob_empty blob=") + QString::number(i + 1)
+                + QStringLiteral(" group=") + QString::number(group + 1)
+                + QStringLiteral(" reason=") + reason;
+        if (i < crops.size()) {
+            const auto &crop = crops.at(i);
+            line += QStringLiteral(" crop_width=") + QString::number(crop.width)
+                    + QStringLiteral(" crop_height=") + QString::number(crop.height)
+                    + QStringLiteral(" padded=") + QString::number(crop.padded ? 1 : 0)
+                    + QStringLiteral(" upscaled=") + QString::number(crop.upscaled ? 1 : 0)
+                    + QStringLiteral(" foreground_pixels=") + QString::number(crop.foregroundPixels);
+        } else {
+            line += QStringLiteral(" crop_width=0 crop_height=0 padded=0 upscaled=0 foreground_pixels=0");
+        }
+        line += QStringLiteral(" candidates=") + QString::number(candidates)
+                + QStringLiteral(" top_raw_score=")
+                + (haveScore ? QString::number(topRaw, 'g', 6) : QStringLiteral("none"));
+        data += line.toUtf8() + '\n';
+    }
+    if (data.isEmpty())
+        return;
+    const QString scores = ScanScores::logPath();
+    const QString path = QFileInfo(scores).absolutePath() + QLatin1Char('/')
+            + (qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS")
+               ? QStringLiteral("scan-empty-blobs.log")
+               : QFileInfo(scores).fileName() + QStringLiteral(".empty-blobs.log"));
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    if (file.size() > 2 * 1024 * 1024)
+        (void) file.open(QIODevice::WriteOnly | QIODevice::Truncate);
+    else
+        (void) file.open(QIODevice::WriteOnly | QIODevice::Append);
+    if (file.isOpen())
+        file.write(data);
+}
+
 bool CockpitInspectorWidget::beginBoxAnalysis(SingleScan &scan, const Scanner::Core::DetailedScanResult &result)
 {
     scan.boxAnalyzed = true;
@@ -15270,6 +15458,16 @@ bool CockpitInspectorWidget::beginBoxAnalysis(SingleScan &scan, const Scanner::C
     batch->recognitions.resize(groups.size());
     for (int i = 0; i < groups.size(); ++i)
         batch->recognitions[i].photoColor = groups.at(i).color;
+    for (int i = 0; i < blobs.size(); ++i) {
+        const auto &sent = groups.at(blobGroups.at(i));
+        BoxCropInfo info;
+        info.width = sent.crop.isNull() ? 0 : sent.crop.width();
+        info.height = sent.crop.isNull() ? 0 : sent.crop.height();
+        info.padded = sent.cropPadded;
+        info.upscaled = sent.cropUpscaled;
+        info.foregroundPixels = sent.foregroundPixels;
+        batch->cropInfo.append(info);
+    }
 
     scan.boxBatch = batch;
     scan.boxAddCount = 1;
@@ -15320,6 +15518,8 @@ bool CockpitInspectorWidget::beginBoxAnalysis(SingleScan &scan, const Scanner::C
     for (int i = 0; i < groups.size(); ++i) {
         if (ids[i] == 0) {
             batch->recognitions[i].done = true;
+            logEmptyBoxRecognition(batch->blobGroups, i, QStringLiteral("not_started"),
+                                   Scanner::Core::DetailedScanResult { }, batch->cropInfo);
         } else {
             batch->requests.append(ids[i]);
             batch->requestIndex.insert(ids[i], i);
@@ -15679,6 +15879,54 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
         if (shapeOverridden || guard != Guard::Cut || differ || low)
             guard = Guard::Allowed;
     }
+    // Fallback: the whole box is confident and the blobs look alike, but blob
+    // recognition was weak, empty, or left the color uncertain.
+    bool wholeBoxFallback = false;
+    if ((low || uncertainColor || !item || !color) && current && !batch->timedOut && count >= 2
+            && wholeMatch && wholeMatch->item && std::isfinite(wholeMatch->score)
+            && wholeMatch->score >= threshold
+            && Guard(batch->guard) == Guard::Allowed
+            && (batch->splitParts == 0 || Guard(batch->guard) == Guard::Allowed)) {
+        const BrickLink::Item *wholeItem = wholeMatch->item;
+        bool confidentDifferent = false;
+        bool colorsOk = true;
+        const BrickLink::Color *firstAssigned = nullptr;
+        QColor firstPhoto;
+        bool havePhoto = false;
+        for (const auto &rec : std::as_const(batch->recognitions)) {
+            const auto *it = rec.item.resolve();
+            if (it && it != wholeItem && std::isfinite(rec.score) && rec.score >= minimumBlob)
+                confidentDifferent = true;
+            const auto *co = rec.color.resolve();
+            if (co && co->id() != 0) {
+                if (!firstAssigned)
+                    firstAssigned = co;
+                else if (!boxCatalogColorsGroup(firstAssigned, co))
+                    colorsOk = false;
+            }
+            if (rec.photoColor.isValid()) {
+                if (!havePhoto) {
+                    firstPhoto = rec.photoColor;
+                    havePhoto = true;
+                } else if (!boxPhotoColorsGroup(firstPhoto, rec.photoColor)) {
+                    colorsOk = false;
+                }
+            }
+        }
+        const auto *wholeColor = batch->original.colors.isEmpty() ? nullptr : batch->original.colors.first().color;
+        if (m_view && m_view->isColorLockEnabled() && wholeColor != m_view->lockedColor())
+            colorsOk = false;
+        if (!confidentDifferent && colorsOk && wholeColor && wholeColor->id() != 0) {
+            item = wholeItem;
+            color = wholeColor;
+            low = false;
+            differ = false;
+            uncertainColor = false;
+            wholeBoxFallback = true;
+            scan.boxColorUncertain = true;
+            guard = Guard::Allowed;
+        }
+    }
     if (!low && !differ && item && color && count >= 2 && guard == Guard::Allowed) {
         bool usedRelaxed = false;
         for (const auto &rec : std::as_const(batch->recognitions)) {
@@ -15707,7 +15955,9 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
         scan.boxColor = SavedColor(color);
         scan.boxNote.clear();
         scan.boxDecision = QStringLiteral("add_%1").arg(count);
-        if (shapeOverridden && usedRelaxed)
+        if (wholeBoxFallback)
+            scan.boxDecision += QStringLiteral("_whole_box_fallback");
+        else if (shapeOverridden && usedRelaxed)
             scan.boxDecision += QStringLiteral("_separate_same_part_relaxed_confidence");
         else if (shapeOverridden)
             scan.boxDecision += QStringLiteral("_separate_same_part");
@@ -15774,6 +16024,16 @@ void CockpitInspectorWidget::finishBoxRequest(uint scanId, const Scanner::Core::
     if (index >= 0 && index < batch->recognitions.size()) {
         auto &rec = batch->recognitions[index];
         rec.done = true;
+        if (batch->generation != BrickLink::Database::generation()) {
+            logEmptyBoxRecognition(batch->blobGroups, index, QStringLiteral("catalog_changed"),
+                                   result, batch->cropInfo);
+        } else if (!topBoxMatch(result)) {
+            logEmptyBoxRecognition(batch->blobGroups, index,
+                                   batch->failedRequest ? QStringLiteral("request_failed")
+                                                        : QStringLiteral("no_match"),
+                                   result, batch->cropInfo);
+        }
+        batch->failedRequest = false;
         if (batch->generation == BrickLink::Database::generation()) {
             if (const auto *top = topBoxMatch(result)) {
                 const auto *recognized = result.colors.isEmpty() ? nullptr : result.colors.first().color;
@@ -16163,6 +16423,7 @@ void CockpitInspectorWidget::onDetailedScanFailed(uint scanId, const QString &er
 {
 #if defined(BS_HAS_QT_MULTIMEDIA)
     if (m_singleWebcamScans.contains(scanId) && m_singleWebcamScans.value(scanId).boxBatch) {
+        m_singleWebcamScans.value(scanId).boxBatch->failedRequest = true;
         finishBoxRequest(scanId, Scanner::Core::DetailedScanResult {});
         return;
     }
@@ -16392,11 +16653,15 @@ void CockpitInspectorWidget::updateWebcamScanTimeout()
                     resetShutterBadge();
                     continue;
                 }
-                for (auto &rec : expired.boxBatch->recognitions) {
+                for (int timedOutIndex = 0; timedOutIndex < expired.boxBatch->recognitions.size(); ++timedOutIndex) {
+                    auto &rec = expired.boxBatch->recognitions[timedOutIndex];
                     if (!rec.done) {
                         rec.done = true;
                         rec.score = 0;
                         expired.boxBatch->timedOut = true;
+                        logEmptyBoxRecognition(expired.boxBatch->blobGroups, timedOutIndex,
+                                               QStringLiteral("timeout"), Scanner::Core::DetailedScanResult { },
+                                               expired.boxBatch->cropInfo);
                     }
                 }
                 completeBoxScan(expired);
