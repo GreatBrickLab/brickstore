@@ -10961,6 +10961,51 @@ for (QWidget *w : QApplication::topLevelWidgets()) {
 #endif
     }
 
+    void testRoundOCountingOrder_data()
+    {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("order-90-then-58") << u"order-90-58"_qs;
+        QTest::newRow("order-58-then-90") << u"order-58-90"_qs;
+        QTest::newRow("shape-80-78") << u"shape-80-78"_qs;
+        QTest::newRow("shape-78-80") << u"shape-78-80"_qs;
+        QTest::newRow("weak-parts-80-78-allowed") << u"weak-parts-80-78"_qs;
+        QTest::newRow("same-low-83-61") << u"same-low"_qs;
+        QTest::newRow("weak-different-4519-58") << u"weak-different"_qs;
+        QTest::newRow("confident-different-95") << u"confident-different"_qs;
+        QTest::newRow("black-white") << u"black-white"_qs;
+        QTest::newRow("dbg-dg") << u"dbg-dg"_qs;
+    }
+
+    void testRoundOCountingOrder()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        QFETCH(QString, mode);
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(100);
+        const QString result = inspector->testScannerRoundA(u"boxMulti-roundo-"_qs + mode);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
     void testRoundMWholeBoxTrust_data()
     {
         QTest::addColumn<QString>("mode");
