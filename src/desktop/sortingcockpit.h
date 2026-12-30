@@ -638,6 +638,7 @@ private:
         QString boxNote {};
         SavedItem boxItem {};
         SavedColor boxColor {};
+        bool boxColorUncertain = false;
         std::shared_ptr<BoxBatch> boxBatch {};
         QString boxDiagnostic {};
         QString boxDecision {};

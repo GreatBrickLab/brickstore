@@ -10946,6 +10946,92 @@ for (QWidget *w : QApplication::topLevelWidgets()) {
 #endif
     }
 
+    void testRoundJBrushColorGroup_data()
+    {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("dbg-dg") << u"dbg-dg"_qs;
+        QTest::newRow("lbg-lg") << u"lbg-lg"_qs;
+        QTest::newRow("white-black") << u"white-black"_qs;
+        QTest::newRow("red-blue") << u"red-blue"_qs;
+        QTest::newRow("mixed-uncertain") << u"dbg-dg"_qs;
+        QTest::newRow("same-color-drift") << u"same-drift"_qs;
+        QTest::newRow("r-different") << u"r-different"_qs;
+    }
+
+    void testRoundJBrushColorGroup()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        QFETCH(QString, mode);
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(100);
+        QString result;
+        if (mode == u"r-different"_qs) {
+            QString dir = qEnvironmentVariable("BRICKSTORE_TEST_BOX_FIXTURES");
+            if (dir.isEmpty()) {
+                const QString found = QFINDTESTDATA("fixtures/box-scan/r-different.jpg");
+                if (!found.isEmpty())
+                    dir = QFileInfo(found).absolutePath();
+            }
+            if (dir.isEmpty())
+                dir = QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir().filePath(u"fixtures/box-scan"_qs);
+            const QString path = QDir(dir).filePath(u"r-different.jpg"_qs);
+            result = inspector->testScannerRoundA(
+                    u"boxMulti-real|normal|1|2|"_qs + path);
+        } else {
+            result = inspector->testScannerRoundA(u"boxMulti-colorgroup-"_qs + mode);
+        }
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
+    void testRoundJPopupPictureCache()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(100);
+        const QString result = inspector->testScannerRoundA(u"boxMulti-picture-cache"_qs);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
     void testRoundIScanPopup()
     {
 #if defined(BS_HAS_QT_MULTIMEDIA)

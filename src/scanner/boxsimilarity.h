@@ -45,19 +45,67 @@ inline Blob describe(const QImage &source, const MultiPartSegmenter::Result &seg
         return distance(p, bg) > threshold;
     };
 
-    std::vector<int> rs, gs, bs;
-    const int step = std::max(1, std::max(image.width(), image.height()) / 800);
-    for (int y = tight.top(); y <= tight.bottom(); y += step) {
-        for (int x = tight.left(); x <= tight.right(); x += step) {
+    // Sample the inside of the blob, away from edges, then drop a minority of
+    // shadow and glare pixels so lighting does not rename the same catalog color.
+    const int bw = std::max(1, tight.width());
+    const int bh = std::max(1, tight.height());
+    const int step = std::max(1, std::max(bw, bh) / 160);
+    const int mw = (bw + step - 1) / step;
+    const int mh = (bh + step - 1) / step;
+    std::vector<char> fg(size_t(mw * mh), 0);
+    std::vector<QRgb> pixels(size_t(mw * mh), 0);
+    for (int iy = 0; iy < mh; ++iy) {
+        const int y = std::min(tight.bottom(), tight.top() + iy * step);
+        for (int ix = 0; ix < mw; ++ix) {
+            const int x = std::min(tight.right(), tight.left() + ix * step);
             const QRgb p = image.pixel(x, y);
-            if (foreground(x, y, p)) {
-                rs.push_back(qRed(p));
-                gs.push_back(qGreen(p));
-                bs.push_back(qBlue(p));
-            }
+            const size_t at = size_t(iy * mw + ix);
+            pixels[at] = p;
+            fg[at] = foreground(x, y, p) ? 1 : 0;
         }
     }
-    if (!rs.empty()) {
+    const int radius = std::clamp(std::min(mw, mh) / 10, 1, 4);
+    auto inside = [&](int ix, int iy) {
+        if (ix < 0 || iy < 0 || ix >= mw || iy >= mh)
+            return false;
+        return fg[size_t(iy * mw + ix)] != 0;
+    };
+    std::vector<QRgb> samples;
+    std::vector<QRgb> interior;
+    for (int iy = 0; iy < mh; ++iy) {
+        for (int ix = 0; ix < mw; ++ix) {
+            if (!inside(ix, iy))
+                continue;
+            const QRgb p = pixels[size_t(iy * mw + ix)];
+            samples.push_back(p);
+            if (inside(ix - radius, iy) && inside(ix + radius, iy)
+                    && inside(ix, iy - radius) && inside(ix, iy + radius))
+                interior.push_back(p);
+        }
+    }
+    if (interior.size() >= 6)
+        samples.swap(interior);
+    if (!samples.empty()) {
+        std::sort(samples.begin(), samples.end(), [](QRgb a, QRgb c) {
+            return qGray(a) < qGray(c);
+        });
+        size_t lo = 0, hi = samples.size();
+        if (samples.size() >= 8) {
+            const size_t trim = samples.size() * 15 / 100;
+            if (trim > 0 && samples.size() - 2 * trim >= 4) {
+                lo = trim;
+                hi = samples.size() - trim;
+            }
+        }
+        std::vector<int> rs, gs, bs;
+        rs.reserve(hi - lo);
+        gs.reserve(hi - lo);
+        bs.reserve(hi - lo);
+        for (size_t i = lo; i < hi; ++i) {
+            rs.push_back(qRed(samples[i]));
+            gs.push_back(qGreen(samples[i]));
+            bs.push_back(qBlue(samples[i]));
+        }
         const size_t mid = rs.size() / 2;
         std::nth_element(rs.begin(), rs.begin() + mid, rs.end());
         std::nth_element(gs.begin(), gs.begin() + mid, gs.end());

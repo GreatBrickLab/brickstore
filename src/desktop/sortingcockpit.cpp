@@ -2490,7 +2490,7 @@ public:
             if (rot != 0)
                 img = img.transformed(QTransform().rotate(rot));
             if (frame.mirrored())
-                img = img.flipped(Qt::Horizontal);
+                img = img.mirrored(true, false);
             m_liveFrame = img;
             if (!m_stillMode && !m_phoneLive) {
                 m_frame = img;
@@ -5495,10 +5495,20 @@ static QString webcamColorName(const BrickLink::Color *color)
     return color && color->id() != 0 ? detachedFromDatabase(color->name()) : QString();
 }
 
+int s_scanCardPictureComputes = 0;
+bool s_scanCardPictureCacheEnabled = true;
+
 QPixmap scanCardPicture(const QPixmap &source, const QSize &size)
 {
     if (source.isNull() || size.width() <= 0 || size.height() <= 0)
         return { };
+    static QHash<QString, QPixmap> cache;
+    const QString key = QString::number(source.cacheKey()) + QLatin1Char(':')
+            + QString::number(size.width()) + QLatin1Char('x') + QString::number(size.height());
+    const auto hit = cache.constFind(key);
+    if (s_scanCardPictureCacheEnabled && hit != cache.cend())
+        return hit.value();
+    ++s_scanCardPictureComputes;
     QImage image = source.toImage().convertToFormat(QImage::Format_ARGB32);
     const QColor corner = image.pixelColor(0, 0);
     const bool transparent = corner.alpha() < 32;
@@ -5533,7 +5543,13 @@ QPixmap scanCardPicture(const QPixmap &source, const QSize &size)
     QPainter painter(&canvas);
     painter.drawImage((size.width() - scaled.width()) / 2, (size.height() - scaled.height()) / 2, scaled);
     painter.end();
-    return QPixmap::fromImage(canvas);
+    const QPixmap result = QPixmap::fromImage(canvas);
+    if (s_scanCardPictureCacheEnabled) {
+        if (cache.size() >= 64)
+            cache.clear();
+        cache.insert(key, result);
+    }
+    return result;
 }
 
 class PopupGrip : public QWidget
@@ -5746,6 +5762,7 @@ public:
 
     int m_nextBoxCount = 1;
     QString m_nextBoxNote;
+    bool m_nextColorUncertain = false;
     bool m_recordBox = false;
     int m_pickBoxCount = 1;
     QString m_pickBoxNote;
@@ -7216,6 +7233,16 @@ public:
         m_choiceColorLayout->setAlignment(Qt::AlignHCenter);
         m_choiceColorContent->setFixedHeight(32);
         outer->addWidget(m_choiceColorContent);
+        if (m_addedPopup && m_nextColorUncertain && !m_choiceImages.isEmpty() && m_choiceImages.first().button) {
+            auto *button = m_choiceImages.first().button.data();
+            const auto *item = m_choiceImages.first().item.resolve();
+            if (item) {
+                const QString key = QString::fromLatin1(item->id()) + QLatin1Char('/')
+                        + (item->itemType() ? QString::number(int(item->itemTypeId())) : QString());
+                button->setProperty("ScanColorItem", key);
+                button->setProperty("ScanColorUncertain", true);
+            }
+        }
         rebuildChoiceColors();
 
         if (m_addedPopup && !m_choiceImages.isEmpty()) {
@@ -11991,7 +12018,8 @@ QString CockpitInspectorWidget::applyWebcamScanResult(const SingleScan &scan,
                      webcamScan = scan.webcam, location = scan.location, cropPhoto, stillGen = scan.stillGen,
                      confident = s_confidentScanPending, confidentCandidates = s_confidentCandidates, scanArea = scan.scanArea, pickedFromPopup = chosen,
                      recognized = candidates.isEmpty() ? SavedColor() : candidates.first().color, scanLog,
-                     boxCount, boxNote, confirmedPick = scan.boxConfirmedPick]
+                     boxCount, boxNote, confirmedPick = scan.boxConfirmedPick,
+                     colorUncertain = scan.boxColorUncertain]
                     (const BrickLink::Item *, const BrickLink::Color *, const QImage &, double score, BrickLink::Lot *lot) {
                         if (isDatabaseResetting()) {
                             disconnect(*connection);
@@ -12010,6 +12038,7 @@ QString CockpitInspectorWidget::applyWebcamScanResult(const SingleScan &scan,
                                 boxFeedback->m_recordBox = true;
                                 boxFeedback->m_nextBoxCount = addedCount;
                                 boxFeedback->m_nextBoxNote = addedNote;
+                                boxFeedback->m_nextColorUncertain = colorUncertain;
                             }
                             QPointer<WebcamFeedback> guardedFeedback(boxFeedback);
                             auto clearBox = qScopeGuard([guardedFeedback]() {
@@ -12018,6 +12047,7 @@ QString CockpitInspectorWidget::applyWebcamScanResult(const SingleScan &scan,
                                     boxFeedback->m_recordBox = false;
                                     boxFeedback->m_nextBoxCount = 1;
                                     boxFeedback->m_nextBoxNote.clear();
+                                    boxFeedback->m_nextColorUncertain = false;
                                 }
                             });
                             Q_UNUSED(clearBox);
@@ -13184,6 +13214,181 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
                 fb->undo(QPointF(0.5, 0.5));
                 if (total() != 0)
                     return details(u"one Undo did not remove both parts"_qs);
+            }
+            return { };
+        }
+
+        if (kind.startsWith(u"colorgroup-"_qs)) {
+            const QString mode = kind.mid(11);
+            const auto *part = BrickLink::core()->item('P', "3001");
+            const auto *dbg = BrickLink::core()->color(85);
+            const auto *dg = BrickLink::core()->color(10);
+            const auto *lbg = BrickLink::core()->color(86);
+            const auto *lg = BrickLink::core()->color(9);
+            const auto *black = BrickLink::core()->color(11);
+            const auto *white = BrickLink::core()->color(1);
+            if (!part || !dbg || !dg || !lbg || !lg || !black || !white)
+                return u"color group catalog colors missing"_qs;
+            const BrickLink::Color *left = dbg;
+            const BrickLink::Color *right = dg;
+            int wanted = 2;
+            bool wantUncertain = true;
+            if (mode == u"lbg-lg"_qs) {
+                left = lbg;
+                right = lg;
+            } else if (mode == u"white-black"_qs) {
+                left = white;
+                right = black;
+                wanted = 1;
+                wantUncertain = false;
+            } else if (mode == u"red-blue"_qs) {
+                left = red;
+                right = blue;
+                wanted = 1;
+                wantUncertain = false;
+            } else if (mode == u"same-drift"_qs) {
+                left = dg;
+                right = dg;
+                wantUncertain = false;
+            } else if (mode != u"dbg-dg"_qs) {
+                return u"unknown color group mode"_qs;
+            }
+
+            auto batch = std::make_shared<BoxBatch>();
+            batch->original = resultFor(part, left, 0.96);
+            batch->generation = BrickLink::Database::generation();
+            batch->count = 2;
+            batch->splitParts = 0;
+            batch->guard = int(Scanner::BoxSimilarity::CountGuard::Allowed);
+            for (int i = 0; i < 2; ++i) {
+                BoxRecognition rec;
+                rec.item = SavedItem(part);
+                const auto *co = i == 0 ? left : right;
+                rec.color = SavedColor(co);
+                rec.recognizedColor = SavedColor(co);
+                rec.score = i == 0 ? 0.91 : 0.97;
+                // Same-color drift: photo samples differ by more than the old photo limit,
+                // but both still name the same catalog color.
+                rec.photoColor = mode == u"same-drift"_qs
+                        ? (i == 0 ? QColor(132, 131, 117) : QColor(70, 69, 62))
+                        : co->color();
+                rec.done = true;
+                batch->recognitions.append(rec);
+                batch->blobGroups.append(i);
+            }
+            SingleScan scan;
+            scan.photo = image;
+            scan.boxPhoto = image;
+            scan.target = View::ScanTarget(m_view);
+            scan.point = true;
+            scan.webcam = true;
+            scan.boxAnalyzed = true;
+            scan.boxBatch = batch;
+            completeBoxScan(scan);
+            const SingleScan completed = m_completedBoxScan;
+            if (completed.boxAddCount != wanted)
+                return u"color group expected count "_qs + QString::number(wanted)
+                        + u", got "_qs + QString::number(completed.boxAddCount)
+                        + u": "_qs + completed.boxDecision;
+            if (wanted > 1) {
+                const auto *chosen = completed.boxColor.resolve();
+                if (chosen != right)
+                    return u"color group did not use the highest-confidence blob color"_qs;
+                if (completed.boxColorUncertain != wantUncertain)
+                    return u"color group uncertain flag mismatch"_qs;
+            }
+            resumeBoxScan(completed);
+            if (wanted > 1) {
+                if (total() != 2)
+                    return details(u"color group added the wrong quantity"_qs);
+                if (wantUncertain) {
+                    if (!fb->m_choices || fb->m_choiceImages.isEmpty() || !fb->m_choiceImages.first().button)
+                        return details(u"mixed color group did not show the added popup"_qs);
+                    if (!fb->m_choiceImages.first().button->property("ScanColorUncertain").toBool())
+                        return details(u"mixed color group was not marked color-uncertain"_qs);
+                    int swatches = 0;
+                    const auto buttons = fb->m_choices->findChildren<QAbstractButton *>();
+                    for (auto *b : buttons) {
+                        if (b && b->isVisible() && b->objectName().startsWith(u"WebcamChoiceColor_"_qs))
+                            ++swatches;
+                    }
+                    if (swatches < 2)
+                        return details(u"mixed color group did not show catalog swatches"_qs);
+                }
+            } else if (total() > 1) {
+                return details(u"different colors were added together"_qs);
+            }
+            return { };
+        }
+
+        if (kind == u"picture-cache"_qs) {
+            QPixmap source(80, 60);
+            source.fill(Qt::white);
+            {
+                QPainter painter(&source);
+                painter.fillRect(QRect(18, 12, 40, 32), QColor(180, 40, 40));
+            }
+            const int before = s_scanCardPictureComputes;
+            const QPixmap a = scanCardPicture(source, QSize(64, 40));
+            const int afterFirst = s_scanCardPictureComputes;
+            const QPixmap b = scanCardPicture(source, QSize(64, 40));
+            const int afterSecond = s_scanCardPictureComputes;
+            if (a.isNull() || b.isNull())
+                return u"card picture cache returned an empty picture"_qs;
+            if (afterFirst != before + 1)
+                return u"first card picture was not computed"_qs;
+            if (afterSecond != afterFirst)
+                return u"layout recomputed the card picture"_qs;
+            QPixmap big(320, 240);
+            big.fill(Qt::white);
+            {
+                QPainter painter(&big);
+                painter.fillRect(QRect(40, 30, 220, 160), QColor(40, 90, 180));
+            }
+            QElapsedTimer clock;
+            clock.start();
+            const QPixmap miss = scanCardPicture(big, QSize(180, 120));
+            const double missMs = double(clock.nsecsElapsed()) / 1000000.0;
+            clock.restart();
+            constexpr int repeats = 95;
+            for (int i = 0; i < repeats; ++i)
+                scanCardPicture(big, QSize(180, 120));
+            const double hitMs = double(clock.nsecsElapsed()) / 1000000.0;
+            qInfo().noquote() << "CARD_PICTURE_TIMING uncached_ms" << missMs
+                              << "cached_95_ms" << hitMs
+                              << "cached_each_ms" << (hitMs / repeats)
+                              << "null" << miss.isNull();
+            if (!fb->m_choices) {
+                const auto *item = BrickLink::core()->item('P', "3001");
+                const auto *red = BrickLink::core()->color(5);
+                if (item && red)
+                    fb->showChoices({ QuickAddBar::ScanCandidate { item, red, 0.9 } },
+                                    QPointF(0.5, 0.5), [](int) {}, false, QImage());
+                QCoreApplication::processEvents();
+            }
+            if (fb->m_choices) {
+                for (auto &ci : fb->m_choiceImages) {
+                    if (ci.source.isNull())
+                        ci.source = big;
+                }
+                s_scanCardPictureCacheEnabled = false;
+                int layoutBefore = s_scanCardPictureComputes;
+                clock.restart();
+                for (int i = 0; i < repeats; ++i)
+                    fb->layoutChoices(false);
+                const double beforeMs = double(clock.nsecsElapsed()) / 1000000.0;
+                const int beforeComputes = s_scanCardPictureComputes - layoutBefore;
+                s_scanCardPictureCacheEnabled = true;
+                layoutBefore = s_scanCardPictureComputes;
+                clock.restart();
+                for (int i = 0; i < repeats; ++i)
+                    fb->layoutChoices(false);
+                const double afterMs = double(clock.nsecsElapsed()) / 1000000.0;
+                qInfo().noquote() << "POPUP_LAYOUT_TIMING repeats" << repeats
+                                  << "before_ms" << beforeMs
+                                  << "before_computes" << beforeComputes
+                                  << "after_ms" << afterMs
+                                  << "after_computes" << (s_scanCardPictureComputes - layoutBefore);
             }
             return { };
         }
@@ -14832,6 +15037,114 @@ const Scanner::Core::DetailedItemMatch *topBoxMatch(const Scanner::Core::Detaile
     return top;
 }
 
+// Catalog colors whose RGB values are this close are treated as the same shade
+// for a green-box multi-add. 12 groups Dark Bluish Gray with Dark Gray (about 6)
+// and Light Bluish Gray with Light Gray (about 6), and stays below White vs Light
+// Gray (about 21), Light Gray vs Dark Gray (about 21) and Black vs Dark Gray (about 36).
+constexpr double BoxCatalogColorGroupDeltaE = 12.0;
+
+bool boxCatalogColorsGroup(const BrickLink::Color *a, const BrickLink::Color *b)
+{
+    if (!a || !b)
+        return false;
+    if (a == b)
+        return true;
+    if (!a->color().isValid() || !b->color().isValid())
+        return false;
+    return View::labDeltaE(a->color(), b->color()) <= BoxCatalogColorGroupDeltaE;
+}
+
+const BrickLink::Color *nearestCatalogColor(const QColor &sample)
+{
+    if (!sample.isValid() || !BrickLink::core())
+        return nullptr;
+    const BrickLink::Color *best = nullptr;
+    double bestDistance = 1e9;
+    for (const auto &c : BrickLink::core()->colors()) {
+        if (c.id() == 0 || !c.color().isValid())
+            continue;
+        const double d = View::labDeltaE(sample, c.color());
+        if (d < bestDistance) {
+            bestDistance = d;
+            best = &c;
+        }
+    }
+    return best;
+}
+
+// When both blobs were given the same catalog color, a real hue difference still
+// means different colors (red vs orange). Lightness is ignored: shadow and glare
+// change it. Hue is compared only when both samples have real chroma.
+constexpr double BoxPhotoHueSplitDegrees = 8.0;
+constexpr double BoxPhotoHueMinChroma = 15.0;
+
+void boxSampleLab(const QColor &c, double &L, double &a, double &b)
+{
+    auto lin = [](double u) {
+        u /= 255.0;
+        return (u <= 0.04045) ? (u / 12.92) : std::pow((u + 0.055) / 1.055, 2.4);
+    };
+    const double r = lin(c.red());
+    const double g = lin(c.green());
+    const double bl = lin(c.blue());
+    const double x = (r * 0.4124564 + g * 0.3575761 + bl * 0.1804375) / 0.95047;
+    const double y = (r * 0.2126729 + g * 0.7151522 + bl * 0.0721750);
+    const double z = (r * 0.0193339 + g * 0.1191920 + bl * 0.9503041) / 1.08883;
+    auto f = [](double t) { return (t > 0.008856) ? std::cbrt(t) : (7.787 * t + 16.0 / 116.0); };
+    const double fx = f(x), fy = f(y), fz = f(z);
+    L = 116.0 * fy - 16.0;
+    a = 500.0 * (fx - fy);
+    b = 200.0 * (fy - fz);
+}
+
+bool boxPhotoHueDiffers(const QColor &a, const QColor &b)
+{
+    if (!a.isValid() || !b.isValid())
+        return false;
+    double l1, a1, b1, l2, a2, b2;
+    boxSampleLab(a, l1, a1, b1);
+    boxSampleLab(b, l2, a2, b2);
+    const double c1 = std::hypot(a1, b1);
+    const double c2 = std::hypot(a2, b2);
+    if (c1 < BoxPhotoHueMinChroma || c2 < BoxPhotoHueMinChroma)
+        return false;
+    double h1 = std::atan2(b1, a1) * 180.0 / 3.14159265358979323846;
+    double h2 = std::atan2(b2, a2) * 180.0 / 3.14159265358979323846;
+    double dh = std::abs(h1 - h2);
+    if (dh > 180.0)
+        dh = 360.0 - dh;
+    return dh >= BoxPhotoHueSplitDegrees;
+}
+
+// Photo samples group when they name the same catalog color, or catalog colors
+// within BoxCatalogColorGroupDeltaE. If they name the same catalog color, a
+// meaningful hue difference still splits them.
+bool boxPhotoColorsGroup(const QColor &a, const QColor &b)
+{
+    if (!a.isValid() || !b.isValid())
+        return false;
+    const auto *ca = nearestCatalogColor(a);
+    const auto *cb = nearestCatalogColor(b);
+    if (ca && cb) {
+        if (!boxCatalogColorsGroup(ca, cb))
+            return false;
+        if (ca == cb)
+            return !boxPhotoHueDiffers(a, b);
+        return true;
+    }
+    return View::labDeltaE(a, b) <= BoxCatalogColorGroupDeltaE;
+}
+
+bool boxAssignedPairGroups(const BrickLink::Color *a, const BrickLink::Color *b,
+                           const QColor &photoA, const QColor &photoB)
+{
+    if (!boxCatalogColorsGroup(a, b))
+        return false;
+    if (a == b)
+        return !boxPhotoHueDiffers(photoA, photoB);
+    return true;
+}
+
 // Determine the visible color without letting a color lock hide a different physical color.
 const BrickLink::Color *boxBlobColor(const BrickLink::Item *item, const QColor &sample,
                                      const BrickLink::Color *recognized)
@@ -14925,8 +15238,7 @@ bool CockpitInspectorWidget::beginBoxAnalysis(SingleScan &scan, const Scanner::C
         auto blob = Scanner::BoxSimilarity::describe(scan.boxPhoto, seg, i);
         if (i == 0)
             firstColor = blob.color;
-        else if (!firstColor.isValid() || !blob.color.isValid()
-                 || View::labDeltaE(firstColor, blob.color) > 15.0)
+        else if (!boxPhotoColorsGroup(firstColor, blob.color))
             allColorsClose = false;
 
         int group = -1;
@@ -15066,6 +15378,7 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
     bool sameRecognized = agreed;
     const BrickLink::Color *recognizedCommon = nullptr;
     bool photoColorsClose = true;
+    bool mixedCatalogColors = false;
     auto validColor = [](const BrickLink::Item *it, const BrickLink::Color *co) {
         return co && (co->id() != 0 || (it && it->itemType() && !it->itemType()->hasColors()));
     };
@@ -15086,18 +15399,26 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
             if (validColor(it, co)) {
                 if (!agreedColor)
                     agreedColor = co;
-                else if (agreedColor != co)
+                else if (!boxCatalogColorsGroup(agreedColor, co))
                     colorsConflict = true;
+                else if (agreedColor != co)
+                    mixedCatalogColors = true;
             }
             const auto *rc = rec.recognizedColor.resolve();
             if (!validColor(it, rc))
                 sameRecognized = false;
             else if (!recognizedCommon)
                 recognizedCommon = rc;
-            else if (recognizedCommon != rc)
+            else if (!boxCatalogColorsGroup(recognizedCommon, rc))
                 sameRecognized = false;
-            const QColor a = batch->recognitions.first().photoColor;
-            if (!a.isValid() || !rec.photoColor.isValid() || View::labDeltaE(a, rec.photoColor) > 15.0)
+            else if (recognizedCommon != rc)
+                mixedCatalogColors = true;
+            const auto &firstRec = batch->recognitions.first();
+            const QColor a = firstRec.photoColor;
+            const auto *firstAssigned = firstRec.color.resolve();
+            const bool assignedGroup = validColor(it, co) && validColor(firstRec.item.resolve(), firstAssigned)
+                    && boxAssignedPairGroups(firstAssigned, co, firstRec.photoColor, rec.photoColor);
+            if (!assignedGroup && !boxPhotoColorsGroup(a, rec.photoColor))
                 photoColorsClose = false;
         }
     }
@@ -15115,10 +15436,14 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
                 }
             }
         }
-        if (recognizedColorsAgree) {
+        if (recognizedColorsAgree && !mixedCatalogColors) {
             for (auto &rec : batch->recognitions)
                 rec.color = SavedColor(recognizedCommon);
             agreedColor = recognizedCommon;
+            colorsConflict = false;
+        } else if (recognizedColorsAgree) {
+            // Near recognized shades stay grouped, but keep each blob's own color
+            // so the highest-confidence blob can supply the lot color.
             colorsConflict = false;
         } else {
             // Distinct colors reported directly by the recognizer are also a real disagreement.
@@ -15131,8 +15456,10 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
                 if (effective) {
                     if (!firstRecognized)
                         firstRecognized = effective;
-                    else if (firstRecognized != effective)
+                    else if (!boxCatalogColorsGroup(firstRecognized, effective))
                         colorsConflict = true;
+                    else if (firstRecognized != effective)
+                        mixedCatalogColors = true;
                 }
             }
         }
@@ -15202,7 +15529,7 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
             if (!sharedItem) {
                 sharedItem = it;
                 firstPhoto = rec.photoColor;
-            } else if (sharedItem != it || View::labDeltaE(firstPhoto, rec.photoColor) > 10.0) {
+            } else if (sharedItem != it || !boxPhotoColorsGroup(firstPhoto, rec.photoColor)) {
                 shareColor = false;
                 break;
             }
@@ -15210,9 +15537,11 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
                 missingColor = true;
             else if (!sharedColor)
                 sharedColor = co;
-            else if (sharedColor != co) {
+            else if (!boxCatalogColorsGroup(sharedColor, co)) {
                 shareColor = false;
                 break;
+            } else if (sharedColor != co) {
+                mixedCatalogColors = true;
             }
         }
         if (shareColor && missingColor && sharedItem) {
@@ -15274,14 +15603,20 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
             if (!item) {
                 item = it;
                 color = co;
-            } else if (it != item || co != color) {
+            } else if (it != item || !boxCatalogColorsGroup(color, co)) {
                 differ = true;
+            } else if (co != color) {
+                mixedCatalogColors = true;
             }
         }
         for (int i = 1; i < batch->recognitions.size(); ++i) {
-            const QColor a = batch->recognitions.first().photoColor;
-            const QColor b = batch->recognitions.at(i).photoColor;
-            if ((!a.isValid() || !b.isValid() || View::labDeltaE(a, b) > 15.0)
+            const auto &firstRec = batch->recognitions.first();
+            const auto &rec = batch->recognitions.at(i);
+            const auto *firstAssigned = firstRec.color.resolve();
+            const auto *assigned = rec.color.resolve();
+            const bool assignedGroup = firstAssigned && assigned && firstAssigned->id() != 0 && assigned->id() != 0
+                    && boxAssignedPairGroups(firstAssigned, assigned, firstRec.photoColor, rec.photoColor);
+            if (!assignedGroup && !boxPhotoColorsGroup(firstRec.photoColor, rec.photoColor)
                     && !recognizedColorsAgree)
                 differ = true;
         }
@@ -15329,8 +15664,10 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
             if (!seenItem) {
                 seenItem = it;
                 seenColor = co;
-            } else if (seenItem != it || (seenColor && co && seenColor != co)) {
+            } else if (seenItem != it || (seenColor && co && !boxCatalogColorsGroup(seenColor, co))) {
                 differ = true;
+            } else if (seenColor && co && seenColor != co) {
+                mixedCatalogColors = true;
             }
         }
     }
@@ -15349,6 +15686,22 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
                 usedRelaxed = true;
         }
         batch->relaxedConfidence = usedRelaxed;
+        if (mixedCatalogColors) {
+            const BrickLink::Color *bestColor = nullptr;
+            double bestScore = -1;
+            for (const auto &rec : std::as_const(batch->recognitions)) {
+                const auto *co = rec.color.resolve();
+                if (!co || co->id() == 0 || !std::isfinite(rec.score))
+                    continue;
+                if (!bestColor || rec.score > bestScore) {
+                    bestColor = co;
+                    bestScore = rec.score;
+                }
+            }
+            if (bestColor)
+                color = bestColor;
+            scan.boxColorUncertain = true;
+        }
         scan.boxAddCount = count;
         scan.boxItem = SavedItem(item);
         scan.boxColor = SavedColor(color);
@@ -15389,6 +15742,22 @@ void CockpitInspectorWidget::completeBoxScan(SingleScan scan)
                 .arg(count).arg(ScanScores::percent(wholeConfident ? minimumBlob : threshold));
         scan.boxDecision = wholeConfident ? QStringLiteral("single_low_confidence")
                                           : QStringLiteral("single_whole_low_confidence");
+    }
+    if (mixedCatalogColors && scan.boxPickCount > 1) {
+        const BrickLink::Color *bestColor = nullptr;
+        double bestScore = -1;
+        for (const auto &rec : std::as_const(batch->recognitions)) {
+            const auto *co = rec.color.resolve();
+            if (!co || co->id() == 0 || !std::isfinite(rec.score))
+                continue;
+            if (!bestColor || rec.score > bestScore) {
+                bestColor = co;
+                bestScore = rec.score;
+            }
+        }
+        if (bestColor)
+            scan.boxPickColor = SavedColor(bestColor);
+        scan.boxColorUncertain = true;
     }
     m_completedBoxScan = scan;
 }

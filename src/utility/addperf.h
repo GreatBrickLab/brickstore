@@ -24,6 +24,7 @@ struct State {
     bool active = false;
     int addDepth = 0;
     bool pending = false;
+    qint64 coveredNs = 0;
     QTimer *timer = nullptr;
     QElapsedTimer recognition;
     QString lastLine;
@@ -55,6 +56,7 @@ inline void resetLocked()
     state().metrics.clear();
     state().active = true;
     state().pending = false;
+    state().coveredNs = 0;
 }
 
 inline void addLocked(const char *key, qint64 ns)
@@ -111,6 +113,11 @@ inline void flush()
         if (!s.pending)
             return;
         copy = s.metrics;
+        const auto total = copy.find("add_total");
+        if (total != copy.end()) {
+            const qint64 rest = std::max<qint64>(0, total->second.ns - s.coveredNs);
+            copy["add_unscoped"] = Metric { rest, 1 };
+        }
         s.pending = false;
         s.active = false;
     }
@@ -168,6 +175,7 @@ public:
                 return;
             }
         }
+        m_top = st.empty();
         st.push_back(this);
         m_timer.start();
     }
@@ -190,6 +198,9 @@ public:
             std::lock_guard<std::mutex> lock(s.mutex);
             if (s.active)
                 addLocked(m_key, ns);
+            if (s.active && m_top && m_key && std::string(m_key) != "recognition_wait"
+                    && std::string(m_key) != "add_total")
+                s.coveredNs += ns;
             else if (m_separate)
                 standalone = true;
         }
@@ -210,6 +221,7 @@ private:
     const char *m_key;
     bool m_separate;
     bool m_active = false;
+    bool m_top = false;
     QElapsedTimer m_timer;
 };
 
@@ -243,7 +255,8 @@ public:
             return;
         {
             std::lock_guard<std::mutex> lock(s.mutex);
-            addLocked("add_total", m_timer.nsecsElapsed());
+            const qint64 total = m_timer.nsecsElapsed();
+            addLocked("add_total", total);
             s.pending = true;
         }
         if (!s.timer) {
