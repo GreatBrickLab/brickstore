@@ -391,6 +391,7 @@ public:
     bool testScannerPopupDrag(QString *report);
     bool testScannerPersistentPopup(QString *report);
     QString testScannerRoundA(const QString &action, bool fill = false);
+    static bool testWebcamTeardown();
     // Shows a still picture in the Photo tab.
     void showStillPhoto(const QImage &photo);
     QImage stillPhoto() const;

@@ -114,6 +114,8 @@
 #include <QDomDocument>
 #include <QHash>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
+#include <QTcpServer>
 #include <QNetworkReply>
 #include <QMouseEvent>
 #include <QCompleter>
@@ -13479,6 +13481,32 @@ for (QWidget *w : QApplication::topLevelWidgets()) {
         QCOMPARE(lot->item(), pizza);
         QCOMPARE(model->undoStack()->count(), 0);
         endReviewTest(view);
+    }
+
+    void testRecognitionTimeout()
+    {
+        // All traffic goes to a local proxy that never answers, so nothing leaves this computer.
+        QTcpServer silent;
+        QVERIFY(silent.listen(QHostAddress::LocalHost, 0));
+        auto *nam = Scanner::core()->findChild<QNetworkAccessManager *>();
+        QVERIFY(nam != nullptr);
+        const QNetworkProxy oldProxy = nam->proxy();
+        auto restore = qScopeGuard([&]() { nam->setProxy(oldProxy); });
+        nam->setProxy(QNetworkProxy(QNetworkProxy::HttpProxy, u"127.0.0.1"_qs, silent.serverPort()));
+
+        QSignalSpy failed(Scanner::core(), &Scanner::Core::detailedScanFailed);
+        QImage image(64, 64, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        const uint id = Scanner::core()->scanDetailed(image, nullptr, true);
+        QVERIFY(id != 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!failed.isEmpty(), 30000);
+        QCOMPARE(failed.first().at(0).toUInt(), id);
+        QVERIFY2(failed.first().at(1).toString().contains(u"in time"_qs), qPrintable(failed.first().at(1).toString()));
+    }
+
+    void testWebcamTeardownOnQuit()
+    {
+        QVERIFY(CockpitInspectorWidget::testWebcamTeardown());
     }
 
 };

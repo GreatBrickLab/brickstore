@@ -2473,17 +2473,10 @@ public:
         connect(m_sink, &QVideoSink::videoFrameChanged, this, [this](const QVideoFrame &frame) {
             if (!frame.isValid())
                 return;
-            QImage img = frame.toImage();
-            if (img.isNull())
-                return;
-            const int rot = int(frame.rotation());
-            if (rot != 0)
-                img = img.transformed(QTransform().rotate(rot));
-            if (frame.mirrored())
-                img = img.mirrored(true, false);
-            m_liveFrame = img;
-            if (!m_stillMode && !m_phoneLive) {
-                m_frame = img;
+            // Converting is expensive: do it at most once per frame, and only if it is needed.
+            m_pendingFrame = frame;
+            if (isVisible() && !m_stillMode && !m_phoneLive) {
+                m_frame = liveFrame();
                 update();
             }
         });
@@ -2666,10 +2659,25 @@ public:
         }
     }
 
-    QImage liveFrame() const { return m_liveFrame; }
+    QImage liveFrame() const
+    {
+        if (m_pendingFrame.isValid()) {
+            const QVideoFrame frame = std::exchange(m_pendingFrame, QVideoFrame());
+            QImage img = frame.toImage();
+            if (!img.isNull()) {
+                const int rot = int(frame.rotation());
+                if (rot != 0)
+                    img = img.transformed(QTransform().rotate(rot));
+                if (frame.mirrored())
+                    img = img.mirrored(true, false);
+                m_liveFrame = img;
+            }
+        }
+        return m_liveFrame;
+    }
     bool stillMode() const { return m_stillMode; }
     QImage stillPhoto() const { return m_stillPhoto; }
-    void setLiveFrameForTesting(const QImage &img) { m_liveFrame = img; if (!m_stillMode) { m_frame = img; update(); } }
+    void setLiveFrameForTesting(const QImage &img) { m_pendingFrame = QVideoFrame(); m_liveFrame = img; if (!m_stillMode) { m_frame = img; update(); } }
 
     bool phoneLive() const { return m_phoneLive; }
     void setPhoneLive(bool on, const QImage &image = QImage())
@@ -2693,7 +2701,7 @@ public:
             clearFeedback();
             resetView();
             m_phoneLive = false;
-            m_frame = m_stillMode ? m_stillPhoto : m_liveFrame;
+            m_frame = m_stillMode ? m_stillPhoto : liveFrame();
         }
         update();
     }
@@ -2714,7 +2722,7 @@ public:
         clearFeedback();
         resetView();
         m_stillMode = on;
-        m_frame = on ? m_stillPhoto : m_liveFrame;
+        m_frame = on ? m_stillPhoto : liveFrame();
         m_pressed = m_hovering = m_flashing = false;
         m_stroke.clear();
         m_strokeFading = false;
@@ -2809,6 +2817,7 @@ public:
 
     void clearFrame()
     {
+        m_pendingFrame = QVideoFrame();
         m_liveFrame = QImage();
         if (m_stillMode || m_phoneLive)
             return;
@@ -4838,7 +4847,8 @@ private:
     std::function<void()> m_deferredClick;
     QVideoSink *m_sink = nullptr;
     QImage m_frame;
-    QImage m_liveFrame;
+    mutable QVideoFrame m_pendingFrame; // newest camera frame, not converted yet
+    mutable QImage m_liveFrame;
     QImage m_stillPhoto;
     bool m_stillMode = false;
     quint64 m_stillDotGen = 1;
@@ -4920,7 +4930,13 @@ public:
                                  feedbackStrokeArea());
     }
     QPointF choicePointOnWidget(const QPointF &normalized) const { return normalizedToWidget(normalized); }
-    const QImage &displayedFrame() const { return m_frame; }
+    const QImage &displayedFrame()
+    {
+        // while hidden, new frames are only converted when somebody asks for them
+        if (!m_stillMode && !m_phoneLive && m_pendingFrame.isValid())
+            m_frame = liveFrame();
+        return m_frame;
+    }
     void setConfirmationCanChangePart(bool on) { m_confirmCanChangePart = on; }
     void setFeedbackStrokeArea(const QRectF &area) { m_feedbackStrokeArea = area; }
 private:
@@ -9115,6 +9131,12 @@ CockpitInspectorWidget::~CockpitInspectorWidget()
         fb->clearTransient();
 #endif
 #if defined(BS_HAS_QT_MULTIMEDIA)
+    // The camera panel lives in a dock that may already be gone, so nothing may react to
+    // the signals that are sent while the camera shuts down.
+    if (m_imageCapture)
+        m_imageCapture->disconnect(this);
+    if (m_camera)
+        m_camera->disconnect(this);
     if (m_captureSession)
         m_captureSession->setCamera(nullptr);
     if (m_camera) {
@@ -14639,6 +14661,31 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
 }
 
 
+bool CockpitInspectorWidget::testWebcamTeardown()
+{
+    // On quit the docks (and with them the camera panel) are deleted before the inspector.
+    // The camera then still reports that it stopped, which used to crash.
+    const QPointer<CockpitInspectorWidget> previous = s_scannerInspector;
+    auto *inspector = new CockpitInspectorWidget;
+    inspector->m_camera = std::make_unique<QCamera>(QCameraDevice());
+    QCamera *cam = inspector->m_camera.get();
+    int late = 0;
+    QObject::connect(cam, &QCamera::activeChanged, inspector, [inspector, &late](bool) {
+        ++late;
+        inspector->updateWebcamControls();
+    });
+    inspector->m_captureSession->setCamera(cam);
+    bool stopped = false;
+    QObject::connect(inspector->m_captureSession, &QMediaCaptureSession::cameraChanged, cam, [cam, &stopped]() {
+        stopped = true;
+        emit cam->activeChanged(false);
+    });
+    delete inspector->m_scannerPanel;
+    delete inspector;
+    s_scannerInspector = previous;
+    return stopped && late == 0;
+}
+
 bool CockpitInspectorWidget::testScannerPopupDrag(QString *report)
 {
     ScannerPopupPrefs::resetCustomPosition();
@@ -15576,6 +15623,7 @@ bool CockpitInspectorWidget::testScannerGestures(QString *) { return true; }
 QString CockpitInspectorWidget::testScannerRoundA(const QString &, bool) { return { }; }
 bool CockpitInspectorWidget::testScannerPopupDrag(QString *) { return true; }
 bool CockpitInspectorWidget::testScannerPersistentPopup(QString *) { return true; }
+bool CockpitInspectorWidget::testWebcamTeardown() { return true; }
 bool CockpitInspectorWidget::testScannerAutoAddPolish(QString *) { return true; }
 #endif
 
@@ -17056,7 +17104,6 @@ void CockpitInspectorWidget::startWebcam()
     m_captureSession->setCamera(m_camera.get());
     m_camera->start();
     connect(m_camera.get(), &QCamera::activeChanged, this, [this](bool) { updateWebcamControls(); });
-    connect(m_camera.get(), &QCamera::supportedFeaturesChanged, this, [this]() { updateWebcamControls(); });
     updateWebcamControls();
 
     if (m_webcamToggleBtn)
@@ -17360,7 +17407,7 @@ void CockpitInspectorWidget::startPreviewScan(const QImage &img, bool cropToGuid
 
 void CockpitInspectorWidget::updateWebcamControls()
 {
-    if (!m_webcamControlsPanel)
+    if (m_destroying || !m_webcamControlsPanel)
         return;
     QCamera *cam = m_camera.get();
     const bool live = cam && cam->isActive();
@@ -17628,7 +17675,7 @@ void CockpitInspectorWidget::handleAutoSnapFrame(const QVideoFrame &frame)
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         if (now - m_lastShutterFrameMs >= 55) {
             m_lastShutterFrameMs = now;
-            const QImage img = frame.toImage();
+            const QImage img = m_webcamPreview ? m_webcamPreview->liveFrame() : frame.toImage();
             if (!img.isNull())
                 m_shutterWidget->setLiveFrame(img);
         }
@@ -17638,7 +17685,7 @@ void CockpitInspectorWidget::handleAutoSnapFrame(const QVideoFrame &frame)
     if (!isVisible() || (currentTab() != TabScan) || (scanSource() != SourceWebcam))
         return;
 
-    const QImage img = frame.toImage();
+    const QImage img = m_webcamPreview ? m_webcamPreview->liveFrame() : frame.toImage();
     if (img.isNull())
         return;
     const QImage small = img.scaled(64, 48, Qt::IgnoreAspectRatio, Qt::FastTransformation)
