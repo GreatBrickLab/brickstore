@@ -995,3 +995,23 @@ BrickStore is a Qt desktop app and serves its phone page directly, so there are 
 - src/desktop/sortingcockpit.cpp: When the whole box is confident and the blobs name different parts below the auto threshold, a shape or size guard now blocks the multi-add (add 1, guard=shape). When that add still goes through because the shape guard allows it, the result is marked uncertain. guard= reports shape when the shape or size guard is what blocked the add.
 - tests/tst_inlineadd.cpp, src/desktop/sortingcockpit.cpp: Added testRoundOCountingOrder with both blob orders of 90 and 58, the 80/78 shape case in both orders, the 80/78 case with the shape guard allowed, and the existing round m rows.
 - Checks: Linux build succeeded. testRoundOCountingOrder, testRoundNPaintBudget, testRoundMWholeBoxTrust, testRoundLPersistentScanPopup, testRoundKBlobFallback, testRoundJ*, all testBoxMulti* except testBoxMultiTimeout, testScannerPopupDrag, testRecognitionTimeout and testWebcamTeardownOnQuit passed, each in its own process. testBoxMultiTimeout failed with the known missing multi-part note, and it fails the same way on the round n base before these counting changes. Not pushed.
+
+## [Chris] 3D library crash on quit (Dec 30, 2026, CT)
+- Requested by: Chris (via Claude).
+- src/ldraw/library.cpp: Quitting or reloading the 3D parts library while 3D pictures are waiting no longer crashes. Cancelling a waiting printed part immediately asks for the plain part, which changed the queue while it was being walked. Waiting parts are now taken off the queue one at a time until it is empty. Before, such requests could also be lost, so their pictures never finished loading.
+- tests/tst_inlineadd.cpp: Added testPrintedPartsQueuedWhile3DLibraryStops.
+
+## [Chris] Color picker crash after deleting a lot (Dec 30, 2026, CT)
+- Requested by: Chris (via Claude).
+- src/desktop/view.cpp: The color picker no longer crashes when it refreshes after its lot was deleted, for example when switching Known/All in one picker while the Colors panel still remembers a deleted lot. It now checks that the lot still exists before each use.
+- tests/tst_inlineadd.cpp: Added testColorPickerForgetsDeletedLot.
+
+## [Chris] Scan popup fixes (Dec 30, 2026, CT)
+- Requested by: Chris (via Claude).
+- src/desktop/sortingcockpit.cpp: With the countdown on ∞ (Stay), the scan popup now really stays open. Picking a part in a "Not sure" popup used to close it; the same popup now shows the part that was added. The 1, 1.5, 2 and 3 second settings still close it.
+- src/desktop/sortingcockpit.cpp: Added a +1 button on the picture in the added-part popup. It adds one more of that part, and the title shows the total (for example ×2). Ctrl/Cmd+Z undoes one click; right-click on the popup undoes the whole scan, including the extra ones.
+- src/desktop/sortingcockpit.cpp: The color swatches now fit the card instead of making the popup wider. They are 22 to 32 px depending on the space, the last ones are left out if needed (never the selected one), and "More colors…" becomes a short "+N" button when there is no room for the text.
+- src/desktop/sortingcockpit.cpp: The open scan popup no longer takes the keys 1-9 and Esc from a field with text in it, a cell being edited, a menu or a dialog. Before, typing a quantity while a "Not sure" popup was open could add a part. The keys still work in an empty search field.
+- src/desktop/sortingcockpit.cpp: After a scan error, timeout or camera error, a popup that stays open now says "Scan failed" in amber and dims the old picture. Before, the old "Added" title stayed and looked like a new add. After "Not recognized", an added-part popup on ∞ stays open and says "No match" instead of closing.
+- src/desktop/sortingcockpit.cpp: The popup no longer gets wider when the Auto button appears after dragging it.
+- src/desktop/sortingcockpit.cpp, tests/tst_inlineadd.cpp: Extended testScannerPersistentPopup and testWebcamChoiceClick to cover these.

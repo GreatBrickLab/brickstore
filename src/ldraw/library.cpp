@@ -314,10 +314,10 @@ void Library::shutdownPartLoaderThread()
         }
         m_partLoaderThread.reset();
     }
-    for (auto *plj : std::as_const(m_partLoaderJobs))
-        plj->finish({ });
-
-    m_partLoaderJobs.clear();
+    // Finishing a job can queue another one right away (a printed part falls back to the plain part),
+    // so take the jobs one at a time until none are left instead of iterating over the list.
+    while (!m_partLoaderJobs.isEmpty())
+        m_partLoaderJobs.takeFirst()->finish({ });
 
     m_cache.clear();
     m_lookupCache.clear();

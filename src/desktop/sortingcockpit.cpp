@@ -59,6 +59,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHash>
+#include <QGraphicsOpacityEffect>
 #include <QIcon>
 #include <QItemSelectionModel>
 #include <QLabel>
@@ -5764,6 +5765,7 @@ public:
         bool colorChanged = false;
         bool colorAmended = false;
         QVector<const QUndoCommand *> colorCommands;
+        QVector<const QUndoCommand *> moreCommands; // one per click on +1
         quint64 stillId = 0;
         QString scoreLog;
         int boxCount = 1;
@@ -6285,10 +6287,64 @@ public:
     Entry *confirmationEntry()
     {
         for (int i = int(m_entries.size()) - 1; i >= 0; --i) {
-            if (m_entries[i].autoSerial == m_confirmSerial && m_confirmSerial != 0)
+            if (m_entries[i].autoSerial == m_confirmSerial && m_confirmSerial != 0) {
+                dropUndoneExtras(m_entries[i]);
                 return &m_entries[i];
+            }
         }
         return nullptr;
+    }
+
+    // A +1 that was undone with the keyboard no longer belongs to the scan.
+    static void dropUndoneExtras(Entry &e)
+    {
+        const QUndoStack *stack = e.model ? e.model->undoStack() : nullptr;
+        if (!stack)
+            return;
+        for (int i = int(e.moreCommands.size()) - 1; i >= 0; --i) {
+            bool active = false;
+            for (int j = stack->index() - 1; j >= 0 && !active; --j)
+                active = stack->command(j) == e.moreCommands.at(i);
+            if (!active) {
+                e.moreCommands.removeAt(i);
+                e.added = std::max(1, e.added - 1);
+                e.boxCount = std::max(1, e.boxCount - 1);
+                --e.afterQty;
+            }
+        }
+    }
+
+    // Add one more of the part shown in the popup.
+    void addOneMore()
+    {
+        Entry *e = confirmationEntry();
+        if (!m_addedPopup || !validConfirmation(e)) {
+            if (m_status)
+                m_status->setText(tr("That part was changed or removed; scan it again."));
+            return;
+        }
+        DocumentModel *model = e->model;
+        BrickLink::Lot updated(*e->lot);
+        updated.setQuantity(e->lot->quantity() + 1);
+        model->changeLot(e->lot, updated, DocumentModel::Quantity);
+        e = confirmationEntry();
+        QUndoStack *stack = model->undoStack();
+        if (!e || !stack || stack->index() <= 0)
+            return;
+        e->moreCommands.append(stack->command(stack->index() - 1));
+        ++e->added;
+        ++e->boxCount;
+        e->afterQty = e->lot->quantity();
+        if (e->session == m_session)
+            ++m_parts;
+        updateSession();
+        if (m_choiceTitle && m_choiceStaleTitle.isEmpty())
+            m_choiceTitle->setText(addedTitle());
+        m_autoRemaining = m_autoDuration;
+        updateAddedCountdown();
+        if (m_status)
+            m_status->setText(tr("Added 1 more %1 (qty %2)").arg(e->part).arg(e->lot->quantity()));
+        View::playFeedbackTone(View::FeedbackTone::MergedPart);
     }
 
     bool validConfirmation(Entry *e) const
@@ -6443,6 +6499,7 @@ public:
     {
         if (!m_addedPopup || !m_choices || !std::isfinite(score))
             return;
+        m_choiceStaleTitle.clear();
         m_addedScore = score;
         const QString text = ScanScores::percent(score);
         if (m_choiceTitle)
@@ -6474,6 +6531,60 @@ public:
     {
         if (m_addedCountdown)
             m_addedCountdown->setTime(m_autoRemaining, m_autoDuration);
+    }
+
+    // The popup still shows an earlier scan, so say so instead of letting it look like a new result.
+    void markChoicesStale(const QString &title)
+    {
+        if (!m_choices || !m_choiceTitle)
+            return;
+        m_choiceStaleTitle = title;
+        m_choiceTitle->setText(title);
+        m_choiceTitle->setStyleSheet(u"QLabel { color: #fbbf24; background: transparent; border: none; font-size: 11px; font-weight: 700; }"_qs);
+        m_choiceTitle->setToolTip(tr("The part below is from an earlier scan. Nothing was added this time."));
+        m_choices->setProperty("ScanPopupStale", true);
+        for (const auto &ci : std::as_const(m_choiceImages)) {
+            if (ci.label && !ci.label->graphicsEffect()) {
+                auto *dim = new QGraphicsOpacityEffect(ci.label);
+                dim->setOpacity(0.35);
+                ci.label->setGraphicsEffect(dim);
+            }
+        }
+        layoutChoices(false);
+    }
+
+    void scanNotRecognized()
+    {
+        if (m_addedPopup && ScannerPopupPrefs::confirmDuration() == 0)
+            markChoicesStale(tr("No match"));
+        else
+            dismissChoices();
+    }
+
+    // The popup never has the keyboard focus, so it must not take keys meant for something else.
+    bool keysBelongElsewhere() const
+    {
+        if (QApplication::activePopupWidget() || QApplication::activeModalWidget())
+            return true;
+        const QWidget *focus = QApplication::focusWidget();
+        if (!focus || !m_choices)
+            return false;
+        const QWidget *host = m_choices->parentWidget();
+        if (host && focus->window() != host->window() && focus->window() != m_choices)
+            return true;
+        // An empty search field may keep the focus while scanning; typing in progress wins.
+        if (auto *edit = qobject_cast<const QLineEdit *>(focus)) {
+            if (!edit->text().isEmpty())
+                return true;
+        } else if (focus->inherits("QTextEdit") || focus->inherits("QPlainTextEdit")
+                   || focus->inherits("QAbstractSpinBox")) {
+            return true;
+        }
+        for (const QWidget *w = focus; w; w = w->parentWidget()) {
+            if (w->inherits("QAbstractItemView"))
+                return w != focus; // a cell editor
+        }
+        return false;
     }
 
     void tickAddedPopup(int delta)
@@ -6720,13 +6831,14 @@ public:
             more->setAccessibleName(tr("More colors…"));
             more->setFocusPolicy(Qt::NoFocus);
             more->setCursor(Qt::PointingHandCursor);
-            more->setFixedHeight(32);
-            more->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
             more->setStyleSheet(u"QToolButton { color: #e6edf3; background: #21262d; border: 1px solid #475569; border-radius: 5px; padding: 0 5px; font-size: 11px; }"
                                 u"QToolButton:hover { border-color: #22c55e; }"_qs);
             connect(more, &QToolButton::clicked, m_choices, [this, more]() { openChoiceColorPopup(more); });
             m_choiceColorLayout->addWidget(more, 0, Qt::AlignVCenter);
         }
+        m_choiceColorContent->setProperty("knownColors", int(known.size()));
+        if (m_choiceRowWidth > 0)
+            fitChoiceColors(m_choiceRowWidth);
         const bool visible = !order.isEmpty();
         const bool changed = m_choiceColorContent->isHidden() == visible;
         m_choiceColorContent->setVisible(visible);
@@ -6912,7 +7024,10 @@ public:
             text += tr(" ×%1").arg(count);
         if (!popupBoxNote().isEmpty())
             text += u" — "_qs + tr("Not sure, check it");
-        if (m_addedScore >= 0)
+        // After +1 only the count is shown, so the popup (and the button) stays where it is.
+        // The score is still on the picture.
+        const Entry *e = confirmationEntry();
+        if (m_addedScore >= 0 && !(e && !e->moreCommands.isEmpty()))
             text += u" · "_qs + ScanScores::percent(m_addedScore);
         return text;
     }
@@ -6997,6 +7112,8 @@ public:
         frame->setAttribute(Qt::WA_ShowWithoutActivating);
         frame->setObjectName(u"WebcamCandidateChoices"_qs);
         frame->setProperty("ScanPopup", true);
+        frame->setProperty("ScanPopupStale", false);
+        m_choiceStaleTitle.clear();
         frame->setProperty("ScanPopupMode", m_addedPopup ? (m_addedAuto ? u"auto"_qs : u"selected"_qs)
                                                          : u"pick"_qs);
         frame->setMinimumWidth(190);
@@ -7042,6 +7159,10 @@ public:
         resetPosition->setStyleSheet(u"QPushButton { color: #e6edf3; background: #21262d; border: none; border-radius: 3px; padding: 0; font-size: 9px; font-weight: 700; }"_qs);
         resetPosition->setToolTip(tr("Reset to automatic popup placement"));
         resetPosition->setAccessibleName(resetPosition->toolTip());
+        // Keep its space, so the popup does not change size (and shift) after being dragged.
+        QSizePolicy resetPolicy = resetPosition->sizePolicy();
+        resetPolicy.setRetainSizeWhenHidden(true);
+        resetPosition->setSizePolicy(resetPolicy);
         resetPosition->setVisible(ScannerPopupPrefs::hasCustomPosition());
         connect(resetPosition, &QPushButton::clicked, this, [this]() { resetChoicePosition(); });
         header->addWidget(resetPosition, 0);
@@ -7218,6 +7339,29 @@ public:
                     return EventFilter::StopEventProcessing;
                 });
             }
+            QPointer<QToolButton> plus;
+            if (m_addedPopup) {
+                plus = new QToolButton(button);
+                plus->setObjectName(u"WebcamChoiceAddOne"_qs);
+                plus->setText(u"+1"_qs);
+                plus->setAccessibleName(tr("Add one more"));
+                plus->setToolTip(tr("Add one more of this part"));
+                plus->setFocusPolicy(Qt::NoFocus);
+                plus->setCursor(Qt::PointingHandCursor);
+                plus->setFixedSize(28, 20);
+                plus->setStyleSheet(u"QToolButton { color: #ffffff; background: #15803d; border: 1px solid #22c55e; border-radius: 4px; padding: 0; font-size: 12px; font-weight: 700; }"
+                                    u"QToolButton:hover { background: #16a34a; }"
+                                    u"QToolButton:pressed { background: #166534; }"_qs);
+                connect(plus, &QToolButton::clicked, this, [this]() { addOneMore(); });
+            }
+            auto placePlus = [plus, button, image]() {
+                if (!plus)
+                    return;
+                plus->move(button->width() - plus->width() - 2,
+                           std::max(20, image->y() + image->height() - plus->height() - 2));
+                plus->raise();
+            };
+            placePlus();
             auto *three = new QToolButton(button);
             three->setObjectName(u"WebcamChoice3D"_qs);
             three->setText(u"3D"_qs);
@@ -7289,14 +7433,16 @@ public:
                 }
                 three->raise();
             });
-            new EventFilter(button, { QEvent::Resize }, [button, three](QObject *, QEvent *) {
+            new EventFilter(button, { QEvent::Resize }, [button, three, placePlus](QObject *, QEvent *) {
                 three->move(button->width() - three->width() - 2, 2);
                 if (auto *overlay = PictureWidget::inline3D(button))
                     overlay->setGeometry(button->rect().adjusted(1, 1, -1, -1));
                 three->raise();
+                placePlus();
                 return EventFilter::ContinueEventProcessing;
             });
         }
+        m_choiceRowWidth = 0;
         m_choiceColorContent = new QWidget(frame);
         m_choiceColorContent->setObjectName(u"WebcamChoiceColors"_qs);
         m_choiceColorContent->setProperty("BrickStoreScrollOnly", true);
@@ -7666,6 +7812,56 @@ public:
         return QSize(qRound(240 * s), qRound(160 * s));
     }
 
+    // The color row adapts to the card: swatches shrink first, then the last ones are left out.
+    // It never makes the popup wider.
+    void fitChoiceColors(int width)
+    {
+        if (!m_choiceColorContent || !m_choiceColorLayout)
+            return;
+        constexpr int MaxSize = 32, MinSize = 22;
+        QVector<QToolButton *> swatches;
+        QToolButton *more = nullptr;
+        for (int i = 0; i < m_choiceColorLayout->count(); ++i) {
+            auto *button = qobject_cast<QToolButton *>(m_choiceColorLayout->itemAt(i)->widget());
+            if (!button)
+                continue;
+            if (button->objectName() == u"WebcamChoiceMoreColors"_qs)
+                more = button;
+            else
+                swatches.append(button);
+        }
+        if (swatches.isEmpty() || !more)
+            return;
+        const int gap = m_choiceColorLayout->spacing();
+        const int knownCount = m_choiceColorContent->property("knownColors").toInt();
+        int shown = int(swatches.size());
+        more->ensurePolished();
+        const QFontMetrics fm(more->font());
+        const QString fullText = tr("More colors…");
+        const int fullWidth = fm.horizontalAdvance(fullText) + 14;
+        const bool full = shown * (MaxSize + gap) + fullWidth <= width;
+        const int moreWidth = full ? fullWidth : fm.horizontalAdvance(u"+999"_qs) + 8;
+        while (shown > 1 && (width - moreWidth) / shown - gap < MinSize)
+            --shown;
+        const int size = std::clamp((width - moreWidth) / shown - gap, MinSize, MaxSize);
+        // Never leave out the selected color.
+        int left = shown;
+        for (auto *button : std::as_const(swatches)) {
+            if (button->isChecked())
+                --left;
+        }
+        for (auto *button : std::as_const(swatches)) {
+            const bool show = button->isChecked() || left-- > 0;
+            button->setFixedSize(size, size);
+            button->setVisible(show);
+        }
+        const int hidden = std::max(0, knownCount - shown);
+        more->setText(full ? fullText : hidden > 0 ? u"+%1"_qs.arg(hidden) : u"…"_qs);
+        more->setFixedSize(moreWidth, size);
+        m_choiceColorContent->setFixedHeight(size);
+        m_choiceColorLayout->invalidate();
+    }
+
     void arrangeChoices(const QSize &available)
     {
         if (!m_choices || m_choiceImages.isEmpty())
@@ -7711,7 +7907,7 @@ public:
             }
         }
         m_choiceCount = shown;
-        if (m_choiceTitle) {
+        if (m_choiceTitle && m_choiceStaleTitle.isEmpty()) {
             if (m_addedPopup)
                 m_choiceTitle->setText(addedTitle());
             else
@@ -7728,8 +7924,9 @@ public:
             QLayoutItem *entry = outer->itemAt(i);
             if (entry->layout() == grid)
                 continue;
-            if (entry->isEmpty())
+            if (entry->isEmpty() || (m_choiceColorContent && entry->widget() == m_choiceColorContent))
                 continue;
+            entry->invalidate(); // nested layouts keep the size of an earlier title
             innerWidth = std::max(innerWidth, entry->sizeHint().width());
         }
         const QMargins margins = outer->contentsMargins();
@@ -7740,6 +7937,8 @@ public:
             innerWidth = std::max(innerWidth, m_choiceCustomSize.toSize().width() - side);
         innerWidth = std::min(innerWidth, std::max(cols * baseWidth + std::max(0, cols - 1) * 4,
                                                    available.width() - side));
+        m_choiceRowWidth = innerWidth;
+        fitChoiceColors(innerWidth);
         const int cardWidth = std::max(1, (innerWidth - std::max(0, cols - 1) * 4) / std::max(1, cols));
         for (int i = 0; i < total; ++i) {
             auto &ci = m_choiceImages[i];
@@ -7759,7 +7958,7 @@ public:
     void applyChoiceSizes(bool rerender)
     {
         if (m_choiceTitle)
-            m_choiceTitle->setVisible(m_choiceLabels);
+            m_choiceTitle->setVisible(m_choiceLabels || !m_choiceStaleTitle.isEmpty());
         const double s = choiceCardScale();
         const int w = qRound((m_choiceImages.size() > 1 ? 120 : 100) * s);
         const int imageH = qRound(44 * s);
@@ -8177,7 +8376,7 @@ protected:
         case QEvent::KeyPress: {
             auto *key = static_cast<QKeyEvent *>(event);
             const auto mods = key->modifiers() & ~Qt::KeypadModifier;
-            if (mods != Qt::NoModifier)
+            if (mods != Qt::NoModifier || keysBelongElsewhere())
                 break;
             const int k = key->key();
             int choice = -1;
@@ -8321,7 +8520,10 @@ private:
             m_pickedChoiceColor = m_choiceImages.at(i).color;
             m_hasPickedChoiceColor = true;
         }
-        dismissChoices();
+        if (ScannerPopupPrefs::confirmDuration() == 0)
+            parkChoices(); // Stay: the same popup goes on to show the added part
+        else
+            dismissChoices();
         choose(i);
         m_hasPickedChoiceColor = false;
         m_pickedChoiceColor = SavedColor();
@@ -8341,6 +8543,15 @@ private:
         if (m_watched.contains(model))
             return;
         m_watched.insert(model);
+        if (auto *stack = model->undoStack()) {
+            connect(stack, &QUndoStack::indexChanged, this, [this, model]() {
+                // Keep the count in the title right after a keyboard undo.
+                if (!m_addedPopup || !m_choiceTitle || !m_choiceStaleTitle.isEmpty())
+                    return;
+                if (Entry *e = confirmationEntry(); e && e->model == model)
+                    m_choiceTitle->setText(addedTitle());
+            });
+        }
         connect(model, &QObject::destroyed, this, [this, model]() {
             m_watched.remove(model);
             for (auto &e : m_entries) {
@@ -8386,6 +8597,7 @@ private:
             Entry e = m_entries.takeAt(idx);
             if (!e.valid || !liveLot(e))
                 continue;
+            dropUndoneExtras(e);
 
             const auto *item = e.lot->item();
             const uint colorId = e.lot->color() ? e.lot->color()->id() : 0;
@@ -8513,6 +8725,7 @@ private:
     int m_choiceColorIndex = 0;
     int m_choiceColorWheelAccum = 0;
     bool m_choiceColorsReserved = false;
+    int m_choiceRowWidth = 0;
     QSet<int> m_choiceColorsChanged;
     QSet<int> m_choiceColorShown;
     QPointer<QWidget> m_fullColorPopup;
@@ -8534,6 +8747,7 @@ private:
     QSize m_choiceStartSize;
     int m_choiceZoomAccum = 0;
     QPointer<QLabel> m_choiceTitle;
+    QString m_choiceStaleTitle;
     QPointer<QLabel> m_choiceCaption;
     QPointer<ScanCatalogNameLabel> m_choiceCatalogName;
     QString m_choiceCaptionText;
@@ -12361,8 +12575,10 @@ QString CockpitInspectorWidget::applyWebcamScanResult(const SingleScan &scan,
                             if (pointScan)
                                 finishWebcamPointHint();
                             // Confident auto-adds also pass chosen=true to force the recognized color,
-                            // but they still show the normal Added popup. A user's pick closes the picker.
-                            if (pickedFromPopup && !confident && !confirmedPick && webcamScan && m_view) {
+                            // but they still show the normal Added popup. A user's pick closes the picker,
+                            // except in Stay mode; then it shows the added part.
+                            if (pickedFromPopup && !confident && !confirmedPick && webcamScan && m_view
+                                    && ScannerPopupPrefs::confirmDuration() != 0) {
                                 if (auto *fb = webcamFeedback(this)) {
                                     fb->record(m_view->model(), m_view, lot, location, false, cropPhoto,
                                                recognized.resolve(), stillGen);
@@ -12473,7 +12689,7 @@ bool CockpitInspectorWidget::testWebcamChoiceClick(int clickIndex, QString *repo
         say(u"choice popup not shown"_qs);
         return false;
     }
-    const auto buttons = popup->findChildren<QToolButton *>();
+    const auto buttons = popup->findChildren<QToolButton *>(u"WebcamChoiceCard"_qs);
     if (buttons.size() != 2 || clickIndex < 0 || clickIndex >= buttons.size()) {
         say(u"expected 2 choice buttons, got %1"_qs.arg(buttons.size()));
         fb->dismissChoices();
@@ -12483,9 +12699,10 @@ bool CockpitInspectorWidget::testWebcamChoiceClick(int clickIndex, QString *repo
     QEnterEvent enter(QPointF(button->rect().center()), QPointF(button->mapTo(button->window(), button->rect().center())),
                       QPointF(button->mapToGlobal(button->rect().center())));
     QCoreApplication::sendEvent(button, &enter);
-    QPointer<QLabel> caption = popup->window()->findChild<QLabel *>(u"WebcamChoiceCaption"_qs);
-    if (!caption || !caption->isVisible() || !caption->text().startsWith(QString::fromLatin1(wantItem->id()))) {
-        say(u"choice caption did not appear on hover"_qs);
+    // Hovering shows the details as a tooltip, not as another panel.
+    QPointer<QLabel> caption = fb->m_choiceCaption.data();
+    if (!button->toolTip().startsWith(QString::fromLatin1(wantItem->id()))) {
+        say(u"choice tooltip does not name the part"_qs);
         fb->dismissChoices();
         return false;
     }
@@ -12515,6 +12732,11 @@ bool CockpitInspectorWidget::testWebcamChoiceClick(int clickIndex, QString *repo
         return false;
     }
     const bool popupGone = !popup || !popup->isVisible();
+    // A Stay popup stays and shows the picked part; a timed one closes.
+    const bool stay = ScannerPopupPrefs::confirmDuration() == 0;
+    const bool popupRight = popupGone != stay
+            && (!stay || (fb->m_addedPopup && !fb->m_choiceImages.isEmpty()
+                            && fb->m_choiceImages.first().item.resolve() == wantItem));
     QString lotList;
     for (BrickLink::Lot *lot : model->lots()) {
         if (lot && lot->item())
@@ -12524,7 +12746,7 @@ bool CockpitInspectorWidget::testWebcamChoiceClick(int clickIndex, QString *repo
             .arg(lotsBefore).arg(lotsAfter).arg(found).arg(newScan).arg(popupGone)
             .arg(m_webcamStatusLabel ? m_webcamStatusLabel->text() : QString()) + lotList);
     fb->dismissChoices();
-    return found && lotsAfter == lotsBefore + 1 && !newScan;
+    return found && lotsAfter == lotsBefore + 1 && !newScan && popupRight;
 }
 
 QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fill)
@@ -13098,6 +13320,7 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
             if (fb->m_choiceColorContent->isVisible() || !swatches().isEmpty())
                 fail(u"certain color still shows swatches"_qs);
             const int certainHeight = fb->m_choices->height();
+            const int certainWidth = fb->m_choices->width();
             saveShot(u"roundi-added.png"_qs);
 
             // Uncertain color: at most six large catalog swatches.
@@ -13120,8 +13343,8 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
                     fail(u"swatch is not a known catalog color"_qs);
                 else if (b->toolTip() != c->name())
                     fail(u"swatch tooltip does not name its color"_qs);
-                if (b->width() < 32 || b->height() < 32)
-                    fail(u"swatch is smaller than 32 px"_qs);
+                if (b->width() < 22 || b->height() < 22)
+                    fail(u"swatch is smaller than 22 px"_qs);
                 if (!fb->m_choices->rect().contains(QRect(b->mapTo(fb->m_choices, QPoint()), b->size())))
                     fail(u"swatch is clipped by the popup"_qs);
                 const bool selected = c == fb->m_choiceImages.at(0).color.resolve();
@@ -13135,7 +13358,7 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
                     || fb->m_choiceColorContent->findChild<QScrollBar *>())
                 fail(u"the old scrolling color strip is still present"_qs);
             auto *more = fb->m_choiceColorContent->findChild<QToolButton *>(u"WebcamChoiceMoreColors"_qs);
-            if (!more || !more->isVisible() || more->text() != tr("More colors…"))
+            if (!more || !more->isVisible() || more->text().isEmpty() || more->accessibleName() != tr("More colors…"))
                 return details(u"More colors button missing"_qs);
             if (!fb->m_choices->rect().contains(QRect(more->mapTo(fb->m_choices, QPoint()), more->size())))
                 fail(u"More colors button is clipped"_qs);
@@ -13224,6 +13447,9 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
                     qInfo() << "ROUNDI HEIGHT" << certainHeight << uncertainHeight;
                     if (uncertainHeight - certainHeight > 36)
                         fail(u"color row makes the popup too tall"_qs);
+                    // The titles may differ by a few pixels.
+                    if (fb->m_choices->width() - certainWidth > 8)
+                        fail(u"color row makes the popup wider"_qs);
                     saveShot(u"roundi-added-uncertain.png"_qs);
                 }
                 more = nullptr;
@@ -15452,7 +15678,8 @@ bool CockpitInspectorWidget::testScannerPopupDrag(QString *report)
         return fail(u"using a pick popup control moved or saved it"_qs);
 
     const QPointF pickerAt = fb.choiceClickPoint();
-    const QPoint pickerTarget = (pickerAt + QPointF(25, 25)).toPoint();
+    // Leave room for the popup on the 800 px wide offscreen test display.
+    const QPoint pickerTarget = (pickerAt + QPointF(5, 25)).toPoint();
     start = QPointF(grip->rect().center());
     QPointF d = QPointF(pickerTarget - picker->pos());
     send(grip, QEvent::MouseButtonPress, start);
@@ -15467,10 +15694,14 @@ bool CockpitInspectorWidget::testScannerPopupDrag(QString *report)
     if (!ScannerPopupPrefs::hasCustomPosition() || (picker->pos() - pickerTarget).manhattanLength() > 2)
         return fail(u"dragging the pick popup grip did not move and save it"_qs);
     const QPoint pickerSaved = picker->pos();
+    const int pickerWidth = picker->width();
 
     picker = show(next);
     if (!picker || picker->pos() != pickerSaved)
-        return fail(u"the next pick popup did not use the saved position"_qs);
+        return fail(u"the next pick popup did not use the saved position: %1,%2 %3x%4, saved %5,%6 (was %7 wide)"_qs
+                    .arg(picker ? picker->x() : -1).arg(picker ? picker->y() : -1)
+                    .arg(picker ? picker->width() : -1).arg(picker ? picker->height() : -1)
+                    .arg(pickerSaved.x()).arg(pickerSaved.y()).arg(pickerWidth));
 
     grip = picker->findChild<QWidget *>(u"WebcamChoiceMoveGrip"_qs);
     QPoint before = picker->pos();
@@ -15678,7 +15909,82 @@ bool CockpitInspectorWidget::testScannerPersistentPopup(QString *report)
             return checkedFail(u"countdown cycle is wrong"_qs);
     }
 
-    auto *close = same->findChild<QPushButton *>(u"WebcamChoiceClose"_qs);
+    // Stay on: the next scan keeps the popup open.
+    same = show(otherLot, QPointF(0.4, 0.4));
+    if (!same || !same->isVisible())
+        return checkedFail(u"the next scan did not keep the popup open"_qs);
+
+    // +1 adds one more of the shown part, and both kinds of undo count it correctly.
+    {
+        const int before = otherLot->quantity();
+        auto *plus = same->findChild<QToolButton *>(u"WebcamChoiceAddOne"_qs);
+        if (!plus || !plus->isVisible())
+            return checkedFail(u"+1 button missing"_qs);
+        plus->click();
+        QCoreApplication::processEvents(); // clicks in one event loop pass would share an undo step
+        plus->click();
+        auto *entry = fb.confirmationEntry();
+        if (otherLot->quantity() != before + 2 || !entry || entry->added != 3
+                || !fb.m_choiceTitle->text().contains(u"×3"_qs) || fb.m_choices != same)
+            return checkedFail(u"+1 did not add one more"_qs);
+        if (qEnvironmentVariableIsSet("BRICKSTORE_TEST_SHOTS"))
+            same->grab().save(qEnvironmentVariable("BRICKSTORE_TEST_SHOTS") + u"/popup-plus.png"_qs);
+        if (fb.m_choiceTitle->width() < fb.m_choiceTitle->sizeHint().width())
+            return checkedFail(u"the title is cut off after +1"_qs);
+        model->undoStack()->undo();
+        entry = fb.confirmationEntry();
+        if (otherLot->quantity() != before + 1 || !entry || entry->added != 2
+                || !fb.m_choiceTitle->text().contains(u"×2"_qs))
+            return checkedFail(u"undoing a +1 was not noticed"_qs);
+        model->undoStack()->undo();
+        if (otherLot->quantity() != before || fb.confirmationEntry()->added != 1)
+            return checkedFail(u"undoing both +1 clicks left the wrong count"_qs);
+    }
+
+    // A failed scan must not leave the previous part looking like a new add.
+    const int stayWidth = same->width();
+    fb.scanNotRecognized();
+    if (!fb.m_choices || !same->property("ScanPopupStale").toBool() || !fb.m_choiceTitle
+            || fb.m_choiceTitle->text() == fb.addedTitle() || !fb.m_choiceTitle->isVisible())
+        return checkedFail(u"a popup that stays open was not marked after a failed scan"_qs);
+    if (qEnvironmentVariableIsSet("BRICKSTORE_TEST_SHOTS"))
+        same->grab().save(qEnvironmentVariable("BRICKSTORE_TEST_SHOTS") + u"/popup-stale.png"_qs);
+    if (same->width() > stayWidth)
+        return checkedFail(u"the failed-scan title made the popup wider: %1 -> %2, title %3, row %4"_qs
+                           .arg(stayWidth).arg(same->width()).arg(fb.m_choiceTitle->sizeHint().width()).arg(fb.m_choiceRowWidth));
+    same = show(lot, QPointF(0.4, 0.4));
+    if (!same || same->property("ScanPopupStale").toBool() || fb.m_choiceTitle->text() != fb.addedTitle())
+        return checkedFail(u"a new add did not clear the failed-scan title"_qs);
+
+    // Digits and Esc typed into a field must reach that field, not the popup.
+    {
+        int picked = -1;
+        fb.showChoices({ { brick, red, 0.55 }, { other, red, 0.5 } }, QPointF(0.5, 0.5),
+                       [&picked](int i) { picked = i; });
+        QLineEdit edit(&host);
+        edit.show();
+        host.activateWindow();
+        edit.setFocus();
+        QCoreApplication::processEvents();
+        if (QApplication::focusWidget() != &edit)
+            return checkedFail(u"test field did not get the focus"_qs);
+        auto press = [&edit](int key, const QString &text) {
+            QKeyEvent down(QEvent::KeyPress, key, Qt::NoModifier, text);
+            QCoreApplication::sendEvent(&edit, &down);
+        };
+        edit.setText(u"1"_qs);
+        press(Qt::Key_2, u"2"_qs);
+        press(Qt::Key_Escape, QString());
+        if (picked != -1 || !fb.m_choices || edit.text() != u"12"_qs)
+            return checkedFail(u"the popup took keys typed into a field"_qs);
+        edit.clear();
+        press(Qt::Key_2, u"2"_qs);
+        if (picked != 1)
+            return checkedFail(u"number keys no longer pick a part"_qs);
+    }
+    same = show(lot, QPointF(0.4, 0.4));
+
+    auto *close = same ? same->findChild<QPushButton *>(u"WebcamChoiceClose"_qs) : nullptr;
     if (!close)
         return checkedFail(u"close button missing"_qs);
     close->click();
@@ -17408,7 +17714,7 @@ void CockpitInspectorWidget::onDetailedScanFinished(uint scanId, const Scanner::
             status = tr("Not recognized — try repositioning the part.");
             if (scan.webcam && m_webcamPreview) {
                 if (auto *fb = webcamFeedback(this))
-                    fb->dismissChoices();
+                    fb->scanNotRecognized();
                 m_webcamPreview->showFeedback(scan.location, QString(), QString(), nullptr, nullptr);
             }
             ScanScores::Scope logScope(loggedScan.scoreLog);
@@ -17531,7 +17837,7 @@ void CockpitInspectorWidget::onDetailedScanFinished(uint scanId, const Scanner::
                     choices.append(QuickAddBar::ScanCandidate { c.item.resolve(), c.color.resolve(), c.score });
                 m_webcamPointHintItem.clear();
                 if (saved.isEmpty()) {
-                    fb->dismissChoices();
+                    fb->scanNotRecognized();
                     status = tr("Not recognized — try repositioning the part.");
                     if (m_webcamPreview)
                         m_webcamPreview->showFeedback(scan.location, QString(), QString(), nullptr, nullptr);
@@ -17666,6 +17972,8 @@ void CockpitInspectorWidget::onDetailedScanFailed(uint scanId, const QString &er
         }
         resetShutterBadge();
         updateWebcamScanTimeout();
+        if (auto *fb = webcamFeedback(this))
+            fb->markChoicesStale(tr("Scan failed"));
         if (m_webcamStatusLabel)
             m_webcamStatusLabel->setText(tr("Scan error: %1").arg(error.isEmpty() ? tr("Recognition failed without a reason.") : error));
         return;
@@ -17856,6 +18164,8 @@ void CockpitInspectorWidget::updateWebcamScanTimeout()
     }
     if (captureExpired || scanExpired) {
         resetShutterBadge();
+        if (auto *fb = webcamFeedback(this))
+            fb->markChoicesStale(tr("Scan failed"));
         if (m_webcamStatusLabel) {
             m_webcamStatusLabel->setText(captureExpired
                 ? tr("Scan timed out — the camera did not return a picture within 8 seconds. Try again.")
@@ -18001,6 +18311,8 @@ void CockpitInspectorWidget::startPreviewScan(const QImage &img, bool cropToGuid
             recordedScanArea = pointCapture ? m_webcamPointArea : QRectF();
             m_webcamPointArea = QRectF();
             if (area.width() < 8 || area.height() < 8) {
+                if (auto *fb = webcamFeedback(this))
+                    fb->scanNotRecognized();
                 m_webcamStatusLabel->setText(tr("Not recognized — try repositioning the part."));
                 if (m_webcamPreview)
                     m_webcamPreview->showFeedback(m_webcamPoint, QString(), QString(), nullptr, nullptr);
@@ -18072,6 +18384,8 @@ void CockpitInspectorWidget::startPreviewScan(const QImage &img, bool cropToGuid
         if (m_webcamStatusLabel)
             m_webcamStatusLabel->setText(tr("Scan error: recognition is not available."));
     }
+    if (auto *fb = webcamFeedback(this))
+        fb->markChoicesStale(tr("Scan failed"));
     updateWebcamScanTimeout();
     resetShutterBadge();
 }

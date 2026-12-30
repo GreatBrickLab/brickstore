@@ -9354,6 +9354,10 @@ private slots:
 
     void testWebcamChoiceClickAddsChosenCandidate()
     {
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
         View *view = beginReviewTest();
         auto *mw = MainWindow::inst();
         view->setDrawerModeEnabled(false);
@@ -9447,6 +9451,10 @@ private slots:
         QVERIFY2(Config::inst()->format() == QSettings::IniFormat
                  && !qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"),
                  "Run this test with BRICKSTORE_TEST_SETTINGS pointing to a temporary settings file");
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
         View *view = beginReviewTest();
         auto *inspector = MainWindow::inst()->cockpitInspector();
         QString report;
@@ -13583,6 +13591,58 @@ for (QWidget *w : QApplication::topLevelWidgets()) {
         QVERIFY(CockpitInspectorWidget::testWebcamTeardown());
     }
 
+    void testPrintedPartsQueuedWhile3DLibraryStops()
+    {
+        // Quitting and reloading both cancel the queued parts. Cancelling a printed part asks for the
+        // plain part, which used to change the queue while it was being walked.
+        auto *library = LDraw::library();
+        QVERIFY(library);
+        const bool wasValid = library->isValid();
+        QVector<QFuture<LDraw::PartRef>> futures;
+        for (int i = 0; i < 500; ++i)
+            futures.append(library->partFromBrickLinkId("3001pb" + QByteArray::number(9000 + i)));
+        auto reloaded = library->setPath(library->path(), true);
+        QTRY_VERIFY_WITH_TIMEOUT(reloaded.isReady(), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(std::all_of(futures.cbegin(), futures.cend(),
+                                             [](const auto &future) { return future.isFinished(); }), 15000);
+        QCOMPARE(library->isValid(), wasValid);
+    }
+
+
+    void testColorPickerForgetsDeletedLot()
+    {
+        View *view = beginReviewTest();
+        DocumentModel *model = view->model();
+        const auto *brick = findPart("3001");
+        const auto *red = BrickLink::core()->color(5);
+        QVERIFY(brick && red);
+        auto *lot = new BrickLink::Lot(brick, red);
+        lot->setQuantity(1);
+        model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+
+        CockpitColorPickerWidget picker;
+        picker.setTarget(view, lot);
+        auto *list = picker.findChild<QListWidget *>();
+        auto *knownAll = picker.findChild<QToolButton *>(u"CockpitColorKnownAllBtn"_qs);
+        QVERIFY(list && knownAll);
+        auto marksCurrentColor = [list]() {
+            for (int i = 0; i < list->count(); ++i) {
+                if (list->item(i)->data(Qt::UserRole + 2).toBool())
+                    return true;
+            }
+            return false;
+        };
+        QVERIFY(marksCurrentColor());
+
+        // The picker is not told about this: the lot is gone for good once the undo history is cleared.
+        model->removeLot(lot);
+        model->undoStack()->clear();
+        knownAll->toggle();
+        QVERIFY(!marksCurrentColor());
+        knownAll->toggle();
+        QVERIFY(!marksCurrentColor());
+        endReviewTest(view);
+    }
 };
 
 int main(int argc, char **argv)
