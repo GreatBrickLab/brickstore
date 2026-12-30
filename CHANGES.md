@@ -985,3 +985,6 @@ BrickStore is a Qt desktop app and serves its phone page directly, so there are 
 - src/common/documentmodel.cpp, src/desktop/view.cpp, src/desktop/documentdelegate.cpp, src/desktop/picturewidget.cpp, src/desktop/sortingcockpit.cpp: Added the lightweight counters for those sources. Temporary debug logging was removed.
 - tests/tst_inlineadd.cpp, src/desktop/sortingcockpit.cpp: Added testRoundNPaintBudget: 10 brush adds in Stay mode, with the popup dragged once. It checks bounded, non-growing counts, automatic closing of the performance window, table repaints caused by the popup, following the main window, and screenshots. Updated the persistent popup and catalog-name tests for window-relative coordinates.
 - Checks: Linux build succeeded. All 20 requested regression test functions and the catalog-name test passed, each in its own process.
+
+## Requested by: Dylan — [Dylan] Round n Windows build fix (Dec 30, 2026, CT)
+- src/desktop/sortingcockpit.cpp: Renamed a local variable in the round n test hook that hid an earlier declaration under MSVC.

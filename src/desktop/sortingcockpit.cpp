@@ -14029,7 +14029,7 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
 
                 if (i == 0) {
                     // Idle activity after the window closed must not be counted.
-                    const auto before = AddPerf::state().metrics;
+                    const auto closedMetrics = AddPerf::state().metrics;
                     AddPerf::count("camera_frames");
                     {
                         ADD_PERF("view_paint");
@@ -14037,8 +14037,8 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
                     tv->viewport()->update();
                     wait(300);
                     for (const auto &entry : AddPerf::state().metrics) {
-                        const auto it = before.find(entry.first);
-                        if (it == before.end() || it->second.calls != entry.second.calls)
+                        const auto it = closedMetrics.find(entry.first);
+                        if (it == closedMetrics.end() || it->second.calls != entry.second.calls)
                             return details(u"idle activity was counted after the performance window closed"_qs);
                     }
                     if (AddPerf::state().lastLine != line || lineCount(line, u"sync_top"_qs) <= 0)
