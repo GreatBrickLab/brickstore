@@ -2245,14 +2245,16 @@ static constexpr double WebcamDragThreshold = 4.0;
 
 // Shared, remembered size and label setting for the scanner's result popups.
 struct ScannerPopupPrefs {
+    // Zero means the popup stays until another scan replaces it or the user closes it.
+    // A separate setting makes Stay the default even if an older timed value was saved.
     static int confirmDuration()
     {
-        const int ms = Config::inst()->value(u"Scanner/ConfirmDurationMs"_qs, 3000).toInt();
-        return ms == 1000 || ms == 1500 || ms == 2000 || ms == 3000 ? ms : 3000;
+        const int ms = Config::inst()->value(u"Scanner/ScanPopupDurationMs"_qs, 0).toInt();
+        return ms == 1000 || ms == 1500 || ms == 2000 || ms == 3000 ? ms : 0;
     }
     static int nextConfirmDuration(int ms)
     {
-        return ms == 1000 ? 1500 : ms == 1500 ? 2000 : ms == 2000 ? 3000 : 1000;
+        return ms == 0 ? 1000 : ms == 1000 ? 1500 : ms == 1500 ? 2000 : ms == 2000 ? 3000 : 0;
     }
     static QSizeF customSize(bool choices = false)
     {
@@ -2282,91 +2284,73 @@ struct ScannerPopupPrefs {
     static bool hasCustomPosition()
     {
         auto *c = Config::inst();
-        if (!c->contains(u"Scanner/PopupPositionDirection"_qs) || !c->contains(u"Scanner/PopupPositionDistance"_qs))
+        if (!c->contains(u"Scanner/ScanPopupFixedX"_qs) || !c->contains(u"Scanner/ScanPopupFixedY"_qs))
             return false;
         bool a = false, b = false;
-        const double direction = c->value(u"Scanner/PopupPositionDirection"_qs).toDouble(&a);
-        const double distance = c->value(u"Scanner/PopupPositionDistance"_qs).toDouble(&b);
-        return a && b && std::isfinite(direction) && std::isfinite(distance) && distance >= 0;
+        const double x = c->value(u"Scanner/ScanPopupFixedX"_qs).toDouble(&a);
+        const double y = c->value(u"Scanner/ScanPopupFixedY"_qs).toDouble(&b);
+        return a && b && std::isfinite(x) && std::isfinite(y);
     }
-    // Direction (degrees, clockwise from the right) and distance from the clicked point
-    // to the center of the popup. Shared by the pick and confirmation popups.
-    static void setCustomPosition(const QPointF &at, const QRectF &box)
+    static QPointF windowOffset(const QWidget *w)
     {
-        const QPointF d = box.center() - at;
-        constexpr double pi = 3.14159265358979323846;
+        return QPointF(w->mapToGlobal(QPoint(0, 0)) - w->window()->mapToGlobal(QPoint(0, 0)));
+    }
+    // Save the top-left corner within the application window, independent of the scanned part.
+    static void saveFixedPosition(const QWidget *w, const QPointF &local)
+    {
+        const QPointF fixed = local + windowOffset(w);
         auto *c = Config::inst();
-        c->setValue(u"Scanner/PopupPositionDirection"_qs, std::atan2(d.y(), d.x()) * 180.0 / pi);
-        c->setValue(u"Scanner/PopupPositionDistance"_qs, std::hypot(d.x(), d.y()));
-        c->setValue(u"Scanner/PopupPositionWidth"_qs, box.width());
-        c->setValue(u"Scanner/PopupPositionHeight"_qs, box.height());
+        c->setValue(u"Scanner/ScanPopupFixedX"_qs, fixed.x());
+        c->setValue(u"Scanner/ScanPopupFixedY"_qs, fixed.y());
+        c->sync();
     }
     static void resetCustomPosition()
     {
         auto *c = Config::inst();
-        for (const QString &key : { u"Scanner/PopupPositionDirection"_qs, u"Scanner/PopupPositionDistance"_qs,
+        for (const QString &key : { u"Scanner/ScanPopupFixedX"_qs, u"Scanner/ScanPopupFixedY"_qs,
+                                    u"Scanner/PopupPositionDirection"_qs, u"Scanner/PopupPositionDistance"_qs,
                                     u"Scanner/PopupPositionWidth"_qs, u"Scanner/PopupPositionHeight"_qs })
             c->remove(key);
+        c->sync();
     }
-    static bool customPosition(const QSizeF &size, const QPointF &at, const QRectF &bounds, QPointF *result)
+    static QPointF clampToAreas(const QPointF &pos, const QSizeF &size, const QVector<QRectF> &areas)
     {
-        if (!hasCustomPosition())
+        if (areas.isEmpty())
+            return pos;
+        QPointF best = pos;
+        double bestDistance = std::numeric_limits<double>::max();
+        for (const QRectF &area : areas) {
+            if (area.isEmpty())
+                continue;
+            const QPointF candidate = clampPopup(pos, size, area);
+            const double d = std::hypot(candidate.x() - pos.x(), candidate.y() - pos.y());
+            if (d < bestDistance) {
+                best = candidate;
+                bestDistance = d;
+            }
+        }
+        return best;
+    }
+    static bool fixedPosition(const QWidget *w, const QSizeF &size, QPointF *result)
+    {
+        if (!w || !hasCustomPosition())
             return false;
         auto *c = Config::inst();
-        constexpr double pi = 3.14159265358979323846;
-        const double angle = c->value(u"Scanner/PopupPositionDirection"_qs).toDouble() * pi / 180.0;
-        const double distance = c->value(u"Scanner/PopupPositionDistance"_qs).toDouble();
-        const QPointF center(std::cos(angle) * distance, std::sin(angle) * distance);
-        const double oldW = c->value(u"Scanner/PopupPositionWidth"_qs, size.width()).toDouble();
-        const double oldH = c->value(u"Scanner/PopupPositionHeight"_qs, size.height()).toDouble();
-        // Keep the same side and gap when the next popup has a different size.
-        auto adapt = [](double offset, double oldLen, double newLen) {
-            if (!std::isfinite(oldLen) || oldLen <= 0 || std::abs(oldLen - newLen) < 0.5)
-                return offset;
-            if (offset >= oldLen / 2.0)
-                return offset + (newLen - oldLen) / 2.0;
-            if (offset <= -oldLen / 2.0)
-                return offset - (newLen - oldLen) / 2.0;
-            return offset;
-        };
-        const QPointF adapted(adapt(center.x(), oldW, size.width()), adapt(center.y(), oldH, size.height()));
-        const QPointF preferred = at + adapted - QPointF(size.width() / 2.0, size.height() / 2.0);
-        const double left = bounds.left(), top = bounds.top();
-        const double right = std::max(left, left + bounds.width() - size.width());
-        const double bottom = std::max(top, top + bounds.height() - size.height());
-        const bool outX = preferred.x() < left - 0.5 || preferred.x() > right + 0.5;
-        const bool outY = preferred.y() < top - 0.5 || preferred.y() > bottom + 0.5;
-        if (!outX && !outY) {
-            *result = clampPopup(preferred, size, bounds);
-            return true;
+        const QPointF fixed(c->value(u"Scanner/ScanPopupFixedX"_qs).toDouble(),
+                            c->value(u"Scanner/ScanPopupFixedY"_qs).toDouble());
+        const QWidget *win = w->window();
+        const QPointF origin(win->mapToGlobal(QPoint(0, 0)));
+        const QRectF hostGlobal(origin, QSizeF(win->size()));
+        QVector<QRectF> areas;
+        for (QScreen *screen : QGuiApplication::screens()) {
+            const QRectF area = hostGlobal.intersected(QRectF(screen->availableGeometry()));
+            if (!area.isEmpty())
+                areas.append(area);
         }
-        QPointF flipped = preferred;
-        if (outX)
-            flipped.setX(2.0 * at.x() - preferred.x() - size.width());
-        if (outY)
-            flipped.setY(2.0 * at.y() - preferred.y() - size.height());
-        const QVector<QPointF> options { flipped, QPointF(flipped.x(), preferred.y()), QPointF(preferred.x(), flipped.y()) };
-        for (const QPointF &o : options) {
-            const QPointF clamped = clampPopup(o, size, bounds);
-            const double overflow = std::abs(clamped.x() - o.x()) + std::abs(clamped.y() - o.y());
-            if (overflow < 0.5) {
-                *result = clamped;
-                return true;
-            }
-        }
-        QPointF best = preferred;
-        double bestOverflow = std::numeric_limits<double>::max();
-        for (const QPointF &o : QVector<QPointF> { preferred, flipped }) {
-            const QPointF clamped = clampPopup(o, size, bounds);
-            const bool covers = QRectF(clamped, size).contains(at);
-            const double overflow = std::abs(clamped.x() - o.x()) + std::abs(clamped.y() - o.y())
-                    + (covers ? 100000.0 : 0.0);
-            if (overflow < bestOverflow) {
-                bestOverflow = overflow;
-                best = clamped;
-            }
-        }
-        *result = best;
+        if (areas.isEmpty())
+            areas.append(hostGlobal);
+        const QPointF global = clampToAreas(origin + fixed, size, areas);
+        *result = global - QPointF(w->mapToGlobal(QPoint(0, 0)));
         return true;
     }
     static void paintMoveGrip(QPainter &p, const QRectF &r)
@@ -2408,7 +2392,9 @@ public:
         m_duration = duration;
         setProperty("remainingMs", remaining);
         setProperty("durationMs", duration);
-        const QString tip = tr("%1 s left. Click to change the time: 1, 1.5, 2 or 3 seconds.")
+        const QString tip = duration == 0
+                ? tr("Stays open until the next scan or until you close it. Click to change: Stay, 1, 1.5, 2 or 3 seconds.")
+                : tr("%1 s left. Click to change the time: Stay, 1, 1.5, 2 or 3 seconds.")
                 .arg(QString::number(std::ceil(std::max(0, remaining) / 100.0) / 10.0));
         setAccessibleDescription(tip);
         setToolTip(tip);
@@ -2430,14 +2416,18 @@ protected:
         p.setPen(QPen(QColor(0x94, 0xa3, 0xb8), 2.5));
         p.drawEllipse(c);
         p.setPen(QPen(QColor(0x22, 0xc5, 0x5e), 2.5, Qt::SolidLine, Qt::RoundCap));
-        const double fraction = m_duration > 0 ? std::clamp(double(m_remaining) / m_duration, 0.0, 1.0) : 0.0;
+        const double fraction = m_duration > 0 ? std::clamp(double(m_remaining) / m_duration, 0.0, 1.0) : 1.0;
         p.drawArc(c, 90 * 16, -int(std::lround(360 * 16 * fraction)));
         QFont f = font();
         f.setPixelSize(11);
         f.setBold(true);
         p.setFont(f);
         p.setPen(Qt::white);
-        p.drawText(c, Qt::AlignCenter, QString::number(std::max(0, int(std::ceil(m_remaining / 1000.0)))));
+        if (m_duration == 0)
+            f.setPixelSize(9);
+        p.setFont(f);
+        p.drawText(c, Qt::AlignCenter, m_duration == 0 ? QStringLiteral("∞")
+                   : QString::number(std::max(0, int(std::ceil(m_remaining / 1000.0)))));
     }
     void mousePressEvent(QMouseEvent *e) override
     {
@@ -3125,7 +3115,7 @@ public:
                 if (!confirmationShown())
                     return;
                 m_confirmDuration = ScannerPopupPrefs::nextConfirmDuration(m_confirmDuration);
-                Config::inst()->setValue(u"Scanner/ConfirmDurationMs"_qs, m_confirmDuration);
+                Config::inst()->setValue(u"Scanner/ScanPopupDurationMs"_qs, m_confirmDuration);
                 m_confirmRemaining = m_confirmDuration;
                 m_confirmClock.start();
                 updateCountdownWidget();
@@ -3204,7 +3194,7 @@ public:
         if (!scanArea.isEmpty())
             brush = brush.united(scanArea);
         QPointF custom;
-        if (ScannerPopupPrefs::customPosition(size, at, bounds, &custom))
+        if (ScannerPopupPrefs::fixedPosition(this, size, &custom))
             return custom;
         const double w = size.width(), h = size.height();
         const double left = bounds.left(), top = bounds.top();
@@ -3280,9 +3270,11 @@ public:
         const bool over = underMouse() && feedbackLayout().box.contains(QPointF(local));
         const bool paused = PictureWidget::inline3D(this) || over || m_feedbackHovered
                 || m_popupResizing || m_swatchPressed || m_popupDragging;
+        if (m_confirmDuration == 0)
+            return;
         if (!paused)
             m_confirmRemaining -= int(std::max<qint64>(0, delta));
-        if (m_confirmRemaining <= 0)
+        if (m_confirmDuration > 0 && m_confirmRemaining <= 0)
             clearFeedback();
         update();
     }
@@ -3348,7 +3340,7 @@ public:
         QPointF topLeft = popupPositionAway(QSizeF(w, h), m_feedbackPoint, bounds, feedbackStrokeArea());
         if (m_popupDragging && m_popupDragMoved)
             topLeft = ScannerPopupPrefs::clampPopup(m_popupDragPos, QSizeF(w, h), bounds);
-        else if (m_popupAnchored && !out.unknown)
+        else if (m_popupAnchored && !out.unknown && !ScannerPopupPrefs::hasCustomPosition())
             topLeft = QPointF(std::clamp(m_popupAnchor.x(), 2.0, std::max(2.0, width() - w - 2.0)),
                               std::clamp(m_popupAnchor.y(), 2.0, std::max(2.0, height() - h - 2.0)));
         out.box = QRectF(topLeft, QSizeF(w, h));
@@ -3491,7 +3483,7 @@ public:
         m_popupDragging = false;
         m_popupDragMoved = false;
         if (moved && m_feedbackVisible) {
-            ScannerPopupPrefs::setCustomPosition(normalizedToWidget(m_feedbackPoint), box);
+            ScannerPopupPrefs::saveFixedPosition(this, box.topLeft());
             m_popupAnchored = true;
             m_popupAnchor = box.topLeft();
         }
@@ -4094,7 +4086,7 @@ protected:
             }
             if (m_confirm && fl.countdown.adjusted(-1, -1, 1, 1).contains(e->position())) {
                 m_confirmDuration = ScannerPopupPrefs::nextConfirmDuration(m_confirmDuration);
-                Config::inst()->setValue(u"Scanner/ConfirmDurationMs"_qs, m_confirmDuration);
+                Config::inst()->setValue(u"Scanner/ScanPopupDurationMs"_qs, m_confirmDuration);
                 m_confirmRemaining = m_confirmDuration;
                 m_confirmClock.start();
                 m_swatchPressed = true;
@@ -4754,7 +4746,9 @@ private:
                 else if (fl.resetPosition.contains(help->pos()))
                     extra = tr("Reset to automatic popup placement");
                 else if (m_confirm && fl.countdown.contains(help->pos()))
-                    extra = tr("Hides after %1 s. Click to change between 1, 1.5, 2 and 3 seconds.")
+                    extra = m_confirmDuration == 0
+                        ? tr("Stays open until the next scan or until you close it. Click to choose a timed countdown.")
+                        : tr("Hides after %1 s. Click to change between Stay, 1, 1.5, 2 and 3 seconds.")
                                 .arg(QString::number(m_confirmDuration / 1000.0));
                 if (!extra.isEmpty()) {
                     QToolTip::showText(help->globalPos(), extra, this);
@@ -5790,7 +5784,7 @@ public:
         m_choiceTimer->setSingleShot(true);
         m_choiceTimer->setInterval(6000);
         connect(m_choiceTimer, &QTimer::timeout, this, [this]() {
-            if (m_addedPopup)
+            if (m_addedPopup || ScannerPopupPrefs::confirmDuration() == 0)
                 return;
             if (m_choiceResizing || m_choiceMoving || PictureWidget::hasInline3D(m_choices)
                     || (m_fullColorPopup && m_fullColorPopup->isVisible())
@@ -5807,8 +5801,11 @@ public:
             undo(pos);
         };
         preview->previewPressed = [this]() {
-            if (!PictureWidget::hasInline3D(m_choices))
+            if (PictureWidget::hasInline3D(m_choices))
+                return;
+            if (ScannerPopupPrefs::confirmDuration() != 0)
                 dismissChoices();
+            // In Stay mode the popup remains until the next scan result replaces it.
         };
         preview->choicePopupBlocks = [this](const QPoint &global) {
             if (m_choices && m_choices->isVisible()
@@ -5821,6 +5818,24 @@ public:
         };
         preview->colorChoicePicked = [this](int index) { applyColorChoice(index); };
         preview->confirmationChangePart = nullptr;
+        auto watchScreen = [this](QScreen *screen) {
+            connect(screen, &QScreen::availableGeometryChanged, this, [this]() {
+                if (m_choices && ScannerPopupPrefs::hasCustomPosition() && !m_choiceMoving)
+                    layoutChoices(false);
+            });
+        };
+        for (QScreen *screen : QGuiApplication::screens())
+            watchScreen(screen);
+        auto refreshScreens = [this]() {
+            if (m_choices && ScannerPopupPrefs::hasCustomPosition() && !m_choiceMoving)
+                layoutChoices(false);
+        };
+        connect(qApp, &QGuiApplication::screenAdded, this, [watchScreen, refreshScreens](QScreen *screen) {
+            watchScreen(screen);
+            Q_UNUSED(refreshScreens);
+        });
+        connect(qApp, &QGuiApplication::screenAdded, this, refreshScreens);
+        connect(qApp, &QGuiApplication::screenRemoved, this, refreshScreens);
         m_autoTimer = new QTimer(this);
         m_autoTimer->setInterval(50);
         connect(m_autoTimer, &QTimer::timeout, this, [this]() {
@@ -5842,6 +5857,8 @@ public:
             delete m_choiceCatalogName;
         if (m_choices)
             delete m_choices;
+        if (m_parkedChoices)
+            delete m_parkedChoices;
     }
 
     std::function<DocumentModel *()> currentModel;
@@ -6446,6 +6463,8 @@ public:
     {
         if (!m_addedPopup || !m_choices || !m_addedCountdown)
             return;
+        if (m_autoDuration == 0)
+            return;
         const QPoint local = m_choices->mapFromGlobal(QCursor::pos());
         const bool over = m_choices->underMouse() && m_choices->rect().contains(local);
         const bool paused = PictureWidget::hasInline3D(m_choices) || over || m_choiceMoving
@@ -6885,9 +6904,11 @@ public:
                      std::function<void(int)> choose, bool = false, const QImage &photo = QImage())
     {
         ADD_PERF("popup");
-        dismissChoices();
-        if (!m_preview)
+        parkChoices();
+        if (!m_preview) {
+            dropParkedChoices();
             return;
+        }
         m_preview->clearFeedback();
         QVector<QuickAddBar::ScanCandidate> real;
         for (const auto &c : candidates) {
@@ -6905,8 +6926,10 @@ public:
             if (real.size() >= 16)
                 break;
         }
-        if (real.isEmpty())
+        if (real.isEmpty()) {
+            dropParkedChoices();
             return;
+        }
         QWidget *host = m_preview->window();
         m_choicePhoto = photo;
         m_choiceColorIndex = 0;
@@ -6919,7 +6942,34 @@ public:
         }
         m_choiceScale = ScannerPopupPrefs::scale();
         m_choiceLabels = ScannerPopupPrefs::labels();
-        auto *frame = new QFrame(host);
+        QFrame *frame = nullptr;
+        if (m_parkedChoices && m_parkedChoices->parentWidget() == host) {
+            frame = m_parkedChoices;
+            m_parkedChoices = nullptr;
+            ++m_parkedGeneration;
+            PictureWidget::closeInline3D(frame, false);
+            delete frame->layout();
+            const auto children = frame->children();
+            for (QObject *child : children) {
+                // Old controls may still be delivering the event that started this replacement.
+                if (auto *widget = qobject_cast<QWidget *>(child)) {
+                    widget->hide();
+                    widget->setParent(host);
+                    widget->hide();
+                } else {
+                    child->setParent(nullptr);
+                }
+                child->setObjectName(QString());
+                QObject::disconnect(child, nullptr, nullptr, nullptr);
+                child->deleteLater();
+            }
+            frame->setEnabled(true);
+            frame->setCursor(Qt::ArrowCursor);
+            frame->unsetCursor();
+        } else {
+            dropParkedChoices();
+            frame = new QFrame(host);
+        }
         m_choices = frame;
         frame->setObjectName(u"WebcamCandidateChoices"_qs);
         frame->setProperty("ScanPopup", true);
@@ -6981,7 +7031,7 @@ public:
             countdown->setTime(m_autoRemaining, m_autoDuration);
             countdown->clicked = [this]() {
                 m_autoDuration = ScannerPopupPrefs::nextConfirmDuration(m_autoDuration);
-                Config::inst()->setValue(u"Scanner/ConfirmDurationMs"_qs, m_autoDuration);
+                Config::inst()->setValue(u"Scanner/ScanPopupDurationMs"_qs, m_autoDuration);
                 m_autoRemaining = m_autoDuration;
                 m_autoClock.start();
                 updateAddedCountdown();
@@ -7356,7 +7406,7 @@ public:
         int y = choicePos.y();
         x = std::clamp(x, 0, std::max(0, host->width() - size.width()));
         y = std::clamp(y, 0, std::max(0, host->height() - size.height()));
-        if (m_choiceCatalogName) {
+        if (m_choiceCatalogName && !ScannerPopupPrefs::hasCustomPosition()) {
             const int needed = size.height() + m_choiceCatalogName->height() + 1;
             if (needed <= host->height())
                 y = std::min(y, host->height() - needed);
@@ -7398,9 +7448,8 @@ public:
     QPoint choicePosition(const QSize &size) const
     {
         QPointF custom;
-        const QRectF bounds = choiceBounds(size);
-        if (ScannerPopupPrefs::customPosition(QSizeF(size), choiceClickPoint(), bounds, &custom))
-            return ScannerPopupPrefs::clampPopup(QPointF(custom.toPoint()), QSizeF(size), bounds).toPoint();
+        if (ScannerPopupPrefs::fixedPosition(m_choices->parentWidget(), QSizeF(size), &custom))
+            return custom.toPoint();
         QWidget *host = m_choices->parentWidget();
         return m_preview->mapTo(host, m_preview->choicePositionAway(QSizeF(size), m_choicePoint).toPoint());
     }
@@ -7440,7 +7489,7 @@ public:
         updateChoiceMove(global);
         m_choiceMoving = false;
         if (m_choiceMoveChanged) {
-            ScannerPopupPrefs::setCustomPosition(choiceClickPoint(), QRectF(m_choices->geometry()));
+            ScannerPopupPrefs::saveFixedPosition(m_choices->parentWidget(), QPointF(m_choices->pos()));
             if (m_choiceResetPosition)
                 m_choiceResetPosition->show();
         }
@@ -7614,15 +7663,12 @@ public:
             size = m_choiceCustomSize.toSize().boundedTo(host->size())
                        .expandedTo(m_choices->minimumSizeHint().boundedTo(host->size()));
         QPoint pos = m_choices->pos();
-        if (m_preview && ScannerPopupPrefs::hasCustomPosition()) {
-            if (!m_choiceMoving && !m_choiceResizing && size != m_choices->size())
-                pos = choicePosition(size);
-            else
-                pos = ScannerPopupPrefs::clampPopup(QPointF(pos), QSizeF(size), choiceBounds(size)).toPoint();
+        if (m_preview && ScannerPopupPrefs::hasCustomPosition() && !m_choiceMoving) {
+            pos = choicePosition(size);
         }
         pos.setX(std::clamp(pos.x(), 0, std::max(0, host->width() - size.width())));
         pos.setY(std::clamp(pos.y(), 0, std::max(0, host->height() - size.height())));
-        if (m_choiceCatalogName && !m_choiceMoving) {
+        if (m_choiceCatalogName && !m_choiceMoving && !ScannerPopupPrefs::hasCustomPosition()) {
             const int needed = size.height() + m_choiceCatalogName->height() + 1;
             if (needed <= host->height())
                 pos.setY(std::min(pos.y(), host->height() - needed));
@@ -7696,8 +7742,38 @@ public:
         m_choiceCaption->raise();
     }
 
+    void dropParkedChoices()
+    {
+        ++m_parkedGeneration;
+        if (m_parkedChoices) {
+            m_parkedChoices->hide();
+            m_parkedChoices->setObjectName(QString());
+            m_parkedChoices->deleteLater();
+            m_parkedChoices = nullptr;
+        }
+    }
+    void parkChoices()
+    {
+        if (!m_choices)
+            return;
+        dropParkedChoices();
+        m_parkingChoices = true;
+        dismissChoices();
+        m_parkingChoices = false;
+        if (!m_parkedChoices)
+            return;
+        m_parkedChoices->setEnabled(false);
+        const quint64 generation = ++m_parkedGeneration;
+        QTimer::singleShot(0, this, [this, generation]() {
+            if (generation == m_parkedGeneration && m_parkedChoices)
+                m_parkedChoices->hide();
+        });
+    }
+
     void dismissChoices()
     {
+        if (!m_parkingChoices)
+            dropParkedChoices();
         if (m_choiceResizing) {
             ScannerPopupPrefs::setScale(m_choiceScale);
             if (m_choiceImages.size() > 3)
@@ -7755,9 +7831,13 @@ public:
             m_fullColorPopup = nullptr;
         }
         if (m_choices) {
-            m_choices->hide();
-            m_choices->setObjectName(QString());
-            m_choices->deleteLater();
+            if (m_parkingChoices) {
+                m_parkedChoices = m_choices;
+            } else {
+                m_choices->hide();
+                m_choices->setObjectName(QString());
+                m_choices->deleteLater();
+            }
             m_choices = nullptr;
         }
     }
@@ -7788,8 +7868,19 @@ protected:
                 return false;
         }
         if (watched == m_preview && (event->type() == QEvent::Hide || event->type() == QEvent::Resize)) {
-            if (m_choices)
-                dismissChoices();
+            if (m_choices) {
+                if (event->type() == QEvent::Resize && ScannerPopupPrefs::confirmDuration() == 0)
+                    layoutChoices(false);
+                else
+                    dismissChoices();
+            }
+        }
+        if (m_choices && ScannerPopupPrefs::hasCustomPosition() && !m_choiceMoving
+                && m_choices->parentWidget() == watched
+                && (event->type() == QEvent::Move || event->type() == QEvent::Resize)) {
+            const QPoint fixed = choicePosition(m_choices->size());
+            if (m_choices->pos() != fixed)
+                m_choices->move(fixed);
         }
         if (!m_choices)
             return false;
@@ -7934,8 +8025,10 @@ protected:
             // While viewing 3D, outside clicks leave the popup open.
             if (PictureWidget::hasInline3D(m_choices))
                 break;
-            // A click outside dismisses the choices. Never consume the click itself.
-            dismissChoices();
+            // A click outside dismisses timed popups. Stay popups remain open.
+            // Never consume the click itself.
+            if (ScannerPopupPrefs::confirmDuration() != 0)
+                dismissChoices();
             break;
         }
         case QEvent::MouseButtonRelease:
@@ -7969,7 +8062,8 @@ protected:
             return true;
         }
         case QEvent::ApplicationDeactivate:
-            dismissChoices();
+            if (ScannerPopupPrefs::confirmDuration() != 0)
+                dismissChoices();
             break;
         default:
             break;
@@ -8188,6 +8282,9 @@ private:
     QPointer<WebcamPreviewWidget> m_preview;
     QPointer<QLabel> m_status;
     QPointer<QFrame> m_choices;
+    QPointer<QFrame> m_parkedChoices;
+    bool m_parkingChoices = false;
+    quint64 m_parkedGeneration = 0;
     QTimer *m_choiceTimer = nullptr;
     QTimer *m_autoTimer = nullptr;
     QPointer<WebcamCountdownWidget> m_addedCountdown;
@@ -9233,8 +9330,10 @@ QWidget *CockpitInspectorWidget::buildScanPage()
                     m_webcamStatusLabel->setText(tr("Scanning… the previous part is still being identified."));
                     return false;
                 }
-                if (auto *fb = webcamFeedback(this))
-                    fb->dismissChoices();
+                if (auto *fb = webcamFeedback(this)) {
+                    if (ScannerPopupPrefs::confirmDuration() != 0)
+                        fb->dismissChoices();
+                }
                 m_webcamPreview->clearFeedback();
                 m_webcamPreview->capturePoint = normalized;
                 m_webcamPoint = normalized;
@@ -12302,7 +12401,7 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
         const bool oldApplyColor = m_view->isAutoApplyColorEnabled();
         const QString oldDrawer = m_quickAddBar->activeDrawer();
         const QVariant oldThreshold = Config::inst()->value(u"Scanner/AutoAddThresholdPercent"_qs);
-        const QVariant oldDuration = Config::inst()->value(u"Scanner/ConfirmDurationMs"_qs);
+        const QVariant oldDuration = Config::inst()->value(u"Scanner/ScanPopupDurationMs"_qs);
         QVector<uint> usedIds;
         auto cleanup = qScopeGuard([&]() {
             fb->dismissChoices();
@@ -12327,9 +12426,9 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
             else
                 Config::inst()->remove(u"Scanner/AutoAddThresholdPercent"_qs);
             if (oldDuration.isValid())
-                Config::inst()->setValue(u"Scanner/ConfirmDurationMs"_qs, oldDuration);
+                Config::inst()->setValue(u"Scanner/ScanPopupDurationMs"_qs, oldDuration);
             else
-                Config::inst()->remove(u"Scanner/ConfirmDurationMs"_qs);
+                Config::inst()->remove(u"Scanner/ScanPopupDurationMs"_qs);
             updateWebcamScanTimeout();
         });
 
@@ -12342,7 +12441,7 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
         m_view->setColorLock(false);
         m_view->setAutoApplyColorEnabled(true);
         Config::inst()->setValue(u"Scanner/AutoAddThresholdPercent"_qs, 80);
-        Config::inst()->setValue(u"Scanner/ConfirmDurationMs"_qs, 3000);
+        Config::inst()->setValue(u"Scanner/ScanPopupDurationMs"_qs, 3000);
 
         auto total = [&]() {
             int n = 0;
@@ -12535,7 +12634,7 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
             });
             Config::inst()->setValue(u"Scanner/PopupScale"_qs, 1.0);
             Config::inst()->setValue(u"Scanner/PopupLabels"_qs, true);
-            Config::inst()->setValue(u"Scanner/ConfirmDurationMs"_qs, 3000);
+            Config::inst()->setValue(u"Scanner/ScanPopupDurationMs"_qs, 3000);
             View::setAudioMuted(false);
 
             auto reset = [&]() {
@@ -13741,7 +13840,7 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
 
         const QPalette original = QApplication::palette();
         const QStringList keys { u"Scanner/PopupScale"_qs, u"Scanner/PopupLabels"_qs,
-                                 u"Scanner/ConfirmDurationMs"_qs };
+                                 u"Scanner/ScanPopupDurationMs"_qs };
         QVector<QVariant> saved;
         for (const auto &key : keys)
             saved.append(Config::inst()->value(key));
@@ -13764,7 +13863,7 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
         });
         Config::inst()->setValue(u"Scanner/PopupScale"_qs, 1.0);
         Config::inst()->setValue(u"Scanner/PopupLabels"_qs, true);
-        Config::inst()->setValue(u"Scanner/ConfirmDurationMs"_qs, 3000);
+        Config::inst()->setValue(u"Scanner/ScanPopupDurationMs"_qs, 3000);
 
         auto theme = [this, original](bool dark) {
             QPalette pal = original;
@@ -14111,7 +14210,7 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
         };
         const QString thresholdKey = u"Scanner/AutoAddThresholdPercent"_qs;
         const QVariant oldThreshold = Config::inst()->value(thresholdKey);
-        const QVariant oldDuration = Config::inst()->value(u"Scanner/ConfirmDurationMs"_qs);
+        const QVariant oldDuration = Config::inst()->value(u"Scanner/ScanPopupDurationMs"_qs);
         const bool oldAuto = m_quickAddBar->isAutoAddOnScan();
         const QVariant oldFly = Config::inst()->value(u"Scanner/FlyUpAnimation"_qs);
         auto cleanup = qScopeGuard([&]() {
@@ -14120,8 +14219,8 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
             if (oldThreshold.isValid()) Config::inst()->setValue(thresholdKey, oldThreshold);
             else Config::inst()->remove(thresholdKey);
             ScanScores::syncControls();
-            if (oldDuration.isValid()) Config::inst()->setValue(u"Scanner/ConfirmDurationMs"_qs, oldDuration);
-            else Config::inst()->remove(u"Scanner/ConfirmDurationMs"_qs);
+            if (oldDuration.isValid()) Config::inst()->setValue(u"Scanner/ScanPopupDurationMs"_qs, oldDuration);
+            else Config::inst()->remove(u"Scanner/ScanPopupDurationMs"_qs);
             m_quickAddBar->setAutoAddOnScan(oldAuto);
             if (oldFly.isValid()) Config::inst()->setValue(u"Scanner/FlyUpAnimation"_qs, oldFly);
             else Config::inst()->remove(u"Scanner/FlyUpAnimation"_qs);
@@ -14210,7 +14309,7 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
         fb->dismissChoices();
 
         // One unified popup for automatic and selected scans.
-        Config::inst()->setValue(u"Scanner/ConfirmDurationMs"_qs, 3000);
+        Config::inst()->setValue(u"Scanner/ScanPopupDurationMs"_qs, 3000);
         auto scanPopupCount = [p]() {
             int n = p->feedbackShown() ? 1 : 0;
             for (auto *w : QApplication::allWidgets()) {
@@ -14266,8 +14365,12 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
             if (!popup || !popup->isVisible() || scanPopupCount() != 1)
                 return u"clicking the auto-add picture opened another popup or closed it"_qs;
             click(count, QPointF(count->rect().center()));
+            if (ScannerPopupPrefs::confirmDuration() != 0)
+                return u"clicking the countdown did not cycle from 3 seconds to Stay and save it"_qs;
+            // Click again to select 1 second, so the following check still covers a timed countdown.
+            click(count, QPointF(count->rect().center()));
             if (ScannerPopupPrefs::confirmDuration() != 1000)
-                return u"clicking the countdown did not cycle and save the duration"_qs;
+                return u"clicking the countdown did not cycle from Stay to 1 second and save it"_qs;
             auto3d->click();
             wait(50);
             if (!PictureWidget::hasInline3D(popup))
@@ -14524,23 +14627,22 @@ bool CockpitInspectorWidget::testScannerPopupDrag(QString *report)
     Config::inst()->sync();
     {
         QSettings disk(qEnvironmentVariable("BRICKSTORE_TEST_SETTINGS"), QSettings::IniFormat);
-        if (!disk.contains(u"Scanner/PopupPositionDirection"_qs) || !disk.contains(u"Scanner/PopupPositionDistance"_qs))
-            return fail(u"popup direction and distance were not written to settings"_qs);
+        if (!disk.contains(u"Scanner/ScanPopupFixedX"_qs) || !disk.contains(u"Scanner/ScanPopupFixedY"_qs))
+            return fail(u"popup position was not written to settings"_qs);
     }
 
     const QPointF next(0.3, 0.35);
     confirm(next);
-    if (!closeEnough(p.feedbackLayout().box.topLeft(), p.normalizedToWidget(next) + QPointF(20, 20)))
-        return fail(u"the next confirmation did not use the saved offset"_qs);
+    if (!closeEnough(p.feedbackLayout().box.topLeft(), target))
+        return fail(u"the next confirmation did not use the saved position"_qs);
 
     const QPointF edge(0.98, 0.97);
     confirm(edge);
     const QRectF flipped = p.feedbackLayout().box;
-    const QPointF edgeAt = p.normalizedToWidget(edge);
     if (!QRectF(p.rect()).contains(flipped))
         return fail(u"popup went outside the preview closeEnough an edge"_qs);
-    if (flipped.right() > edgeAt.x() + 1 || flipped.bottom() > edgeAt.y() + 1)
-        return fail(u"popup did not flip to the other side closeEnough the edge"_qs);
+    if (!closeEnough(flipped.topLeft(), target))
+        return fail(u"popup moved when the next part was near an edge"_qs);
 
     confirm(middle);
     start = p.feedbackLayout().moveGrip.center();
@@ -14612,11 +14714,11 @@ bool CockpitInspectorWidget::testScannerPopupDrag(QString *report)
     }
     if (!ScannerPopupPrefs::hasCustomPosition() || (picker->pos() - pickerTarget).manhattanLength() > 2)
         return fail(u"dragging the pick popup grip did not move and save it"_qs);
-    const QPoint pickerOffset = picker->pos() - pickerAt.toPoint();
+    const QPoint pickerSaved = picker->pos();
 
     picker = show(next);
-    if (!picker || (picker->pos() - fb.choiceClickPoint().toPoint() - pickerOffset).manhattanLength() > 2)
-        return fail(u"the next pick popup did not use the saved offset"_qs);
+    if (!picker || picker->pos() != pickerSaved)
+        return fail(u"the next pick popup did not use the saved position"_qs);
 
     grip = picker->findChild<QWidget *>(u"WebcamChoiceMoveGrip"_qs);
     QPoint before = picker->pos();
@@ -14646,7 +14748,7 @@ bool CockpitInspectorWidget::testScannerPopupDrag(QString *report)
     if (ScannerPopupPrefs::hasCustomPosition() || picker->pos() != pickerInitial)
         return fail(u"double-clicking the pick popup grip did not restore automatic placement"_qs);
 
-    ScannerPopupPrefs::setCustomPosition(fb.choiceClickPoint(), QRectF(picker->geometry()));
+    ScannerPopupPrefs::saveFixedPosition(picker->parentWidget(), QPointF(picker->pos()));
     picker = show(middle);
     reset = picker->findChild<QPushButton *>(u"WebcamChoiceResetPosition"_qs);
     if (!reset || reset->isHidden())
@@ -14657,6 +14759,228 @@ bool CockpitInspectorWidget::testScannerPopupDrag(QString *report)
     fb.dismissChoices();
     if (scans || picked)
         return fail(u"moving a popup started a scan or selected a part"_qs);
+    if (report)
+        *report = u"ok"_qs;
+    return true;
+}
+
+bool CockpitInspectorWidget::testScannerPersistentPopup(QString *report)
+{
+    auto *config = Config::inst();
+    const QVariant oldDuration = config->value(u"Scanner/ScanPopupDurationMs"_qs);
+    ScannerPopupPrefs::resetCustomPosition();
+    struct Restore {
+        QVariant duration;
+        ~Restore() {
+            ScannerPopupPrefs::resetCustomPosition();
+            if (duration.isValid())
+                Config::inst()->setValue(u"Scanner/ScanPopupDurationMs"_qs, duration);
+            else
+                Config::inst()->remove(u"Scanner/ScanPopupDurationMs"_qs);
+        }
+    } restore { oldDuration };
+    auto fail = [report](const QString &why) {
+        if (report)
+            *report = why;
+        return false;
+    };
+    if (!m_view || !m_view->model())
+        return fail(u"no document"_qs);
+
+    const auto *brick = BrickLink::core()->item('P', "3001");
+    const auto *other = BrickLink::core()->item('P', "3002");
+    const auto *red = BrickLink::core()->color(5);
+    if (!brick || !other || !red)
+        return fail(u"catalog parts missing"_qs);
+
+    config->remove(u"Scanner/ScanPopupDurationMs"_qs);
+    if (ScannerPopupPrefs::confirmDuration() != 0)
+        return fail(u"Stay is not the default"_qs);
+
+    QWidget host;
+    host.setGeometry(0, 0, 900, 650);
+    WebcamPreviewWidget p(&host);
+    p.setGeometry(0, 0, 900, 650);
+    QImage image(900, 650, QImage::Format_RGB32);
+    image.fill(Qt::gray);
+    p.setLiveFrameForTesting(image);
+    QFrame card(&host);
+    card.hide();
+    QLabel status(&host);
+    status.hide();
+    WebcamFeedback fb(&host, &p, &status, &card);
+    host.show();
+    QCursor::setPos(host.mapToGlobal(QPoint(895, 645)));
+    QCoreApplication::processEvents();
+
+    DocumentModel *model = m_view->model();
+    auto *lot = new BrickLink::Lot(brick, red);
+    lot->setQuantity(1);
+    model->addLots({ lot }, DocumentModel::AddLotMode::AddAsNew);
+    auto *otherLot = new BrickLink::Lot(other, red);
+    otherLot->setQuantity(1);
+    model->addLots({ otherLot }, DocumentModel::AddLotMode::AddAsNew);
+
+    auto show = [&](BrickLink::Lot *which, const QPointF &point) -> QFrame * {
+        fb.parkChoices();
+        fb.recordConfident(model, m_view, which, point, QImage(), red, 0,
+                           { { SavedItem(which->item()), 0.95 } }, QRectF());
+        QCoreApplication::processEvents();
+        return fb.m_choices.data();
+    };
+    auto cleanup = [&]() {
+        fb.dismissChoices();
+        p.clearFeedback();
+        if (model->lots().contains(lot))
+            model->removeLot(lot);
+        if (model->lots().contains(otherLot))
+            model->removeLot(otherLot);
+    };
+    auto checkedFail = [&](const QString &why) {
+        cleanup();
+        return fail(why);
+    };
+
+    QPointer<QFrame> popup = show(lot, QPointF(0.5, 0.5));
+    if (!popup || !popup->isVisible() || !fb.m_addedCountdown)
+        return checkedFail(u"added popup did not open"_qs);
+
+    QEventLoop loop;
+    QTimer::singleShot(3300, &loop, &QEventLoop::quit);
+    loop.exec();
+    if (!popup || !popup->isVisible())
+        return checkedFail(u"popup disappeared after more than 3 seconds"_qs);
+    fb.tickAddedPopup(10000);
+    if (!popup || !popup->isVisible())
+        return checkedFail(u"Stay popup closed when time elapsed"_qs);
+
+    QFrame *firstDefault = popup.data();
+    QFrame *same = show(otherLot, QPointF(0.2, 0.3));
+    if (!same || same != firstDefault || !same->isVisible())
+        return checkedFail(u"a new scan did not reuse the existing popup"_qs);
+    if (fb.m_choiceImages.isEmpty() || fb.m_choiceImages.first().item.resolve() != other)
+        return checkedFail(u"the reused popup did not show the new part"_qs);
+    int visible = 0;
+    for (auto *w : host.findChildren<QWidget *>(u"WebcamCandidateChoices"_qs))
+        visible += w->isVisible() ? 1 : 0;
+    if (visible != 1)
+        return checkedFail(u"more than one scan popup is visible"_qs);
+
+    auto *grip = same->findChild<QWidget *>(u"WebcamChoiceMoveGrip"_qs);
+    if (!grip)
+        return checkedFail(u"move grip missing"_qs);
+    const QPointF local = grip->rect().center();
+    const QPointF global = grip->mapToGlobal(local);
+    const QPoint target(35, 45);
+    const QPointF delta(target - same->pos());
+    QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(grip, &press);
+    QMouseEvent move(QEvent::MouseMove, local + delta, global + delta, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(grip, &move);
+    QMouseEvent release(QEvent::MouseButtonRelease, local, global + delta, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(grip, &release);
+    QCoreApplication::processEvents();
+    if (!fb.m_choices || fb.m_choices->pos() != target)
+        return checkedFail(u"dragging did not place the popup at the requested position"_qs);
+
+    same = show(lot, QPointF(0.8, 0.8));
+    if (!same || same != firstDefault || same->pos() != target)
+        return checkedFail(u"the dragged position was not kept for the next scan"_qs);
+
+    config->sync();
+    {
+        QSettings disk(qEnvironmentVariable("BRICKSTORE_TEST_SETTINGS"), QSettings::IniFormat);
+        const QVariant x = disk.value(u"Scanner/ScanPopupFixedX"_qs);
+        const QVariant y = disk.value(u"Scanner/ScanPopupFixedY"_qs);
+        if (!x.isValid() || !y.isValid())
+            return checkedFail(u"dragged position was not saved to disk"_qs);
+        fb.dismissChoices();
+        config->remove(u"Scanner/ScanPopupFixedX"_qs);
+        config->remove(u"Scanner/ScanPopupFixedY"_qs);
+        if (ScannerPopupPrefs::hasCustomPosition())
+            return checkedFail(u"could not clear the position before reloading"_qs);
+        QSettings reloaded(qEnvironmentVariable("BRICKSTORE_TEST_SETTINGS"), QSettings::IniFormat);
+        Q_UNUSED(reloaded);
+        config->setValue(u"Scanner/ScanPopupFixedX"_qs, x);
+        config->setValue(u"Scanner/ScanPopupFixedY"_qs, y);
+    }
+    {
+        WebcamFeedback reopened(&host, &p, &status, &card);
+        reopened.showChoices({ { brick, red, 0.55 } }, QPointF(0.7, 0.2), [](int) { });
+        if (!reopened.m_choices || reopened.m_choices->pos() != target)
+            return checkedFail(u"a reopened popup did not restore the saved position"_qs);
+        reopened.dismissChoices();
+    }
+
+    same = show(lot, QPointF(0.3, 0.7));
+    if (!same || same->pos() != target)
+        return checkedFail(u"popup did not reopen at the saved position"_qs);
+
+    // Cycle through Stay and every timed choice, then restore Stay.
+    auto *countdown = fb.m_addedCountdown.data();
+    if (!countdown || !countdown->clicked)
+        return checkedFail(u"countdown missing"_qs);
+    for (int expected : { 1000, 1500, 2000, 3000, 0 }) {
+        countdown->clicked();
+        if (ScannerPopupPrefs::confirmDuration() != expected)
+            return checkedFail(u"countdown cycle is wrong"_qs);
+    }
+
+    auto *close = same->findChild<QPushButton *>(u"WebcamChoiceClose"_qs);
+    if (!close)
+        return checkedFail(u"close button missing"_qs);
+    close->click();
+    if (fb.m_choices || same->isVisible())
+        return checkedFail(u"close button did not close the popup"_qs);
+
+    // A saved position outside the current host is pulled back into view.
+    config->setValue(u"Scanner/ScanPopupFixedX"_qs, 5000.0);
+    config->setValue(u"Scanner/ScanPopupFixedY"_qs, -3000.0);
+    same = show(lot, QPointF(0.5, 0.5));
+    if (!same || !host.rect().contains(same->geometry()))
+        return checkedFail(u"off-screen saved position was not clamped"_qs);
+    QScreen *screen = QGuiApplication::screenAt(same->mapToGlobal(QPoint(0, 0)));
+    if (!screen || !screen->availableGeometry().contains(QRect(same->mapToGlobal(QPoint(0, 0)), same->size()))) {
+        const QRect globalRect(same->mapToGlobal(QPoint(0, 0)), same->size());
+        bool contained = false;
+        for (QScreen *candidate : QGuiApplication::screens())
+            contained = contained || candidate->availableGeometry().contains(globalRect);
+        if (!contained)
+            return checkedFail(u"clamped popup is not on a visible screen"_qs);
+    }
+
+    const QVector<QRectF> twoScreens { QRectF(-1280, 0, 1280, 1024), QRectF(0, 0, 1920, 1080) };
+    const QVector<QRectF> oneScreen { QRectF(0, 0, 1920, 1080) };
+    if (ScannerPopupPrefs::clampToAreas(QPointF(-400, 100), QSizeF(300, 200), twoScreens) != QPointF(-400, 100)
+            || ScannerPopupPrefs::clampToAreas(QPointF(-400, 100), QSizeF(300, 200), oneScreen) != QPointF(0, 100)
+            || ScannerPopupPrefs::clampToAreas(QPointF(3000, 3000), QSizeF(300, 200), oneScreen) != QPointF(1620, 880))
+        return checkedFail(u"clamping for a changed monitor layout is wrong"_qs);
+
+    ScannerPopupPrefs::resetCustomPosition();
+    same = show(lot, QPointF(0.5, 0.5));
+    const QPoint expectedDefault = p.choicePositionAway(QSizeF(same ? same->size() : QSize()), QPointF(0.5, 0.5)).toPoint();
+    if (!same)
+        return checkedFail(u"popup did not open after resetting position"_qs);
+    QPoint bounded(std::clamp(expectedDefault.x(), 0, std::max(0, host.width() - same->width())),
+                   std::clamp(expectedDefault.y(), 0, std::max(0, host.height() - same->height())));
+    if (fb.m_choiceCatalogName) {
+        const int needed = same->height() + fb.m_choiceCatalogName->height() + 1;
+        if (needed <= host.height())
+            bounded.setY(std::min(bounded.y(), host.height() - needed));
+    }
+    if (same->pos() != bounded)
+        return checkedFail(u"reset did not restore default placement"_qs);
+
+    Config::inst()->setValue(u"Scanner/ScanPopupDurationMs"_qs, 1000);
+    same = show(lot, QPointF(0.5, 0.5));
+    if (!same)
+        return checkedFail(u"timed popup did not open"_qs);
+    QCursor::setPos(host.mapToGlobal(QPoint(895, 645)));
+    fb.tickAddedPopup(1500);
+    if (fb.m_choices)
+        return checkedFail(u"timed popup did not close when its countdown ended"_qs);
+
+    cleanup();
     if (report)
         *report = u"ok"_qs;
     return true;
@@ -14739,11 +15063,18 @@ bool CockpitInspectorWidget::testScannerAutoAddPolish(QString *report)
         QCoreApplication::sendEvent(countdown, &release);
     }
     const bool cycled = ScannerPopupPrefs::confirmDuration() == ScannerPopupPrefs::nextConfirmDuration(originalDuration);
-    Config::inst()->setValue(u"Scanner/ConfirmDurationMs"_qs, originalDuration);
+    Config::inst()->setValue(u"Scanner/ScanPopupDurationMs"_qs, originalDuration);
     if (!cycled || scans != 0)
         return fail(u"clicking the countdown did not save the next duration"_qs);
     if (!p.underMouse()) {
         p.m_feedbackHovered = false;
+        if (p.m_confirmDuration == 0) {
+            p.tickConfirmation(10000);
+            if (!p.feedbackShown())
+                return fail(u"confirmation did not stay open"_qs);
+            p.m_confirmDuration = 1000;
+            p.m_confirmRemaining = 1000;
+        }
         p.tickConfirmation(10000);
         if (p.feedbackShown())
             return fail(u"confirmation did not hide when the countdown ended"_qs);
@@ -15149,6 +15480,7 @@ bool CockpitInspectorWidget::testScannerGestures(QString *report)
 bool CockpitInspectorWidget::testScannerGestures(QString *) { return true; }
 QString CockpitInspectorWidget::testScannerRoundA(const QString &, bool) { return { }; }
 bool CockpitInspectorWidget::testScannerPopupDrag(QString *) { return true; }
+bool CockpitInspectorWidget::testScannerPersistentPopup(QString *) { return true; }
 bool CockpitInspectorWidget::testScannerAutoAddPolish(QString *) { return true; }
 #endif
 
@@ -16239,7 +16571,7 @@ void CockpitInspectorWidget::onDetailedScanFinished(uint scanId, const Scanner::
                 }
             }
             if (confidentColor) {
-                fb->dismissChoices();
+                fb->parkChoices();
                 QVector<WebcamFeedback::SavedAutoCandidate> alternatives;
                 QVector<Scanner::Core::DetailedItemMatch> all = result.items;
                 all += result.extraAlternates;
@@ -16372,7 +16704,7 @@ void CockpitInspectorWidget::onDetailedScanFinished(uint scanId, const Scanner::
                 }
             } else {
                 if (fb)
-                    fb->dismissChoices();
+                    fb->parkChoices();
                 QPointer<CockpitInspectorWidget> self(this);
                 status = applyWebcamScanResult(loggedScan, saved, cropPhoto, false);
                 if (!self)
@@ -16722,8 +17054,10 @@ void CockpitInspectorWidget::captureWebcamFrame(bool multiPartMode, bool cropToG
                 ? m_webcamPreview->guideCenter() : QPointF(0.5, 0.5);
     if (m_webcamPreview)
         m_webcamPreview->clearFeedback();
-    if (auto *fb = webcamFeedback(this))
-        fb->dismissChoices();
+    if (auto *fb = webcamFeedback(this)) {
+        if (ScannerPopupPrefs::confirmDuration() != 0)
+            fb->dismissChoices();
+    }
     m_webcamCaptureDeadline = QDateTime::currentMSecsSinceEpoch() + 8000;
     m_webcamCaptureId = -1;
     const int captureId = m_imageCapture->capture();
@@ -16750,8 +17084,10 @@ bool CockpitInspectorWidget::scanStillPhoto(bool point, const QPointF &location,
         m_webcamStatusLabel->setText(tr("Scanning… the previous part is still being identified."));
         return false;
     }
-    if (auto *fb = webcamFeedback(this))
-        fb->dismissChoices();
+    if (auto *fb = webcamFeedback(this)) {
+        if (ScannerPopupPrefs::confirmDuration() != 0)
+            fb->dismissChoices();
+    }
     m_webcamPreview->clearFeedback();
     m_webcamPreview->capturePoint = location;
     m_webcamPoint = location;

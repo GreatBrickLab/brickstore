@@ -389,6 +389,7 @@ public:
     bool testScannerGestures(QString *report);
     bool testScannerAutoAddPolish(QString *report);
     bool testScannerPopupDrag(QString *report);
+    bool testScannerPersistentPopup(QString *report);
     QString testScannerRoundA(const QString &action, bool fill = false);
     // Shows a still picture in the Photo tab.
     void showStillPhoto(const QImage &photo);

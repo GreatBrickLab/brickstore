@@ -9440,6 +9440,19 @@ private slots:
         QVERIFY2(ok, qPrintable(report));
     }
 
+    void testRoundLPersistentScanPopup()
+    {
+        QVERIFY2(Config::inst()->format() == QSettings::IniFormat
+                 && !qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"),
+                 "Run this test with BRICKSTORE_TEST_SETTINGS pointing to a temporary settings file");
+        View *view = beginReviewTest();
+        auto *inspector = MainWindow::inst()->cockpitInspector();
+        QString report;
+        const bool ok = inspector->testScannerPersistentPopup(&report);
+        endReviewTest(view);
+        QVERIFY2(ok, qPrintable(report));
+    }
+
     void testRoundBScannerPopupsThresholdAndFlyUp()
     {
 #if defined(BS_HAS_QT_MULTIMEDIA)
