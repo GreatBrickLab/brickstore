@@ -609,7 +609,7 @@ void DocumentDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, co
             widget->setProperty("Picture3DWatching", true);
             PictureWidget::watch3DModels(widget, [guarded]() {
                 if (auto *view = qobject_cast<QAbstractItemView *>(guarded.data()))
-                    view->viewport()->update();
+                    { AddPerf::count("viewport_updates"); view->viewport()->update(); }
             });
         }
         if (PictureWidget::has3DModel(lot->item())) {

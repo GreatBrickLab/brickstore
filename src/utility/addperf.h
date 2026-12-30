@@ -26,6 +26,7 @@ struct State {
     bool pending = false;
     qint64 coveredNs = 0;
     QTimer *timer = nullptr;
+    QElapsedTimer window;
     QElapsedTimer recognition;
     QString lastLine;
 };
@@ -56,6 +57,7 @@ inline void resetLocked()
     state().metrics.clear();
     state().active = true;
     state().pending = false;
+    state().window.invalidate();
     state().coveredNs = 0;
 }
 
@@ -64,6 +66,34 @@ inline void addLocked(const char *key, qint64 ns)
     auto &m = state().metrics[key];
     m.ns += ns;
     ++m.calls;
+}
+
+inline bool expiredLocked()
+{
+    const auto &s = state();
+    return s.pending && s.window.isValid() && s.window.elapsed() > 1200;
+}
+
+inline bool recordingLocked()
+{
+    return state().active && !expiredLocked();
+}
+
+inline void count(const char *key)
+{
+    auto &s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    if (recordingLocked())
+        addLocked(key, 0);
+}
+
+inline const char *const *sourceKeys()
+{
+    static const char *const keys[] = {
+        "sync_top", "auto_timer", "camera_frames", "data_changed",
+        "viewport_updates", "viewport_paints", nullptr
+    };
+    return keys;
 }
 
 inline void writeLine(const QString &kind, const std::map<std::string, Metric> &metrics)
@@ -91,6 +121,26 @@ inline void writeLine(const QString &kind, const std::map<std::string, Metric> &
                      + QString::number(double(entry.second.ns) / 1000000.0, 'f', 1)
                      + QLatin1Char('/') + QString::number(entry.second.calls);
     }
+    QStringList filtered;
+    for (const QString &part : parts) {
+        bool source = false;
+        for (auto k = sourceKeys(); *k; ++k)
+            source = source || part.startsWith(QString::fromLatin1(*k) + QStringLiteral("_ms="));
+        if (!source)
+            filtered << part;
+    }
+    parts = filtered;
+    if (kind == QStringLiteral("add_perf")) {
+        for (auto k = sourceKeys(); *k; ++k) {
+            const auto it = metrics.find(*k);
+            parts << QString::fromLatin1(*k) + QLatin1Char('=')
+                     + QString::number(it == metrics.end() ? 0 : it->second.calls);
+        }
+        const auto w = metrics.find("__window");
+        if (w != metrics.end())
+            parts << QStringLiteral("window_ms=") + QString::number(w->second.ns / 1000000);
+    }
+    parts.removeIf([](const QString &part) { return part.startsWith(QStringLiteral("__window_ms=")); });
     const QString line = parts.join(QLatin1Char(' '));
     const QString path = logPath();
     QDir().mkpath(QFileInfo(path).absolutePath());
@@ -113,6 +163,9 @@ inline void flush()
         if (!s.pending)
             return;
         copy = s.metrics;
+        if (s.window.isValid())
+            copy["__window"] = Metric { std::min<qint64>(1200, s.window.elapsed()) * 1000000, 1 };
+        s.window.invalidate();
         const auto total = copy.find("add_total");
         if (total != copy.end()) {
             const qint64 rest = std::max<qint64>(0, total->second.ns - s.coveredNs);
@@ -153,7 +206,7 @@ inline void endRecognitionWait()
     auto &s = state();
     std::lock_guard<std::mutex> lock(s.mutex);
     if (s.recognition.isValid()) {
-        if (s.active)
+        if (recordingLocked())
             addLocked("recognition_wait", s.recognition.nsecsElapsed());
         s.recognition.invalidate();
     }
@@ -165,7 +218,7 @@ public:
     {
         auto &s = state();
         std::lock_guard<std::mutex> lock(s.mutex);
-        m_active = s.active || separate;
+        m_active = recordingLocked() || separate;
         if (!m_active)
             return;
         auto &st = stack();
@@ -196,9 +249,9 @@ public:
         bool standalone = false;
         {
             std::lock_guard<std::mutex> lock(s.mutex);
-            if (s.active)
+            if (recordingLocked())
                 addLocked(m_key, ns);
-            if (s.active && m_top && m_key && std::string(m_key) != "recognition_wait"
+            if (recordingLocked() && m_top && m_key && std::string(m_key) != "recognition_wait"
                     && std::string(m_key) != "add_total")
                 s.coveredNs += ns;
             else if (m_separate)
@@ -258,12 +311,17 @@ public:
             const qint64 total = m_timer.nsecsElapsed();
             addLocked("add_total", total);
             s.pending = true;
+            s.window.start();
         }
         if (!s.timer) {
             s.timer = new QTimer(QCoreApplication::instance());
             s.timer->setSingleShot(true);
+            s.timer->setTimerType(Qt::PreciseTimer);
+            // Connect once with a normal connection. Qt rejects UniqueConnection
+            // for free functions, which left this window open until the next scan
+            // in release builds.
+            QObject::connect(s.timer, &QTimer::timeout, s.timer, []() { AddPerf::flush(); });
         }
-        QObject::connect(s.timer, &QTimer::timeout, s.timer, AddPerf::flush, Qt::UniqueConnection);
         s.timer->start(1200);
     }
     Root(const Root &) = delete;

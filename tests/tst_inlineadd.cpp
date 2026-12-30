@@ -11001,6 +11001,35 @@ for (QWidget *w : QApplication::topLevelWidgets()) {
 #endif
     }
 
+    void testRoundNPaintBudget()
+    {
+#if defined(BS_HAS_QT_MULTIMEDIA)
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->inherits("AnnouncementsDialog"))
+                w->close();
+        }
+        QVERIFY(!qEnvironmentVariableIsEmpty("BRICKSTORE_TEST_SETTINGS"));
+        View *view = beginReviewTest();
+        view->setActiveDrawer(u"A"_qs);
+        auto *mw = MainWindow::inst();
+        mw->resize(1440, 920);
+        mw->show();
+        if (auto *d = mw->cockpitDock(u"CockpitDockScanner"_qs)) {
+            d->show();
+            d->raise();
+        }
+        auto *inspector = mw->cockpitInspector();
+        inspector->setCurrentTab(CockpitInspectorWidget::TabScan);
+        QImage wide(1200, 500, QImage::Format_RGB32);
+        wide.fill(QColor(60, 120, 180));
+        inspector->showStillPhoto(wide);
+        waitMs(200);
+        const QString result = inspector->testScannerRoundA(u"boxMulti-roundn-paint"_qs);
+        endReviewTest(view);
+        QVERIFY2(result.isEmpty(), qPrintable(result));
+#endif
+    }
+
     void testRoundKBlobFallback_data()
     {
         QTest::addColumn<QString>("mode");

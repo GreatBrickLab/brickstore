@@ -253,6 +253,15 @@ TableView::TableView(QWidget *parent)
     , m_view(qobject_cast<View *>(parent))
 {
     updateMinimumSectionSize();
+    struct ViewportPaintCounter : QObject {
+        using QObject::QObject;
+        bool eventFilter(QObject *, QEvent *e) override {
+            if (e->type() == QEvent::Paint)
+                AddPerf::count("viewport_paints");
+            return false;
+        }
+    };
+    viewport()->installEventFilter(new ViewportPaintCounter(viewport()));
 }
 
 void TableView::editCurrentItem(int column)
@@ -1993,7 +2002,7 @@ void View::setCockpitZoomFactor(double factor)
         const int picW = std::clamp(int(std::lround(60.0 * factor)), 46, 136);
         const QSignalBlocker blocker(m_ccw); // programmatic: no undo command
         m_table->setColumnWidth(DocumentModel::Picture, picW);
-        m_table->viewport()->update();
+        { AddPerf::count("viewport_updates"); m_table->viewport()->update(); }
     }
     emit cockpitZoomChanged(factor);
 }
@@ -2011,7 +2020,7 @@ void View::setCockpitTextSizePt(int pt)
         const int baseH = std::max(28, QFontMetrics(f).height() + 14);
         const int rowH = std::clamp(int(std::lround(baseH * m_cockpitZoomFactor)), 24, 120);
         m_table->verticalHeader()->setDefaultSectionSize(rowH);
-        m_table->viewport()->update();
+        { AddPerf::count("viewport_updates"); m_table->viewport()->update(); }
     }
     emit cockpitTextSizeChanged(pt);
 }
@@ -2030,7 +2039,7 @@ bool View::softDeleteLot(BrickLink::Lot *lot)
     if (m_cockpitMode)
         playFeedbackTone(FeedbackTone::RowDeleted);
     if (m_table)
-        m_table->viewport()->update();
+        { AddPerf::count("viewport_updates"); m_table->viewport()->update(); }
     return true;
 }
 
@@ -2048,7 +2057,7 @@ bool View::restoreSoftDeletedLot(BrickLink::Lot *lot)
     if (m_cockpitMode)
         playFeedbackTone(FeedbackTone::RowUndone);
     if (m_table)
-        m_table->viewport()->update();
+        { AddPerf::count("viewport_updates"); m_table->viewport()->update(); }
     return true;
 }
 
@@ -2081,7 +2090,7 @@ bool View::softDeleteSelectedLots()
         if (m_cockpitMode)
             playFeedbackTone(FeedbackTone::RowDeleted);
         if (m_table)
-            m_table->viewport()->update();
+            { AddPerf::count("viewport_updates"); m_table->viewport()->update(); }
     }
     return changed > 0;
 }
@@ -3586,7 +3595,7 @@ void View::pruneLotScanMeta()
         emit lotScanMetaRestored(lot);
     }
     if (restoredAny && m_table)
-        m_table->viewport()->update();
+        { AddPerf::count("viewport_updates"); m_table->viewport()->update(); }
 }
 
 bool View::swapLotToCandidate(BrickLink::Lot *lot, int candidateIndex)
@@ -5091,7 +5100,7 @@ bool View::eventFilter(QObject *watched, QEvent *event)
                 if (m_delegate)
                     m_delegate->setHoveredCell(nr, nc);
                 if (oldRow >= 0 || nr >= 0)
-                    m_table->viewport()->update();
+                    { AddPerf::count("viewport_updates"); m_table->viewport()->update(); }
             }
             if (m_cockpitMode && idx.isValid() && m_model) {
                 bool pointing = false;
@@ -5102,7 +5111,7 @@ bool View::eventFilter(QObject *watched, QEvent *event)
                         const bool hasMinifig = (lot->item()->itemTypeId() == 'M' && lot->item()->hasInventory());
                         pointing = m_delegate->seeSimilarButtonRect(m_table->visualRect(idx), hasMinifig).contains(me->pos());
                         if (pointing != (m_table->viewport()->cursor().shape() == Qt::PointingHandCursor))
-                            m_table->viewport()->update(m_table->visualRect(idx));
+                            { AddPerf::count("viewport_updates"); m_table->viewport()->update(m_table->visualRect(idx)); }
                     }
                 }
                 m_table->viewport()->setCursor(pointing ? Qt::PointingHandCursor : Qt::ArrowCursor);
@@ -5116,7 +5125,7 @@ bool View::eventFilter(QObject *watched, QEvent *event)
                 if (m_delegate)
                     m_delegate->setHoveredCell(-1, -1);
                 m_table->viewport()->setCursor(Qt::ArrowCursor);
-                m_table->viewport()->update();
+                { AddPerf::count("viewport_updates"); m_table->viewport()->update(); }
             }
         }
     }
@@ -5549,7 +5558,7 @@ void View::closeMinifigBreakdown()
     }
     if (m_table) {
         m_table->setProperty("cockpitExpandedMinifigLot", QVariant::fromValue<quintptr>(0));
-        m_table->viewport()->update();
+        { AddPerf::count("viewport_updates"); m_table->viewport()->update(); }
     }
     if (hadOpen)
         emit minifigBreakdownChanged(nullptr);
@@ -5588,7 +5597,7 @@ void View::toggleMinifigBreakdown(BrickLink::Lot *lot)
     if (m_table) {
         m_table->setProperty("cockpitExpandedMinifigLot",
                              QVariant::fromValue<quintptr>(reinterpret_cast<quintptr>(lot)));
-        m_table->viewport()->update();
+        { AddPerf::count("viewport_updates"); m_table->viewport()->update(); }
     }
 
     const bool isDark = QApplication::palette().color(QPalette::Window).lightness() < 128;
@@ -6088,7 +6097,7 @@ bool View::restorePartOutFig(BrickLink::Lot *fig)
     if (m_cockpitMode)
         playFeedbackTone(FeedbackTone::RowUndone);
     if (m_table)
-        m_table->viewport()->update();
+        { AddPerf::count("viewport_updates"); m_table->viewport()->update(); }
     return true;
 }
 

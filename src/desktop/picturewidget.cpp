@@ -1193,7 +1193,7 @@ void PictureWidget::attach3DTable(QTableView *table, std::function<QRect(const Q
     QPointer<QTableView> guardedTable(table);
     watch3DModels(table, [guardedTable]() {
         if (guardedTable)
-            guardedTable->viewport()->update();
+            { AddPerf::count("viewport_updates"); guardedTable->viewport()->update(); }
     });
 
     new EventFilter(table, table->viewport(),

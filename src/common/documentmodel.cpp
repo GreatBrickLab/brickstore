@@ -1453,6 +1453,7 @@ void DocumentModel::emitDataChanged(const QModelIndex &tl, const QModelIndex &br
                 this, [this]() {
             if ((m_nextDataChangedEmit.first != QPoint(-1, -1)) &&
                 (m_nextDataChangedEmit.second != QPoint(-1, -1))) {
+                AddPerf::count("data_changed");
                 emit dataChanged(index(m_nextDataChangedEmit.first.y(),
                                        m_nextDataChangedEmit.first.x()),
                                  index(m_nextDataChangedEmit.second.y(),

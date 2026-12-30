@@ -5855,6 +5855,7 @@ public:
         m_autoTimer = new QTimer(this);
         m_autoTimer->setInterval(50);
         connect(m_autoTimer, &QTimer::timeout, this, [this]() {
+            AddPerf::count("auto_timer");
             if (!m_addedPopup || !m_choices) {
                 m_autoTimer->stop();
                 return;
@@ -6979,14 +6980,21 @@ public:
                 QObject::disconnect(child, nullptr, nullptr, nullptr);
                 child->deleteLater();
             }
+            if (!frame->isWindow())
+                frame->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
             frame->setEnabled(true);
             frame->setCursor(Qt::ArrowCursor);
             frame->unsetCursor();
         } else {
             dropParkedChoices();
-            frame = new QFrame(host);
+            frame = new QFrame(host, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
         }
         m_choices = frame;
+        m_choiceAnchorValid = false;
+        m_choiceSuspended = false;
+        m_choiceRestorePopup = false;
+        m_choiceRestoreCaption = false;
+        frame->setAttribute(Qt::WA_ShowWithoutActivating);
         frame->setObjectName(u"WebcamCandidateChoices"_qs);
         frame->setProperty("ScanPopup", true);
         frame->setProperty("ScanPopupMode", m_addedPopup ? (m_addedAuto ? u"auto"_qs : u"selected"_qs)
@@ -7188,7 +7196,7 @@ public:
                             m_addedCardPressed = true;
                             m_choiceMoveChanged = false;
                             m_choiceMovePress = me->globalPosition().toPoint();
-                            m_choiceMoveStart = m_choices->pos();
+                            m_choiceMoveStart = choiceLocalPos();
                         }
                         break;
                     case QEvent::MouseMove:
@@ -7408,8 +7416,12 @@ public:
         m_choiceCaption->setAlignment(Qt::AlignCenter);
         m_choiceCaption->setStyleSheet(u"QLabel#WebcamChoiceCaption { color: #ffffff; background: #0d1117; border: 1px solid #8b949e; border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: 600; }"_qs);
         m_choiceCaption->hide();
+        m_choiceCaption->setParent(host, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
         m_choiceCatalogName = new ScanCatalogNameLabel(
             host, detachedFromDatabase(real.first().item->name()), u"WebcamScanCatalogName"_qs);
+        m_choiceCatalogName->setParent(host, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
+        m_choiceCatalogName->setAttribute(Qt::WA_ShowWithoutActivating);
+        m_choiceCaption->setAttribute(Qt::WA_ShowWithoutActivating);
         m_choiceCatalogName->hide();
         applyChoiceSizes(true);
         arrangeChoices(host->size());
@@ -7427,12 +7439,14 @@ public:
             if (needed <= host->height())
                 y = std::min(y, host->height() - needed);
         }
-        frame->setGeometry(QRect(QPoint(x, y), size));
+        setChoiceLocalGeometry(QRect(QPoint(x, y), size));
         placeChoiceGrip();
         frame->show();
         frame->raise();
         placeChoiceCatalogName();
         qApp->installEventFilter(this);
+        if (choiceHostUnavailable())
+            syncChoiceWindows(true);
         m_choiceTimer->start();
         if (m_addedCountdown) {
             m_autoClock.start();
@@ -7481,12 +7495,126 @@ public:
         layoutChoices(false);
         QWidget *host = m_choices->parentWidget();
         const QPoint pos = choicePosition(m_choices->size());
-        m_choices->move(std::clamp(pos.x(), 0, std::max(0, host->width() - m_choices->width())),
-                        std::clamp(pos.y(), 0, std::max(0, host->height() - m_choices->height())));
+        moveChoiceLocal(QPoint(std::clamp(pos.x(), 0, std::max(0, host->width() - m_choices->width())),
+                               std::clamp(pos.y(), 0, std::max(0, host->height() - m_choices->height()))));
         if (m_choiceCaption && m_choiceCaption->isVisible())
             placeChoiceCaption();
         m_choiceTimer->start();
     }
+    // Round n: the scan popup is a top-level tool window owned by the main window,
+    // so painting or moving it no longer repaints the parts table underneath.
+    // Its position is still kept in main-window coordinates.
+    static bool choiceIsWindow(const QWidget *w)
+    {
+        return w && w->isWindow();
+    }
+    QPoint choiceLocalPos() const
+    {
+        if (!m_choices)
+            return { };
+        QWidget *host = m_choices->parentWidget();
+        if (choiceIsWindow(m_choices) && host) {
+            if (m_choiceAnchorValid)
+                return m_choiceAnchor;
+            return host->mapFromGlobal(m_choices->geometry().topLeft());
+        }
+        return m_choices->pos();
+    }
+    QRect choiceLocalGeometry() const
+    {
+        if (!m_choices)
+            return { };
+        return QRect(choiceLocalPos(), m_choices->size());
+    }
+    void moveChoiceLocal(const QPoint &local)
+    {
+        if (!m_choices)
+            return;
+        setChoiceLocalGeometry(QRect(local, m_choices->size()));
+    }
+    void setChoiceLocalGeometry(const QRect &local)
+    {
+        if (!m_choices)
+            return;
+        QWidget *host = m_choices->parentWidget();
+        const QPoint target = (choiceIsWindow(m_choices) && host) ? host->mapToGlobal(local.topLeft()) : local.topLeft();
+        m_choiceAnchor = local.topLeft();
+        m_choiceAnchorValid = true;
+        if (host)
+            m_choiceHostOrigin = host->mapToGlobal(QPoint(0, 0));
+        const QRect g(target, local.size());
+        if (m_choices->geometry() != g)
+            m_choices->setGeometry(g);
+    }
+
+    bool choiceHostUnavailable() const
+    {
+        QWidget *host = m_choices ? m_choices->parentWidget() : nullptr;
+        return host && (!host->isVisible() || host->window()->isMinimized());
+    }
+
+    void syncChoiceWindows(bool hideNow = false)
+    {
+        if (!m_choices)
+            return;
+        QWidget *host = m_choices->parentWidget();
+        if (!host)
+            return;
+        if (hideNow || choiceHostUnavailable()) {
+            if (!m_choiceSuspended) {
+                m_choiceSuspended = true;
+                m_choiceRestorePopup = m_choices->isVisible() || !m_choices->isHidden();
+                m_choiceRestoreCaption = m_choiceCaption &&
+                        (m_choiceCaption->isVisible() || !m_choiceCaption->isHidden());
+            }
+            if (m_choiceCatalogName)
+                m_choiceCatalogName->hide();
+            if (m_choiceCaption)
+                m_choiceCaption->hide();
+            m_choices->hide();
+            if (m_parkedChoices)
+                m_parkedChoices->hide();
+            return;
+        }
+        if (m_choiceAnchorValid)
+            setChoiceLocalGeometry(QRect(m_choiceAnchor, m_choices->size()));
+        if (m_choiceSuspended) {
+            m_choiceSuspended = false;
+            if (m_choiceRestorePopup)
+                m_choices->show();
+            if (m_choiceRestoreCaption && m_choiceCaption && !m_choiceCaptionText.isEmpty())
+                m_choiceCaption->show();
+            m_choiceRestorePopup = false;
+            m_choiceRestoreCaption = false;
+        }
+        placeChoiceCatalogName();
+        if (m_choiceCaption && m_choiceCaption->isVisible())
+            placeChoiceCaption();
+    }
+
+    QPixmap grabChoiceScreenshot(QRect area)
+    {
+        if (!m_choices || !m_choices->parentWidget())
+            return { };
+        QWidget *host = m_choices->parentWidget();
+        area = area.intersected(host->rect());
+        QPixmap shot = host->grab(area);
+        if (shot.isNull())
+            return shot;
+        QPainter painter(&shot);
+        const QList<QWidget *> layers { m_choices.data(), m_choiceCatalogName.data(), m_choiceCaption.data() };
+        for (QWidget *layer : layers) {
+            if (!layer || !layer->isVisible() || !layer->isWindow())
+                continue;
+            const QPoint at = host->mapFromGlobal(layer->mapToGlobal(QPoint(0, 0))) - area.topLeft();
+            const QPixmap image = layer->grab();
+            QSizeF size = image.deviceIndependentSize();
+            painter.drawPixmap(QRectF(at, size), image, QRectF(QPointF(0, 0), QSizeF(image.size())));
+        }
+        painter.end();
+        return shot;
+    }
+
     void updateChoiceMove(const QPoint &global)
     {
         const QPoint d = global - m_choiceMovePress;
@@ -7496,7 +7624,7 @@ public:
         showChoiceCaption(QString());
         const QPointF pos = ScannerPopupPrefs::clampPopup(QPointF(m_choiceMoveStart + d),
                                                          QSizeF(m_choices->size()), choiceBounds(m_choices->size()));
-        m_choices->move(pos.toPoint());
+        moveChoiceLocal(pos.toPoint());
     }
     void finishChoiceMove(const QPoint &global)
     {
@@ -7505,7 +7633,7 @@ public:
         updateChoiceMove(global);
         m_choiceMoving = false;
         if (m_choiceMoveChanged) {
-            ScannerPopupPrefs::saveFixedPosition(m_choices->parentWidget(), QPointF(m_choices->pos()));
+            ScannerPopupPrefs::saveFixedPosition(m_choices->parentWidget(), QPointF(choiceLocalPos()));
             if (m_choiceResetPosition)
                 m_choiceResetPosition->show();
         }
@@ -7678,7 +7806,7 @@ public:
         if (m_choiceImages.size() > 3 && !m_choiceCustomSize.isEmpty())
             size = m_choiceCustomSize.toSize().boundedTo(host->size())
                        .expandedTo(m_choices->minimumSizeHint().boundedTo(host->size()));
-        QPoint pos = m_choices->pos();
+        QPoint pos = choiceLocalPos();
         if (m_preview && ScannerPopupPrefs::hasCustomPosition() && !m_choiceMoving) {
             pos = choicePosition(size);
         }
@@ -7689,7 +7817,7 @@ public:
             if (needed <= host->height())
                 pos.setY(std::min(pos.y(), host->height() - needed));
         }
-        m_choices->setGeometry(QRect(pos, size));
+        setChoiceLocalGeometry(QRect(pos, size));
         placeChoiceGrip();
         placeChoiceCatalogName();
         if (m_choiceCaption && m_choiceCaption->isVisible())
@@ -7703,7 +7831,7 @@ public:
         QWidget *host = m_choices->parentWidget();
         if (!host)
             return;
-        const QRect r = m_choices->geometry();
+        const QRect r = choiceLocalGeometry();
         const int w = std::min(r.width(), std::max(1, host->width()));
         const int h = m_choiceCatalogName->height();
         const int x = std::clamp(r.x(), 0, std::max(0, host->width() - w));
@@ -7712,11 +7840,14 @@ public:
         if (y + h > host->height())
             y = std::max(0, r.top() - h - 1);
         const QRect target(x, y, w, h);
-        if (m_choiceCatalogName->geometry() != target)
-            m_choiceCatalogName->setGeometry(target);
-        if (m_choices->isVisible()) {
-            m_choiceCatalogName->show();
-            m_choiceCatalogName->raise();
+        const QRect globalTarget(choiceIsWindow(m_choiceCatalogName) ? host->mapToGlobal(target.topLeft()) : target.topLeft(), target.size());
+        if (m_choiceCatalogName->geometry() != globalTarget)
+            m_choiceCatalogName->setGeometry(globalTarget);
+        if (m_choices->isVisible() && !m_choiceSuspended) {
+            if (!m_choiceCatalogName->isVisible()) {
+                m_choiceCatalogName->show();
+                m_choiceCatalogName->raise();
+            }
         } else {
             m_choiceCatalogName->hide();
         }
@@ -7729,12 +7860,13 @@ public:
         const int maxW = std::max(40, std::min(host->width() - 4, std::max(220, m_choices->width() + 40)));
         m_choiceCaption->setText(fm.elidedText(m_choiceCaptionText, Qt::ElideRight, maxW - 16));
         const QSize s = m_choiceCaption->sizeHint().boundedTo(host->size());
-        const QRect r = m_choices->geometry();
+        const QRect r = choiceLocalGeometry();
         const int x = std::clamp(r.center().x() - s.width() / 2, 0, std::max(0, host->width() - s.width()));
         int y = r.bottom() + 3;
         if (y + s.height() > host->height())
             y = std::max(0, r.top() - s.height() - 3);
-        m_choiceCaption->setGeometry(QRect(QPoint(x, y), s));
+        const QPoint captionTopLeft(x, y);
+        m_choiceCaption->setGeometry(QRect(choiceIsWindow(m_choiceCaption) ? host->mapToGlobal(captionTopLeft) : captionTopLeft, s));
     }
 
     void showChoiceCaption(const QString &text)
@@ -7754,6 +7886,10 @@ public:
         m_choiceCaptionText = text;
         m_choiceCaption->ensurePolished();
         placeChoiceCaption();
+        if (m_choiceSuspended) {
+            m_choiceRestoreCaption = true;
+            return;
+        }
         m_choiceCaption->show();
         m_choiceCaption->raise();
     }
@@ -7788,6 +7924,9 @@ public:
 
     void dismissChoices()
     {
+        m_choiceSuspended = false;
+        m_choiceRestorePopup = false;
+        m_choiceRestoreCaption = false;
         if (!m_parkingChoices)
             dropParkedChoices();
         if (m_choiceResizing) {
@@ -7863,6 +8002,39 @@ public:
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
+        if (m_choices) {
+            const auto type = event->type();
+            QWidget *host = m_choices->parentWidget();
+            if (host && watched == host) {
+                switch (type) {
+                case QEvent::Hide:
+                    syncChoiceWindows(true);
+                    break;
+                case QEvent::Move:
+                case QEvent::Show:
+                    syncChoiceWindows();
+                    // Qt may reposition or restore owned windows after the host's Show event.
+                    QTimer::singleShot(0, this, [this]() {
+                        if (m_choices && !choiceHostUnavailable())
+                            syncChoiceWindows();
+                    });
+                    break;
+                case QEvent::WindowStateChange:
+                    if (host->window()->isMinimized())
+                        syncChoiceWindows(true);
+                    else
+                        syncChoiceWindows();
+                    break;
+                default:
+                    break;
+                }
+            } else if (watched == m_choices && type == QEvent::Move && host
+                       && m_choiceAnchorValid
+                       && host->mapToGlobal(QPoint(0, 0)) == m_choiceHostOrigin) {
+                m_choiceAnchor = host->mapFromGlobal(m_choices->geometry().topLeft());
+
+            }
+        }
         if (m_choices && m_fullColorPopup && m_fullColorPopup->isVisible()) {
             const auto type = event->type();
             bool inFull = fullColorPopupContains(watched);
@@ -7883,6 +8055,13 @@ protected:
             if (inFull && type != QEvent::ApplicationDeactivate)
                 return false;
         }
+        if (m_choices && watched == m_preview && event->type() == QEvent::Hide
+                && (m_choiceSuspended || choiceHostUnavailable())) {
+            syncChoiceWindows(true);
+            return false;
+        }
+        if (m_choiceSuspended && m_choices && watched == m_preview && event->type() == QEvent::Resize)
+            return false;
         if (watched == m_preview && (event->type() == QEvent::Hide || event->type() == QEvent::Resize)) {
             if (m_choices) {
                 if (event->type() == QEvent::Resize && ScannerPopupPrefs::confirmDuration() == 0)
@@ -7895,8 +8074,8 @@ protected:
                 && m_choices->parentWidget() == watched
                 && (event->type() == QEvent::Move || event->type() == QEvent::Resize)) {
             const QPoint fixed = choicePosition(m_choices->size());
-            if (m_choices->pos() != fixed)
-                m_choices->move(fixed);
+            if (choiceLocalPos() != fixed)
+                moveChoiceLocal(fixed);
         }
         if (!m_choices)
             return false;
@@ -7958,7 +8137,7 @@ protected:
                         m_choiceMoving = true;
                         m_choiceMoveChanged = false;
                         m_choiceMovePress = me->globalPosition().toPoint();
-                        m_choiceMoveStart = m_choices->pos();
+                        m_choiceMoveStart = choiceLocalPos();
                     }
                     event->accept();
                     return true;
@@ -8298,6 +8477,12 @@ private:
     QPointer<WebcamPreviewWidget> m_preview;
     QPointer<QLabel> m_status;
     QPointer<QFrame> m_choices;
+    QPoint m_choiceAnchor;
+    QPoint m_choiceHostOrigin;
+    bool m_choiceAnchorValid = false;
+    bool m_choiceSuspended = false;
+    bool m_choiceRestorePopup = false;
+    bool m_choiceRestoreCaption = false;
     QPointer<QFrame> m_parkedChoices;
     bool m_parkingChoices = false;
     quint64 m_parkedGeneration = 0;
@@ -9394,7 +9579,7 @@ QWidget *CockpitInspectorWidget::buildScanPage()
         m_videoSink = m_webcamPreview->videoSink();
         if (m_videoSink) {
             connect(m_videoSink, &QVideoSink::videoFrameChanged, this,
-                    [this](const QVideoFrame &frame) { handleAutoSnapFrame(frame); });
+                    [this](const QVideoFrame &frame) { AddPerf::count("camera_frames"); handleAutoSnapFrame(frame); });
         }
         m_captureSession->setImageCapture(m_imageCapture);
 
@@ -10357,6 +10542,7 @@ QWidget *CockpitInspectorWidget::buildScanPage()
         applyScannerHeaderTheme(header);
         auto syncTop = [this, header, drawerBtn, brush, brushText, colorBtn, zoom, zoomText, fill,
                         helpTop]() {
+            AddPerf::count("sync_top");
             if (m_destroying || !m_webcamPreview)
                 return;
             applyScannerHeaderTheme(header);
@@ -12622,10 +12808,10 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
             if (out.isEmpty() || !fb->m_choices)
                 return;
             QWidget *host = fb->m_choices->parentWidget();
-            QRect area = fb->m_choices->geometry();
+            QRect area = fb->choiceLocalGeometry();
             if (fb->m_choiceCatalogName)
-                area = area.united(fb->m_choiceCatalogName->geometry());
-            host->grab(area.adjusted(-8, -8, 8, 8).intersected(host->rect())).save(out + QLatin1Char('/') + name);
+                area = area.united(QRect(host->mapFromGlobal(fb->m_choiceCatalogName->geometry().topLeft()), fb->m_choiceCatalogName->size()));
+            fb->grabChoiceScreenshot(area.adjusted(-8, -8, 8, 8)).save(out + QLatin1Char('/') + name);
         };
         auto details = [&](const QString &what) {
             return what + u"; quantity="_qs + QString::number(total())
@@ -13737,6 +13923,310 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
             return { };
         }
 
+        if (kind == u"roundn-paint"_qs) {
+            auto wait = [](int ms) {
+                QEventLoop loop;
+                QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+                loop.exec();
+            };
+            struct Restore {
+                QVariant duration = Config::inst()->value(u"Scanner/ScanPopupDurationMs"_qs, 0);
+                QVariant x = Config::inst()->value(u"Scanner/ScanPopupFixedX"_qs, QVariant());
+                QVariant y = Config::inst()->value(u"Scanner/ScanPopupFixedY"_qs, QVariant());
+                ~Restore() {
+                    auto *c = Config::inst();
+                    c->setValue(u"Scanner/ScanPopupDurationMs"_qs, duration);
+                    ScannerPopupPrefs::resetCustomPosition();
+                    if (x.isValid()) c->setValue(u"Scanner/ScanPopupFixedX"_qs, x);
+                    if (y.isValid()) c->setValue(u"Scanner/ScanPopupFixedY"_qs, y);
+                }
+            } restore;
+            Config::inst()->setValue(u"Scanner/ScanPopupDurationMs"_qs, 0);
+            ScannerPopupPrefs::resetCustomPosition();
+
+            auto metric = [](const char *key) {
+                const auto &m = AddPerf::state().metrics;
+                const auto it = m.find(key);
+                return it == m.end() ? 0 : it->second.calls;
+            };
+            auto lineCount = [](const QString &line, const QString &key) {
+                for (const QString &part : line.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+                    if (part.startsWith(key + QLatin1Char('=')))
+                        return part.mid(key.size() + 1).toInt();
+                }
+                return -1;
+            };
+            auto *tv = m_view ? m_view->findChild<QTableView *>() : nullptr;
+            if (!tv)
+                return u"parts table missing"_qs;
+            struct PaintCounter : QObject {
+                int paints = 0;
+                bool eventFilter(QObject *, QEvent *e) override {
+                    if (e->type() == QEvent::Paint) ++paints;
+                    return false;
+                }
+            } counter;
+            tv->viewport()->installEventFilter(&counter);
+
+            QVector<int> paints, refreshes, pictures, models, viewportPaints;
+            int repaintCount = -1, moveCount = -1;
+            for (int i = 0; i < 10; ++i) {
+                AddPerf::beginScan();
+                AddPerf::state().lastLine.clear();
+                counter.paints = 0;
+                run();
+                if (i == 2 && fb->m_choices) {
+                    // Drag the Stay popup once, as Dylan did.
+                    QWidget *popup = fb->m_choices;
+                    const QPoint start = popup->mapToGlobal(QPoint(8, 8));
+                    QMouseEvent press(QEvent::MouseButtonPress, QPointF(8, 8), QPointF(start),
+                                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QApplication::sendEvent(popup, &press);
+                    for (int step = 1; step <= 20; ++step) {
+                        const QPoint g = start + QPoint(step * 4, step * 2);
+                        QMouseEvent move(QEvent::MouseMove, QPointF(popup->mapFromGlobal(g)), QPointF(g),
+                                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                        QApplication::sendEvent(popup, &move);
+                        wait(15);
+                    }
+                    const QPoint end = start + QPoint(80, 40);
+                    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(popup->mapFromGlobal(end)), QPointF(end),
+                                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QApplication::sendEvent(popup, &release);
+                }
+                // Simulate live camera frames repainting the preview.
+                for (int f = 0; f < 60; ++f) {
+                    if (m_webcamPreview)
+                        m_webcamPreview->update();
+                    wait(16);
+                }
+                for (int w = 0; w < 40 && AddPerf::state().active; ++w)
+                    wait(25);
+                const QString line = AddPerf::state().lastLine;
+                if (AddPerf::state().active || !line.contains(u" add_perf "_qs))
+                    return details(u"performance window did not close automatically in Stay mode"_qs);
+                for (const QString &key : { u"sync_top"_qs, u"auto_timer"_qs, u"camera_frames"_qs,
+                                            u"data_changed"_qs, u"viewport_updates"_qs }) {
+                    if (lineCount(line, key) < 0)
+                        return details(u"performance log is missing "_qs + key);
+                }
+                paints.append(metric("view_paint"));
+                refreshes.append(metric("view_refresh"));
+                pictures.append(metric("picture"));
+                models.append(metric("model3d"));
+                viewportPaints.append(counter.paints);
+                qInfo().noquote() << u"Paint budget add"_qs << (i + 1)
+                                  << u"view_paint"_qs << paints.last()
+                                  << u"view_refresh"_qs << refreshes.last()
+                                  << u"picture"_qs << pictures.last()
+                                  << u"model3d"_qs << models.last()
+                                  << u"viewport_paints"_qs << viewportPaints.last();
+
+                if (total() != (i + 1) * 2)
+                    return details(u"paint budget scan added the wrong quantity"_qs);
+                if (!fb->m_choices || !fb->m_choices->isVisible())
+                    return details(u"Stay popup is missing"_qs);
+
+                if (i == 0) {
+                    // Idle activity after the window closed must not be counted.
+                    const auto before = AddPerf::state().metrics;
+                    AddPerf::count("camera_frames");
+                    {
+                        ADD_PERF("view_paint");
+                    }
+                    tv->viewport()->update();
+                    wait(300);
+                    for (const auto &entry : AddPerf::state().metrics) {
+                        const auto it = before.find(entry.first);
+                        if (it == before.end() || it->second.calls != entry.second.calls)
+                            return details(u"idle activity was counted after the performance window closed"_qs);
+                    }
+                    if (AddPerf::state().lastLine != line || lineCount(line, u"sync_top"_qs) <= 0)
+                        return details(u"performance counters were not recorded correctly"_qs);
+                }
+
+                if (i == 4) {
+                    QWidget *popup = fb->m_choices;
+                    QWidget *host = popup->parentWidget();
+                    const QPoint original = fb->choiceLocalPos();
+                    const QPoint table = host->mapFromGlobal(tv->viewport()->mapToGlobal(QPoint(20, 20)));
+                    fb->moveChoiceLocal(table);
+                    wait(100);
+                    if (!QRect(popup->mapToGlobal(QPoint()), popup->size()).intersects(
+                            QRect(tv->viewport()->mapToGlobal(QPoint()), tv->viewport()->size())))
+                        return details(u"test popup does not overlap the parts table"_qs);
+
+                    counter.paints = 0;
+                    for (int f = 0; f < 60; ++f) {
+                        popup->update();
+                        if (fb->m_choiceCatalogName)
+                            fb->m_choiceCatalogName->update();
+                        wait(16);
+                    }
+                    wait(50);
+                    repaintCount = counter.paints;
+                    counter.paints = 0;
+                    for (int f = 0; f < 60; ++f) {
+                        fb->moveChoiceLocal(table + QPoint(f % 10, (f / 10) % 5));
+                        wait(16);
+                    }
+                    fb->moveChoiceLocal(table);
+                    wait(50);
+                    moveCount = counter.paints;
+                    qInfo().noquote() << u"Paint budget overlap: 60 popup repaints ->"_qs << repaintCount
+                                      << u"table paints; 60 popup moves ->"_qs << moveCount << u"table paints"_qs;
+                    fb->moveChoiceLocal(original);
+                    wait(50);
+                }
+            }
+
+            for (int i = 0; i < 10; ++i) {
+                if (paints[i] > 100 || refreshes[i] > (i == 0 ? 150 : 30)
+                        || pictures[i] > (i == 0 ? 3000 : 1000) || models[i] > 100
+                        || viewportPaints[i] > 15) {
+                    return details(u"paint budget exceeded on add "_qs + QString::number(i + 1));
+                }
+            }
+            // Later adds must not cost more than earlier ones, apart from small timing differences.
+            auto nonGrowing = [](const QVector<int> &v, int tolerance) {
+                const int early = std::max(v[1], v[3]);
+                for (int i = 5; i < v.size(); ++i) {
+                    if (v[i] > early + tolerance)
+                        return false;
+                }
+                return true;
+            };
+            if (!nonGrowing(paints, 10) || !nonGrowing(refreshes, 5)
+                    || !nonGrowing(pictures, 150) || !nonGrowing(models, 10)
+                    || !nonGrowing(viewportPaints, 5))
+                return details(u"paint or refresh counts grew over repeated adds"_qs);
+            if (repaintCount < 0 || repaintCount > 5 || moveCount < 0 || moveCount > 5)
+                return details(u"repainting or moving the popup over the table repainted the table too often"_qs);
+
+            // The popup and both attached labels follow the main window.
+            QWidget *host = fb->m_choices->parentWidget();
+            if (!fb->m_choiceCatalogName || !fb->m_choiceCaption)
+                return details(u"popup labels missing"_qs);
+            QWidget *popup = fb->m_choices;
+            QWidget *label = fb->m_choiceCatalogName;
+            QWidget *caption = fb->m_choiceCaption;
+            // Keep the saved popup clear of the edges, including the small offscreen test display.
+            const QPoint nearTop(30, 30);
+            ScannerPopupPrefs::saveFixedPosition(host, QPointF(nearTop));
+            fb->moveChoiceLocal(nearTop);
+            fb->m_choiceCaptionText = u"Caption"_qs;
+            fb->placeChoiceCaption();
+            caption->show();
+
+            auto localRect = [host](QWidget *w) {
+                return QRect(host->mapFromGlobal(w->mapToGlobal(QPoint(0, 0))), w->size());
+            };
+            const QPoint hostPos = host->pos();
+            const Qt::WindowStates hostState = host->windowState();
+            const QRect popupBefore = localRect(popup);
+            const QRect labelBefore = localRect(label);
+            const QRect captionBefore = localRect(caption);
+            struct RestoreHost {
+                QPointer<QWidget> host;
+                QPoint pos;
+                Qt::WindowStates state;
+                ~RestoreHost() {
+                    if (!host) return;
+                    host->setWindowState(state);
+                    host->show();
+                    host->move(pos);
+                }
+            } restoreHost { host, hostPos, hostState };
+
+            auto aligned = [&](const QString &what) -> QString {
+                if (!fb->m_choices || !fb->m_choiceCatalogName || !fb->m_choiceCaption)
+                    return what + u": scan popup was dismissed"_qs;
+                if (!popup->isVisible() || !label->isVisible() || !caption->isVisible())
+                    return what + u": popup, catalog name or caption is hidden"_qs;
+                if (localRect(popup) != popupBefore || localRect(label) != labelBefore
+                        || localRect(caption) != captionBefore)
+                    return what + u": popup or its labels did not follow the main window"_qs;
+                return { };
+            };
+            auto allHidden = [&]() {
+                return !popup->isVisible() && (!fb->m_choiceCatalogName || !label->isVisible())
+                        && (!fb->m_choiceCaption || !caption->isVisible());
+            };
+
+            host->move(hostPos + QPoint(40, 30));
+            wait(100);
+            if (host->pos() != hostPos + QPoint(40, 30))
+                return details(u"test could not move the main window"_qs);
+            QString error = aligned(u"moving main window"_qs);
+            if (!error.isEmpty()) return details(error);
+
+            host->showMinimized();
+            wait(100);
+            if (!fb->m_choices || !allHidden())
+                return details(u"minimizing the main window did not hide and keep the scan popup"_qs);
+            if (!fb->m_choices)
+                return details(u"minimizing dismissed the scan popup"_qs);
+
+            host->setWindowState(hostState & ~Qt::WindowMinimized);
+            host->show();
+            wait(100);
+            error = aligned(u"restoring main window"_qs);
+            if (!error.isEmpty()) return details(error);
+
+            host->hide();
+            wait(100);
+            if (!fb->m_choices || !allHidden())
+                return details(u"hiding the main window did not hide and keep the scan popup"_qs);
+            host->move(hostPos + QPoint(20, 15));
+            host->show();
+            wait(100);
+            error = aligned(u"showing hidden main window"_qs);
+            if (!error.isEmpty()) return details(error);
+
+            host->move(hostPos);
+            wait(100);
+            error = aligned(u"moving main window back"_qs);
+            if (!error.isEmpty()) return details(error);
+
+            caption->hide();
+            fb->m_choiceCaptionText.clear();
+            wait(50);
+
+            const QRect area = fb->choiceLocalGeometry().united(localRect(label))
+                    .adjusted(-8, -8, 8, 8).intersected(host->rect());
+            const QImage shot = fb->grabChoiceScreenshot(area).toImage();
+            if (shot.isNull())
+                return details(u"could not capture the scan popup"_qs);
+            for (QWidget *layer : { popup, label }) {
+                const QImage own = layer->grab().toImage();
+                const QPoint at = localRect(layer).topLeft() - area.topLeft();
+                int same = 0, checked = 0;
+                const qreal dpr = shot.devicePixelRatio();
+                const qreal ownDpr = own.devicePixelRatio();
+                for (int y = 3; y < layer->height() - 3; y += 3) {
+                    for (int x = 3; x < layer->width() - 3; x += 3) {
+                        const QPoint sp(qRound((at.x() + x) * dpr), qRound((at.y() + y) * dpr));
+                        const QPoint lp(qRound(x * ownDpr), qRound(y * ownDpr));
+                        if (!shot.rect().contains(sp) || !own.rect().contains(lp))
+                            continue;
+                        ++checked;
+                        if (shot.pixelColor(sp) == own.pixelColor(lp))
+                            ++same;
+                    }
+                }
+                if (!checked || same * 100 < checked * 80)
+                    return details(u"screenshot does not show "_qs + layer->objectName());
+            }
+            const QString shotsDir = qEnvironmentVariable("BRICKSTORE_TEST_SHOTS");
+            QString shotPath = qEnvironmentVariable("BRICKSTORE_TEST_SETTINGS") + u".roundn.png"_qs;
+            if (!shotsDir.isEmpty())
+                shotPath = shotsDir + u"/roundn-popup.png"_qs;
+            if (!shot.save(shotPath))
+                return details(u"could not save the scan popup screenshot"_qs);
+            qInfo().noquote() << u"Paint budget screenshot"_qs << shotPath;
+            return { };
+        }
+
         if (kind == u"performance"_qs) {
             // Run the same two-part scan and add on a 1080p frame and a populated document.
             const QImage base = image;
@@ -14007,9 +14497,11 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
                 return where + u": wrong catalog name or tooltip; expected "_qs + expected;
             if (label->toolTip() != expected && !Qt::mightBeRichText(label->toolTip()))
                 return where + u": tooltip does not contain the full catalog name"_qs;
-            if (!root->rect().contains(QRect(label->mapTo(root, QPoint(0, 0)), label->size())))
+            const QPoint labelPos = label->isWindow() ? root->mapFromGlobal(label->mapToGlobal(QPoint(0, 0)))
+                                                      : label->mapTo(root, QPoint(0, 0));
+            if (!root->rect().contains(QRect(labelPos, label->size())))
                 return where + u": catalog name is outside its parent area"_qs;
-            QWidget *renderParent = label->parentWidget() ? label->parentWidget() : label;
+            QWidget *renderParent = (label->parentWidget() && !label->isWindow()) ? label->parentWidget() : label;
             const QImage img = renderParent == label ? label->grab().toImage()
                     : renderParent->grab(label->geometry()).toImage().scaled(
                           label->size(), Qt::IgnoreAspectRatio, Qt::FastTransformation);
@@ -14044,9 +14536,9 @@ QString CockpitInspectorWidget::testScannerRoundA(const QString &action, bool fi
             if (!popup || !fb->m_choiceCatalogName)
                 return;
             QWidget *host = popup->parentWidget();
-            const QRect area = popup->geometry().united(fb->m_choiceCatalogName->geometry())
+            const QRect area = fb->choiceLocalGeometry().united(QRect(host->mapFromGlobal(fb->m_choiceCatalogName->geometry().topLeft()), fb->m_choiceCatalogName->size()))
                     .adjusted(-8, -8, 8, 8).intersected(host->rect());
-            shots.append(host->grab(area).toImage());
+            shots.append(fb->grabChoiceScreenshot(area).toImage());
         };
         auto bottom = [fb]() -> QLabel * {
             return fb->m_choiceCatalogName.data();
@@ -15014,7 +15506,7 @@ bool CockpitInspectorWidget::testScannerPersistentPopup(QString *report)
     const QPointF local = grip->rect().center();
     const QPointF global = grip->mapToGlobal(local);
     const QPoint target(35, 45);
-    const QPointF delta(target - same->pos());
+    const QPointF delta(target - (same->isWindow() ? host.mapFromGlobal(same->geometry().topLeft()) : same->pos()));
     QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
     QCoreApplication::sendEvent(grip, &press);
     QMouseEvent move(QEvent::MouseMove, local + delta, global + delta, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
@@ -15022,11 +15514,11 @@ bool CockpitInspectorWidget::testScannerPersistentPopup(QString *report)
     QMouseEvent release(QEvent::MouseButtonRelease, local, global + delta, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
     QCoreApplication::sendEvent(grip, &release);
     QCoreApplication::processEvents();
-    if (!fb.m_choices || fb.m_choices->pos() != target)
+    if (!fb.m_choices || (fb.m_choices->isWindow() ? host.mapFromGlobal(fb.m_choices->geometry().topLeft()) : fb.m_choices->pos()) != target)
         return checkedFail(u"dragging did not place the popup at the requested position"_qs);
 
     same = show(lot, QPointF(0.8, 0.8));
-    if (!same || same != firstDefault || same->pos() != target)
+    if (!same || same != firstDefault || (same->isWindow() ? host.mapFromGlobal(same->geometry().topLeft()) : same->pos()) != target)
         return checkedFail(u"the dragged position was not kept for the next scan"_qs);
 
     config->sync();
@@ -15049,13 +15541,13 @@ bool CockpitInspectorWidget::testScannerPersistentPopup(QString *report)
     {
         WebcamFeedback reopened(&host, &p, &status, &card);
         reopened.showChoices({ { brick, red, 0.55 } }, QPointF(0.7, 0.2), [](int) { });
-        if (!reopened.m_choices || reopened.m_choices->pos() != target)
+        if (!reopened.m_choices || (reopened.m_choices->isWindow() ? host.mapFromGlobal(reopened.m_choices->geometry().topLeft()) : reopened.m_choices->pos()) != target)
             return checkedFail(u"a reopened popup did not restore the saved position"_qs);
         reopened.dismissChoices();
     }
 
     same = show(lot, QPointF(0.3, 0.7));
-    if (!same || same->pos() != target)
+    if (!same || (same->isWindow() ? host.mapFromGlobal(same->geometry().topLeft()) : same->pos()) != target)
         return checkedFail(u"popup did not reopen at the saved position"_qs);
 
     // Cycle through Stay and every timed choice, then restore Stay.
@@ -15079,7 +15571,7 @@ bool CockpitInspectorWidget::testScannerPersistentPopup(QString *report)
     config->setValue(u"Scanner/ScanPopupFixedX"_qs, 5000.0);
     config->setValue(u"Scanner/ScanPopupFixedY"_qs, -3000.0);
     same = show(lot, QPointF(0.5, 0.5));
-    if (!same || !host.rect().contains(same->geometry()))
+    if (!same || !host.rect().contains(same->isWindow() ? QRect(host.mapFromGlobal(same->geometry().topLeft()), same->size()) : same->geometry()))
         return checkedFail(u"off-screen saved position was not clamped"_qs);
     QScreen *screen = QGuiApplication::screenAt(same->mapToGlobal(QPoint(0, 0)));
     if (!screen || !screen->availableGeometry().contains(QRect(same->mapToGlobal(QPoint(0, 0)), same->size()))) {
@@ -15110,7 +15602,7 @@ bool CockpitInspectorWidget::testScannerPersistentPopup(QString *report)
         if (needed <= host.height())
             bounded.setY(std::min(bounded.y(), host.height() - needed));
     }
-    if (same->pos() != bounded)
+    if ((same->isWindow() ? host.mapFromGlobal(same->geometry().topLeft()) : same->pos()) != bounded)
         return checkedFail(u"reset did not restore default placement"_qs);
 
     Config::inst()->setValue(u"Scanner/ScanPopupDurationMs"_qs, 1000);
