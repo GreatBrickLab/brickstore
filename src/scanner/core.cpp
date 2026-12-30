@@ -81,6 +81,16 @@ const BrickLink::Item *resolveBrickLinkItem(char itemTypeId, const QString &item
     return nullptr;
 }
 
+constexpr int RecognitionTimeoutMs = 20000;
+
+QString networkErrorText(const QNetworkReply *reply)
+{
+    if (reply->error() == QNetworkReply::OperationCanceledError
+            || reply->error() == QNetworkReply::TimeoutError)
+        return Core::tr("The recognition service did not answer in time. Please try again.");
+    return reply->errorString();
+}
+
 QNetworkReply *postBrickognizeImage(QNetworkAccessManager *nam, const QUrl &url,
                                     const QImage &image, int preferredImageSize,
                                     bool avoidUpscaling = false)
@@ -99,6 +109,8 @@ QNetworkReply *postBrickognizeImage(QNetworkAccessManager *nam, const QUrl &url,
     const QString ua = QCoreApplication::applicationName() + u'/' + QCoreApplication::applicationVersion();
     req.setHeader(QNetworkRequest::UserAgentHeader, ua);
     req.setRawHeader("Accept", "application/json");
+    // give up if nothing is sent or received for this long (Qt has no limit by default)
+    req.setTransferTimeout(RecognitionTimeoutMs);
 
     auto *multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
     QHttpPart imagePart;
@@ -299,7 +311,7 @@ uint Core::scan(const QImage &image, const BrickLink::ItemType *filter, const QB
             const auto statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toUInt();
 
             if (!statusCode) {
-                emit scanFailed(scanId, reply->errorString());
+                emit scanFailed(scanId, networkErrorText(reply));
             } else if (statusCode == 422) {
                 emit scanFailed(scanId, formatBrickognize422Error(reply->readAll()));
             } else if (statusCode != 200) {
@@ -374,7 +386,7 @@ uint Core::scanDetailed(const QImage &image, const BrickLink::ItemType *filter,
             const auto statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toUInt();
 
             if (!statusCode) {
-                emit detailedScanFailed(scanId, reply->errorString());
+                emit detailedScanFailed(scanId, networkErrorText(reply));
             } else if (statusCode == 422) {
                 emit detailedScanFailed(scanId, formatBrickognize422Error(reply->readAll()));
             } else if (statusCode != 200) {

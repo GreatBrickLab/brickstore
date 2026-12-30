@@ -969,3 +969,12 @@ BrickStore is a Qt desktop app and serves its phone page directly, so there are 
 - tests/tst_inlineadd.cpp, src/desktop/sortingcockpit.cpp: Added testRoundMWholeBoxTrust with rows [83,61] same part adds 2, [84,58] with a 4519 blob adds 2 flagged, a different part at 0.95 adds 1, black+white adds 1, and Dark Bluish Gray + Dark Gray adds 2 flagged. Each row also checks the logged guard.
 - tests/tst_inlineadd.cpp: testBoxMultiRoundFReplay row roundf-3 (whole 72, blobs 85984 and 3069 at 73, threshold 85) still adds 1, but the decision is now single_whole_low_confidence instead of single_different_parts, because the differing blob is below the auto threshold and the whole box is below it too.
 - Checks: Linux build succeeded. testRoundMWholeBoxTrust, testRoundLPersistentScanPopup, testRoundKBlobFallback, testRoundJBrushColorGroup, testRoundJPopupPictureCache and all testBoxMulti* tests passed, each in its own process. Not installed on Dylan's PC.
+
+## [Chris] Webcam quit crash, scan timeout and camera frame fixes on top of round m (Dec 30, 2026, CT)
+- Requested by: Chris (via Claude).
+- src/desktop/sortingcockpit.cpp: Quitting with the webcam on no longer crashes: the camera signals are disconnected before the camera is stopped, and updateWebcamControls does nothing while the inspector is being deleted.
+- src/scanner/core.cpp: Recognition requests give up after 20 seconds without any network activity, with a clear message. Before, they had no limit.
+- src/desktop/sortingcockpit.cpp: Each camera frame is converted at most once, and only when the preview, the shutter button, auto-snap or a scan needs it. The shutter button now shows the same rotation and mirroring as the preview. The horizontal mirror keeps round j's mirrored(true, false), so it still builds on Qt 6.8.
+- src/desktop/sortingcockpit.cpp: Removed a duplicate supportedFeaturesChanged connection.
+- src/desktop/sortingcockpit.h, src/desktop/sortingcockpit.cpp: Declared and added the testWebcamTeardown test hook.
+- tests/tst_inlineadd.cpp: Added testRecognitionTimeout (uses a local proxy that never answers, so nothing is sent out) and testWebcamTeardownOnQuit.
