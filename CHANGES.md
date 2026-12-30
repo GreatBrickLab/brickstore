@@ -978,3 +978,8 @@ BrickStore is a Qt desktop app and serves its phone page directly, so there are 
 - src/desktop/sortingcockpit.cpp: Removed a duplicate supportedFeaturesChanged connection.
 - src/desktop/sortingcockpit.h, src/desktop/sortingcockpit.cpp: Declared and added the testWebcamTeardown test hook.
 - tests/tst_inlineadd.cpp: Added testRecognitionTimeout (uses a local proxy that never answers, so nothing is sent out) and testWebcamTeardownOnQuit.
+
+## [Chris] 3D library crash on quit (Dec 30, 2026, CT)
+- Requested by: Chris (via Claude).
+- src/ldraw/library.cpp: Quitting or reloading the 3D parts library while 3D pictures are waiting no longer crashes. Cancelling a waiting printed part immediately asks for the plain part, which changed the queue while it was being walked. Waiting parts are now taken off the queue one at a time until it is empty. Before, such requests could also be lost, so their pictures never finished loading.
+- tests/tst_inlineadd.cpp: Added testPrintedPartsQueuedWhile3DLibraryStops.

@@ -13509,6 +13509,23 @@ for (QWidget *w : QApplication::topLevelWidgets()) {
         QVERIFY(CockpitInspectorWidget::testWebcamTeardown());
     }
 
+    void testPrintedPartsQueuedWhile3DLibraryStops()
+    {
+        // Quitting and reloading both cancel the queued parts. Cancelling a printed part asks for the
+        // plain part, which used to change the queue while it was being walked.
+        auto *library = LDraw::library();
+        QVERIFY(library);
+        const bool wasValid = library->isValid();
+        QVector<QFuture<LDraw::PartRef>> futures;
+        for (int i = 0; i < 500; ++i)
+            futures.append(library->partFromBrickLinkId("3001pb" + QByteArray::number(9000 + i)));
+        auto reloaded = library->setPath(library->path(), true);
+        QTRY_VERIFY_WITH_TIMEOUT(reloaded.isReady(), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(std::all_of(futures.cbegin(), futures.cend(),
+                                             [](const auto &future) { return future.isFinished(); }), 15000);
+        QCOMPARE(library->isValid(), wasValid);
+    }
+
 };
 
 int main(int argc, char **argv)
