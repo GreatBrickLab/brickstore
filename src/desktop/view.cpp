@@ -2431,10 +2431,20 @@ struct CockpitColorPickerWidget::Impl {
         scrollToCurrent();
     }
 
+    // The picker is not told when its lot is deleted, so check before each use.
+    void forgetDeletedLot()
+    {
+        if (lot && !(detachedLot && lot == detachedLot.get())
+                && !(view && view->model() && view->model()->lots().contains(lot))) {
+            lot = nullptr;
+        }
+    }
+
     void scrollToCurrent(bool filtered = false)
     {
         if (!listWidget)
             return;
+        forgetDeletedLot();
         if (!filtered && lot && lot->color()) {
             for (int i = 0; i < listWidget->count(); ++i) {
                 auto *it = listWidget->item(i);
@@ -2457,6 +2467,7 @@ struct CockpitColorPickerWidget::Impl {
             callback(col);
             return;
         }
+        forgetDeletedLot();
         if (view && view->model() && lot && col && view->model()->index(lot).isValid()) {
             BrickLink::Lot updated(*lot);
             updated.setColor(col);
@@ -2512,6 +2523,7 @@ struct CockpitColorPickerWidget::Impl {
 
     void rebuildQuickStrip()
     {
+        forgetDeletedLot();
         while (QLayoutItem *li = quickStripLayout->takeAt(0)) {
             delete li->widget();
             delete li;
@@ -2551,6 +2563,7 @@ struct CockpitColorPickerWidget::Impl {
 
     void rebuildHorizontalStrip()
     {
+        forgetDeletedLot();
         if (!horizStripLayout || !horizStripContainer)
             return;
         while (QLayoutItem *li = horizStripLayout->takeAt(0)) {
@@ -2602,6 +2615,7 @@ struct CockpitColorPickerWidget::Impl {
 
     void rebuildList()
     {
+        forgetDeletedLot();
         if (horizontalMode)
             rebuildHorizontalStrip();
         listWidget->clear();
